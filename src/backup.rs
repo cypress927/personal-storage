@@ -169,21 +169,32 @@ fn build(c: &Connection, root: &Path, work: &Path, target: &Path) -> Result<()> 
     let db = work.join("drive.sqlite3");
     c.backup(rusqlite::MAIN_DB, &db, rusqlite::backup::NO_PROGRESS)?;
     let snapshot = Connection::open(&db)?;
-    // A complete, verified upload is durable user content, even if saving it
-    // into a directory failed. Partial transfers never enter the archive.
+    // Preserve content_index in the same SQLite snapshot as the objects,
+    // account settings and file versions, including paused search categories.
+    // Only unverified transfers and transient session data are excluded.
     snapshot.execute_batch(
         "PRAGMA temp_store=MEMORY; PRAGMA journal_mode=DELETE; PRAGMA secure_delete=ON;
-         DELETE FROM sessions; DELETE FROM shares; DELETE FROM actions; DELETE FROM content_index;
+         DELETE FROM sessions; DELETE FROM shares; DELETE FROM actions;
          DELETE FROM upload_stages; DELETE FROM upload_parts;
          DELETE FROM uploads WHERE status<>'ready';
          DELETE FROM objects WHERE NOT EXISTS(SELECT 1 FROM versions WHERE object=objects.id)
-                             AND NOT EXISTS(SELECT 1 FROM uploads WHERE object=objects.id);
-         VACUUM;",
+                             AND NOT EXISTS(SELECT 1 FROM uploads WHERE object=objects.id);",
     )?;
+    // Compact directly into our private work directory. With temp_store set to
+    // MEMORY a plain VACUUM can stage a database-sized copy in RAM.
+    let compact = work.join("packed.sqlite3");
+    let Some(destination) = compact.to_str() else {
+        return err("备份工作目录路径无法编码");
+    };
+    snapshot.execute("VACUUM INTO ?1", [destination])?;
+    drop(snapshot);
+    fs::remove_file(&db)?;
+    let snapshot =
+        Connection::open_with_flags(&compact, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     validate(&snapshot)?;
     let temp = work.join("archive.part");
     let mut z = ZipWriter::new(File::create_new(&temp)?);
-    let db = file(&db)?;
+    let db = file(&compact)?;
     start(&mut z, DB, db.metadata()?.len())?;
     let (_, hash) = copy_hash(db, &mut z)?;
     let manifest = json!({"format":"cloud-drive-1","database":hash,"created":now()}).to_string();

@@ -305,6 +305,7 @@ window.AdminPanel = {
               <h2>本机备份</h2><button class="btn primary" @click="open('backup')" :disabled="stopping">创建备份</button>
             </div>
             <p class="muted">ZIP 备份保存在 <code>data/backups/</code>。包含站点设置、所有账号、当前文件、历史版本、回收站及已上传待保存内容。未传完的分片、分享链接、登录会话和操作记录不进入备份。</p>
+            <p>文档正文和图片文字索引随文件一起备份，包括关闭搜索后保留的索引。备份只保存当时已有的结果，不会触发重新识别。</p>
             <p class="notice">备份包含所有账号的私有数据。可手动下载至其他磁盘，妥善保存，以免原磁盘损坏时一并丢失。</p>
           </section>
           <section class="panel card stack">
@@ -321,6 +322,7 @@ window.AdminPanel = {
         </template>
         <section v-else-if="transfer==='恢复'" class="panel card stack">
           <h2>从备份恢复整站</h2>
+          <p>恢复后直接复用已有文字索引，搜索开关保持备份时的状态。旧备份中缺少的索引会在对应搜索开启、账号打开云盘后补建。</p>
           <div class="notice">恢复将用备份时的内容替换当前站点，所有会话和分享链接失效。旧数据会保留在 <code>data/maintenance/</code>，请为两份数据留出空间。</div>
           <ol class="admin-steps">
             <li><h3>确认备份文件</h3><p>将可信的备份包放在 <code>data/backups/</code>，记下完整文件名。建议先备份当前站点。</p></li>
@@ -420,7 +422,7 @@ window.AdminPanel = {
           <p v-else-if="modal==='verifyObjects'">逐个读取已入库的内容，核对文件长度和 SHA-256 摘要。校验期间其他操作可能需要等待，文件不会改变。</p>
           <p v-else-if="modal==='consolidate'">逐字节核对重复内容，完全相同才共用一份磁盘存储。所有文件名、版本、链接和个人配额保持不变。整理期间其他操作可能需要等待。</p>
           <p v-else-if="modal==='maintenance'">将检查数据库和内容文件大小，并清理过期的未完成上传。过期分片清理后无法续传，已上传待保存内容不会被删除。</p>
-          <p v-else-if="modal==='backup'">将备份所有账号及文件，包括历史版本、回收站和已上传待保存内容。备份期间部分操作可能需要等待。</p>
+          <p v-else-if="modal==='backup'">将备份所有账号及文件，包括文档和图片文字索引、历史版本、回收站及已上传待保存内容。备份期间部分操作可能需要等待。</p>
           <template v-else-if="modal==='stop'">
             <div class="notice">所有账号将暂时无法访问云盘。请先告知其他用户，确认传输任务的状态。</div>
             <p>已保存的文件及已上传待保存内容将留在本机。服务停止后，需要在本机重新启动程序。</p>
