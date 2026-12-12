@@ -54,7 +54,7 @@ pub async fn archive(
         let c = s.db.lock().unwrap();
         require_admin(&c, user(&c, &h)?)?;
         check_name(&q.name)?;
-        let path = s.root.join("backups").join(&q.name);
+        let path = backup::archive_path(&s.root, &q.name)?;
         if !q.name.ends_with(".zip") || path.is_symlink() {
             return err("无效的备份名");
         }

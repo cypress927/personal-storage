@@ -46,13 +46,25 @@ pub fn state(c: &Connection, root: &Path) -> Result<Value> {
         let m = item.metadata()?;
         backups.push(json!({"name":item.file_name().to_string_lossy(),"size":m.len(),"created":m.modified()?.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs()}));
     }
-    let logs=c.prepare("SELECT action,name,created FROM actions a JOIN users u ON a.uid=u.id WHERE action IN ('adminSettings','editUser','addUser','deleteUser','backup','deleteBackup','deletePrevious','maintenance','consolidate','verifyObjects') ORDER BY a.rowid DESC LIMIT 50")?.query_map([],|r|Ok(json!({"action":r.get::<_,String>(0)?,"name":r.get::<_,String>(1)?,"created":r.get::<_,i64>(2)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let logs=c.prepare("SELECT action,name,created FROM actions a JOIN users u ON a.uid=u.id WHERE action IN ('adminSettings','editUser','addUser','deleteUser','backup','deleteBackup','deletePrevious','maintenance','consolidate','verifyObjects','clearIndex','rebuildIndex') ORDER BY a.rowid DESC LIMIT 50")?.query_map([],|r|Ok(json!({"action":r.get::<_,String>(0)?,"name":r.get::<_,String>(1)?,"created":r.get::<_,i64>(2)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
     let objects: i64 = c.query_row("SELECT coalesce(sum(size),0) FROM objects", [], |r| {
         r.get(0)
     })?;
     let logical:i64=c.query_row("SELECT (SELECT coalesce(sum(size),0) FROM versions)+(SELECT coalesce(sum(size),0) FROM uploads WHERE status='ready')",[],|r|r.get(0))?;
+    let mut stats = json!({});
+    let mut indexed = 0_i64;
+    for engine in ["documents", "ocr"] {
+        let (count, bytes): (i64, i64) = c.query_row(
+            "SELECT count(*),coalesce(sum(length(CAST(body AS blob))),0)
+            FROM content_index WHERE (kind='ocr')=?",
+            [engine == "ocr"],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        stats[engine] = json!({"count":count,"bytes":bytes});
+        indexed += count;
+    }
     Ok(
-        json!({"users":list,"root":root,"previous":previous,"backups":backups,"objects":objects,"logical":logical,"logs":logs,
+        json!({"users":list,"root":root,"previous":previous,"backups":backups,"objects":objects,"logical":logical,"logs":logs,"indexed":indexed,"indexStats":stats,
         "settings":settings(c)?,"settingsRev":setting(c,"rev","0")?.parse::<i64>().unwrap_or_default()}),
     )
 }
@@ -61,6 +73,7 @@ pub fn command(c: &Connection, root: &Path, uid: i64, a: &str, v: &Value) -> Res
     require_admin(c, uid)?;
     let id = num(v, "id");
     match a {
+        "rebuildIndex" | "clearIndex" => return search::maintain(c, a, v),
         "verifyObjects" => return maintenance::verify(c, root),
         "consolidate" => return maintenance::consolidate(c, root),
         "deleteUser" => {
@@ -90,7 +103,23 @@ pub fn command(c: &Connection, root: &Path, uid: i64, a: &str, v: &Value) -> Res
             if v["settingsRev"].as_i64() != Some(rev) {
                 return err("配置已变化，请刷新后重新核对");
             }
-            for k in ["autoSave", "dedup", "resumeHours", "history", "shareDays"] {
+            for k in [
+                "autoSave",
+                "dedup",
+                "resumeHours",
+                "history",
+                "shareDays",
+                "documents",
+                "ocr",
+            ] {
+                if matches!(k, "documents" | "ocr") {
+                    if v.get(k).is_none() {
+                        continue;
+                    }
+                    if v[k].as_bool() != Some(setting(c, k, "true")? == "true") {
+                        search::advance_epoch(c)?
+                    }
+                }
                 let valid = match k {
                     "resumeHours" => (1..=720).contains(&num(v, k)),
                     "shareDays" => (1..=365).contains(&num(v, k)),
@@ -181,7 +210,7 @@ pub fn command(c: &Connection, root: &Path, uid: i64, a: &str, v: &Value) -> Res
             if !name.ends_with(".zip") {
                 return err("备份名称不正确");
             }
-            let file = root.join("backups").join(name);
+            let file = backup::archive_path(root, name)?;
             if file.exists() {
                 fs::remove_file(file)?;
             }

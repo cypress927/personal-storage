@@ -37,6 +37,8 @@ fn ensure_dir(p: &Path) -> Result<()> {
 fn sync_dir(p: &Path) -> Result<()> {
     #[cfg(unix)]
     File::open(p)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = p;
     Ok(())
 }
 
@@ -55,7 +57,7 @@ fn key_ok(key: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
-fn archive_path(root: &Path, name: &str) -> Result<PathBuf> {
+pub(crate) fn archive_path(root: &Path, name: &str) -> Result<PathBuf> {
     if !name.strip_suffix(".zip").is_some_and(key_ok) {
         return err("请使用备份列表中的完整文件名");
     }
@@ -93,10 +95,17 @@ fn validate(c: &Connection) -> Result<()> {
     // snapshot's own tables. Restore only accepts this application's format.
     c.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY; PRAGMA query_only=ON;")?;
     let reference = Connection::open_in_memory()?;
-    reference.execute_batch(include_str!("schema.sql"))?;
+    let (base, search) = include_str!("schema.sql")
+        .split_once("-- Search v2")
+        .unwrap();
+    reference.execute_batch(base)?;
     upload::init(&reference)?;
-    if schema(c)? != schema(&reference)? {
-        return err("备份的数据库结构与本程序不一致，请使用创建备份时的版本");
+    let actual = schema(c)?;
+    if actual != schema(&reference)? {
+        reference.execute_batch(search)?;
+        if actual != schema(&reference)? {
+            return err("备份的数据库结构与本程序不一致，请使用创建备份时的版本");
+        }
     }
     if c.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))? != "ok"
         || c.prepare("PRAGMA foreign_key_check")?.exists([])?
@@ -164,7 +173,7 @@ fn build(c: &Connection, root: &Path, work: &Path, target: &Path) -> Result<()> 
     // into a directory failed. Partial transfers never enter the archive.
     snapshot.execute_batch(
         "PRAGMA temp_store=MEMORY; PRAGMA journal_mode=DELETE; PRAGMA secure_delete=ON;
-         DELETE FROM sessions; DELETE FROM shares; DELETE FROM actions;
+         DELETE FROM sessions; DELETE FROM shares; DELETE FROM actions; DELETE FROM content_index;
          DELETE FROM upload_stages; DELETE FROM upload_parts;
          DELETE FROM uploads WHERE status<>'ready';
          DELETE FROM objects WHERE NOT EXISTS(SELECT 1 FROM versions WHERE object=objects.id)

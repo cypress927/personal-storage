@@ -1,6 +1,7 @@
 // The draft and its revision travel together. A background refresh may update
 // the overview, but must not overwrite edits or give an old draft a new revision.
 window.AdminPanel = {
+  emits:['refresh'],
   props: { state: Object, run: Function, bytes: Function, stamp: Function },
   data() {
     return {
@@ -11,10 +12,12 @@ window.AdminPanel = {
         addUser: '添加账号', editUser: '编辑账号', adminSettings: '保存系统设置',
         maintenance: '检查与清理', backup: '创建备份', deleteBackup: '删除备份',
         stop: '确认停机', deletePrevious: '删除旧实例副本', deleteUser: '删除账号',
-        verifyObjects: '校验文件内容', consolidate: '整理已有重复内容'
+        verifyObjects: '校验文件内容', consolidate: '整理已有重复内容', rebuildIndex:'重建文字索引', clearIndex:'清除文字索引'
       },
-      defaults: { autoSave: true, history: true, dedup: true, resumeHours: 24, shareDays: 7 },
+      defaults: { documents: true, ocr: true, autoSave: true, history: true, dedup: true, resumeHours: 24, shareDays: 7 },
       options: [
+        ['documents','文档内容搜索','搜索文档正文。关闭后保留已有索引，暂停提取和正文匹配。重新开启时只补缺失的内容。'],
+        ['ocr','图片文字搜索','在本机识别简体中文和英文。关闭后保留已识别的文字，暂停识别和匹配。重新开启可直接复用。'],
         ['autoSave', '上传完成后自动保存', '关闭后，新上传的内容会留在上传空间，等待用户手动保存。同名冲突始终需要手动处理。'],
         ['history', '保留历史版本', '关闭后，上传新版本时不再保留本次替换的旧版。之前保留的历史版本不受影响。'],
         ['dedup', '新写入去重', '相同内容可以共用一份存储。关闭后不拆分已有副本，个人空间始终按每份文件计量。']
@@ -136,6 +139,9 @@ window.AdminPanel = {
         }
       }
       if (action === 'adminSettings') Object.assign(data, this.draft, { settingsRev: this.revision })
+      if (action === 'clearIndex' || action === 'rebuildIndex') {
+        Object.assign(data,{engine:this.target.engine,epoch:this.target.epoch})
+      }
       if (action === 'deleteUser') {
         if (this.account.name !== this.target.name) {
           this.formError = '账号名称不一致，请核对后再试。'
@@ -261,6 +267,17 @@ window.AdminPanel = {
         </div>
         <p class="muted">内容逻辑总量包括当前文件、历史版本、回收站和已上传待保存内容。实际占用仅统计内容文件，不含数据库、备份和未传完的分片。</p>
         <hr>
+        <div class="line-between"><h3>文字索引</h3><button class="link" @click="$emit('refresh')">刷新用量</button></div>
+        <p class="muted">关闭搜索后保留已提取的文字，不计入个人配额。如需释放索引占用，可在关闭相应搜索后选择“清除文字索引”。</p>
+        <div class="admin-list-row" v-for="[engine,title] in options.filter(o=>o[0]==='documents'||o[0]==='ocr')" :key="engine">
+          <div>
+            <button class="link" @click="go('系统设置')">{{title}} · {{admin.settings[engine]?'已开启':'已关闭'}}</button>
+            <small>索引 {{admin.indexStats[engine].count}} 条 · {{bytes(admin.indexStats[engine].bytes)}}</small>
+          </div>
+          <button class="btn" v-if="admin.settings[engine]" @click="open('rebuildIndex',{engine,title,epoch:state.indexEpoch})">重建文字索引</button>
+          <button class="btn danger" v-else :disabled="!admin.indexStats[engine].count" @click="open('clearIndex',{engine,title,epoch:state.indexEpoch})">清除文字索引</button>
+        </div>
+        <hr>
         <h3>检查与清理</h3>
         <p class="muted">检查数据库及内容文件大小，清理过期的未完成上传。已上传待保存的内容会保留。</p>
         <div class="actions"><button class="btn primary" :disabled="stopping" @click="open('maintenance')">检查与清理</button>
@@ -377,6 +394,7 @@ window.AdminPanel = {
           </template>
           <template v-else-if="modal==='adminSettings'">
             <p>请核对以下改动。保存后适用于所有账号。</p>
+            <p v-if="(base.ocr&&!draft.ocr)||(base.documents&&!draft.documents)" class="notice">关闭后该类文字不再参与搜索，已有索引保留。重新开启时可以直接复用。</p>
             <div v-for="[key,title] in options" :key="key">
               <div v-if="base[key]!==draft[key]" class="line-between">{{title}}<strong>{{draft[key]?'开启':'关闭'}}</strong></div>
             </div>
@@ -397,6 +415,8 @@ window.AdminPanel = {
             <p><strong>{{target.name}}</strong> · {{bytes(target.size)}}</p>
             <div class="notice">将永久删除这份本机备份，无法恢复。当前站点内容和已下载的副本不受影响。</div>
           </template>
+          <p v-else-if="modal==='rebuildIndex'">将重建所有账号的“{{target.title}}”索引。打开云盘后逐项重新提取，期间搜索结果可能不完整。其他索引和原文件不受影响。</p>
+          <p v-else-if="modal==='clearIndex'" class="error">将清除所有账号为“{{target.title}}”保留的索引。原文件、描述和其他索引不变。之后重新开启这项搜索需要重新提取文字。</p>
           <p v-else-if="modal==='verifyObjects'">逐个读取已入库的内容，核对文件长度和 SHA-256 摘要。校验期间其他操作可能需要等待，文件不会改变。</p>
           <p v-else-if="modal==='consolidate'">逐字节核对重复内容，完全相同才共用一份磁盘存储。所有文件名、版本、链接和个人配额保持不变。整理期间其他操作可能需要等待。</p>
           <p v-else-if="modal==='maintenance'">将检查数据库和内容文件大小，并清理过期的未完成上传。过期分片清理后无法续传，已上传待保存内容不会被删除。</p>
@@ -410,7 +430,7 @@ window.AdminPanel = {
           <footer>
             <button ref="cancel" type="button" :disabled="busy" @click="close">取消</button>
             <button type="button" v-if="review" :disabled="busy" @click="review=false">返回修改</button>
-            <button type="submit" class="btn" :class="modal==='deleteBackup'||modal==='deletePrevious'||modal==='deleteUser'||modal==='stop'||(review && account.disabled)?'danger':'primary'" :disabled="busy">
+            <button type="submit" class="btn" :class="modal==='deleteBackup'||modal==='deletePrevious'||modal==='deleteUser'||modal==='clearIndex'||modal==='stop'||(review && account.disabled)?'danger':'primary'" :disabled="busy">
               {{busy?'正在处理…':modal==='editUser'?(review?'保存修改':'核对修改'):titles[modal]}}
             </button>
           </footer>

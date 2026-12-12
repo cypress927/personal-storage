@@ -1,10 +1,12 @@
 mod admin;
 mod backup;
 mod core;
+mod documents;
 mod download;
 mod export;
 mod files;
 mod maintenance;
+mod search;
 mod upload;
 use crate::core::*;
 use axum::{
@@ -180,7 +182,7 @@ fn action(app: &App, h: HeaderMap, v: Value) -> Result<Response> {
             json!({"ok":true})
         }
         "clearRecords" => {
-            tx.execute("UPDATE actions SET action='',result=CASE WHEN action IN ('move','rename') THEN '{}' ELSE result END WHERE uid=? AND action NOT IN ('adminSettings','editUser','addUser','deleteUser','backup','deleteBackup','deletePrevious','maintenance','consolidate','verifyObjects')",[uid])?;
+            tx.execute("UPDATE actions SET action='',result=CASE WHEN action IN ('move','rename') THEN '{}' ELSE result END WHERE uid=? AND action NOT IN ('adminSettings','editUser','addUser','deleteUser','backup','deleteBackup','deletePrevious','maintenance','consolidate','verifyObjects','clearIndex','rebuildIndex')",[uid])?;
             tx.execute(
                 "DELETE FROM uploads WHERE uid=? AND status IN ('cancelled','expired','saved')",
                 [uid],
@@ -191,9 +193,8 @@ fn action(app: &App, h: HeaderMap, v: Value) -> Result<Response> {
             upload::command(&tx, &app.root, uid, a, &v)?
         }
         "adminSettings" | "addUser" | "editUser" | "deleteUser" | "maintenance" | "consolidate"
-        | "verifyObjects" | "backup" | "deleteBackup" | "deletePrevious" => {
-            admin::command(&tx, &app.root, uid, a, &v)?
-        }
+        | "verifyObjects" | "backup" | "deleteBackup" | "deletePrevious" | "rebuildIndex"
+        | "clearIndex" => admin::command(&tx, &app.root, uid, a, &v)?,
         "defer" | "discardPlan" => files::plan(&tx, uid, a, &v)?,
         _ => {
             let result = files::command(&tx, uid, a, &v)?;
@@ -209,6 +210,9 @@ fn action(app: &App, h: HeaderMap, v: Value) -> Result<Response> {
             result
         }
     };
+    if matches!(a, "trash" | "purge" | "rename" | "move" | "restoreVersion") {
+        search::prune(&tx, uid)?;
+    }
     tx.execute(
         "INSERT INTO actions(uid,key,digest,action,result,created) VALUES(?,?,?,?,?,?)",
         params![
@@ -295,10 +299,42 @@ fn web() -> Router<App> {
         include_str!("../web/index.html"),
         "\n<script src=\"/vue.js\"></script>",
         "<script src=\"/icons.js\"></script><script src=\"/admin.js\"></script>",
+        "<script src=\"/filters.js\"></script><script src=\"/search.js\"></script>",
         "<script src=\"/app.js\"></script></body></html>"
     );
     let script = "text/javascript; charset=utf-8";
+    macro_rules! asset {
+        ($path:literal,$mime:expr) => {
+            get(move || async move {
+                (
+                    [(header::CONTENT_TYPE, $mime)],
+                    &include_bytes!(concat!("../web/", $path))[..],
+                )
+            })
+        };
+    }
     Router::new()
+        .route("/filters.js", asset!("filters.js", script))
+        .route("/search.js", asset!("search.js", script))
+        .route(
+            "/ocr/tesseract.min.js",
+            asset!("ocr/tesseract.min.js", script),
+        )
+        .route("/ocr/worker.min.js", asset!("ocr/worker.min.js", script))
+        .route(
+            "/ocr/tesseract-core-lstm.wasm.js",
+            asset!("ocr/tesseract-core-lstm.wasm.js", script),
+        )
+        .route(
+            "/ocr/chi_sim.traineddata.gz",
+            asset!("ocr/chi_sim.traineddata.gz", "application/gzip"),
+        )
+        .route(
+            "/ocr/eng.traineddata.gz",
+            asset!("ocr/eng.traineddata.gz", "application/gzip"),
+        )
+        .route("/api/index", post(search::index))
+        .route("/api/search", post(search::search))
         .route("/", get(move || async move { Html(page) }))
         .route(
             "/licenses",
@@ -307,7 +343,12 @@ fn web() -> Router<App> {
                     "Vue\n",
                     include_str!("../web/VUE-LICENSE"),
                     "\nLucide\n",
-                    include_str!("../web/LUCIDE-LICENSE")
+                    include_str!("../web/LUCIDE-LICENSE"),
+                    "\nTesseract.js, Tesseract core, chi_sim and eng\n",
+                    include_str!("../web/ocr/LICENSE.md"),
+                    include_str!("../web/ocr/CORE-LICENSE"),
+                    include_str!("../web/ocr/tesseract.min.js.LICENSE.txt"),
+                    include_str!("../web/ocr/worker.min.js.LICENSE.txt")
                 )
             }),
         )
@@ -319,7 +360,11 @@ fn web() -> Router<App> {
                     concat!(
                         include_str!("../web/style.css"),
                         "\n",
-                        include_str!("../web/pages.css")
+                        include_str!("../web/pages.css"),
+                        "\n",
+                        include_str!("../web/filters.css"),
+                        "\n",
+                        include_str!("../web/search.css")
                     ),
                 )
             }),

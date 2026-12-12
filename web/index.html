@@ -36,7 +36,8 @@
   </div>
  </aside>
  <header class="topbar">
-  <label class="search"><ic n="Search"></ic><input type="search" v-model="query" placeholder="搜索文件、标签或设置" ref="search" @input="searchChange"><kbd>⌘ K</kbd></label>
+  <label class="search"><ic n="Search"></ic><input type="search" v-model="query" maxlength="256" placeholder="搜索文件、内容、描述或设置" ref="search" @input="searchChange"><kbd>⌘ K</kbd></label>
+  <button class="btn open-filter" aria-label="高级搜索" title="高级搜索" :class="{soft:filter}" @click="startFilter"><ic n="SlidersHorizontal"></ic><span>高级搜索</span></button>
   <button class="profile" @click="open('profile')" aria-label="账号菜单"><span class="avatar">{{user.name.slice(0,1)}}</span><span>{{user.name}}</span><small v-if="user.admin">管理员</small><ic n="ChevronDown"></ic></button>
  </header>
  <main class="main">
@@ -46,23 +47,34 @@
   <div v-if="syncing" class="sync" aria-live="polite">正在核对最新状态…</div>
   <template v-if="browser">
    <div class="heading">
-    <div class="breadcrumbs"><template v-if="page==='files'&&!query">
+    <div class="breadcrumbs"><template v-if="page==='files'&&!searching">
       <template v-for="f in parents" :key="f.id"><button @click="go('files',f.id)">{{f.name}}</button><ic n="ChevronRight"></ic></template>
     </template><h1>{{title}}</h1><small>{{rows.length}} 项</small></div>
-    <div class="actions" v-if="page==='files'&&!query">
+    <div class="actions" v-if="page==='files'&&!searching">
       <button class="btn" aria-label="新建文件夹" @click="open('mkdir')"><ic n="FolderPlus"></ic><span>新建文件夹</span></button>
       <button class="btn" title="上传文件夹" aria-label="上传文件夹" @click="$refs.dirPicker.click()"><ic n="FolderInput"></ic><span>上传文件夹</span></button>
       <button class="btn primary" @click="pick()"><ic n="Upload"></ic>上传</button>
+    </div>
+    <div v-if="searching" class="actions">
+      <button class="btn" @click="resetSearch"><ic n="X"></ic>退出搜索</button>
     </div>
     <button v-if="page==='trash'&&rows.length" class="btn danger" @click="open('purgeAll')">清空回收站</button>
    </div>
    <div class="workspace" :class="{wide:!selected}">
     <section class="panel browser">
+     <div v-if="searching" class="scope">
+      <button v-if="filter" class="link filter-label" @click="startFilter" :title="summary">{{summary}}</button>
+      <span v-else>全部文件 · 名称、描述、标签和正文</span>
+      <button v-if="indexChanged" class="link" @click="scheduleSearch()">新内容已就绪，刷新结果</button>
+      <button v-else class="link" @click="go('tasks')">{{indexPaused?'索引已暂停':toIndex.length?'待索引 '+toIndex.length+' 项':indexFailed.length?'提取失败 '+indexFailed.length+' 项':'已索引 '+indexedCount+' 项'}}</button>
+      <small v-if="!s.settings.ocr||!s.settings.documents">{{!s.settings.ocr?'图片文字搜索已关闭 ':''}}{{!s.settings.documents?'文档内容搜索已关闭':''}}</small>
+     </div>
      <div class="toolbar">
       <template v-if="selection.length">
        <span class="selection">已选 {{selection.length}} 项</span>
        <div class="actions" v-if="page==='trash'"><button @click="open('restore')"><ic n="RotateCcw"></ic>恢复</button><button class="danger" @click="open('purge')"><ic n="Trash2"></ic>彻底删除</button></div>
        <div class="actions" v-else>
+        <button v-if="searching&&selected" @click="showLocation(selected)"><ic n="FolderOpen"></ic>打开所在位置</button>
         <button v-if="selected&&!selected.folder" @click="download(selected)"><ic n="Download"></ic>下载</button>
         <button v-else @click="bundle"><ic n="Download"></ic>打包下载</button>
         <button v-if="selected&&!selected.folder" @click="open('share')"><ic n="Link"></ic>分享链接</button>
@@ -81,7 +93,8 @@
        <button :class="{active:grid}" title="网格" @click="setView(true)"><ic n="LayoutGrid"></ic></button>
       </div>
      </div>
-     <div class="scroll" :key="page+'-'+folder">
+     <div class="scroll" :class="{results:searching}" :key="page+'-'+folder+'-'+searching">
+      <div v-if="searching&&(searchBusy||searchError)" class="empty" role="status">{{searchError||'正在搜索…'}}<button v-if="searchError" class="btn" @click="scheduleSearch()">重试</button></div>
       <div class="settings-matches" v-if="settingsMatches.length">
         <button class="link" v-for="hit in settingsMatches" :key="hit.section+hit.title" @click="openSetting(hit)">
           <ic n="SlidersHorizontal"></ic>{{hit.section===hit.title?hit.title:hit.section+' › '+hit.title}}
@@ -91,25 +104,34 @@
        <thead><tr><th><input type="checkbox" aria-label="全选" :checked="rows.length===selection.length" :indeterminate="selection.length>0&&rows.length!==selection.length" @change="selectAll"></th>
         <th @click="sortBy='name'">名称 {{sortBy==='name'?'↑':''}}</th><th>大小</th><th @click="sortBy='modified'">{{page==='trash'?'删除时间':'修改时间'}} {{sortBy==='modified'?'↓':''}}</th><th>操作</th>
        </tr></thead>
-       <tbody><tr v-for="f in rows" :key="f.id" :class="{selected:selection.includes(f.id)}" tabindex="0" @click="select(f)" @dblclick="enter(f)" @keydown.enter.self="enter(f)" @contextmenu.prevent="more(f)">
+       <tbody><tr v-for="f in rows" :data-node="f.id" :key="f.id" :class="{selected:selection.includes(f.id)}" tabindex="0" @click="select(f)" @dblclick="enter(f)" @keydown.enter.self="enter(f)" @contextmenu.prevent="more(f)">
         <td @click.stop><input type="checkbox" :aria-label="'选择 '+f.name" :value="f.id" v-model="selection"></td>
-        <td><div class="filename"><file-icon :file="f"></file-icon><span :title="f.name">{{f.name}}</span><ic v-if="f.fav" n="Star"></ic><ic v-if="f.shares" n="Link"></ic></div></td>
+        <td><div class="filename"><file-icon :file="f"></file-icon><span :title="f.name"><mark-hits :text="f.name" :words="searching?words:null"></mark-hits></span><ic v-if="f.fav" n="Star"></ic><ic v-if="f.shares" n="Link"></ic></div>
+          <div v-if="searching" class="result-info">
+            <div v-for="(text,k) in matches[f.id]" :key="k" class="excerpt"><small>{{k==='description'?'描述':k==='tags'?'标签':f.engine==='ocr'?'图片文字':'正文'}}</small><mark-hits :text="text" :words="words"></mark-hits></div>
+            <button class="link origin" :title="pathOf(f.parent)" :aria-label="'打开所在位置 '+f.name" @click.stop="showLocation(f)" @dblclick.stop><ic n="FolderOpen"></ic>{{pathOf(f.parent)}}</button>
+          </div></td>
         <td>{{f.folder?'—':bytes(f.size)}}</td><td>{{stamp(f.trashed_at||f.modified)}}</td>
         <td><button class="icon-btn" :aria-label="f.name+' 更多'" @click.stop="more(f)"><ic n="Ellipsis"></ic></button></td>
        </tr></tbody>
       </table>
       <div v-else-if="rows.length" class="grid-view">
-       <div v-for="f in rows" :key="f.id" class="tile" :class="{selected:selection.includes(f.id)}" @click="select(f)" @dblclick="enter(f)" @contextmenu.prevent="more(f)">
+       <div v-for="f in rows" :key="f.id" class="tile" :data-node="f.id" tabindex="0" @keydown.enter.self="enter(f)" :class="{selected:selection.includes(f.id)}" @click="select(f)" @dblclick="enter(f)" @contextmenu.prevent="more(f)">
         <input type="checkbox" :value="f.id" v-model="selection" @click.stop :aria-label="'选择 '+f.name">
         <img v-if="!f.trash&&kind(f)==='image'" loading="lazy" :src="url(f.current,true)" alt=""><file-icon v-else :file="f"></file-icon>
-        <span>{{f.name}}</span><button class="icon-btn" @click.stop="more(f)" aria-label="更多"><ic n="Ellipsis"></ic></button>
+        <span :title="f.name"><mark-hits :text="f.name" :words="searching?words:null"></mark-hits></span>
+        <template v-if="searching">
+          <small v-for="(text,k) in matches[f.id]" :key="k" class="excerpt"><mark-hits :text="text" :words="words"></mark-hits></small>
+          <button class="link" @click.stop="showLocation(f)" @dblclick.stop>打开所在位置</button>
+        </template>
+        <button class="icon-btn" @click.stop="more(f)" aria-label="更多"><ic n="Ellipsis"></ic></button>
        </div>
       </div>
-      <div v-else-if="!settingsMatches.length" class="empty big-empty">
+      <div v-else-if="!settingsMatches.length&&!(searching&&(searchBusy||searchError))" class="empty big-empty">
        <div class="illustration"><file-icon :file="{folder:true}"></file-icon></div>
-       <strong>{{query?'没有找到匹配的文件':emptyText}}</strong>
-       <p v-if="page==='files'&&!query">拖放文件到这里，或选择本机文件上传</p>
-       <button v-if="page==='files'&&!query" @click="pick()" class="btn primary"><ic n="Upload"></ic>选择文件</button>
+       <strong>{{searching?'没有找到匹配的文件':emptyText}}</strong>
+       <p v-if="page==='files'&&!searching">拖放文件到这里，或选择本机文件上传</p>
+       <button v-if="page==='files'&&!searching" @click="pick()" class="btn primary"><ic n="Upload"></ic>选择文件</button>
       </div>
      </div>
      <div class="feedback" :class="{error:!!error}" role="status"><ic :n="error?'CircleAlert':notice?'CircleCheck':'Info'"></ic>
@@ -122,23 +144,28 @@
      <div class="preview"><img v-if="!selected.trash&&kind(selected)==='image'" :src="url(selected.current,true)" alt=""><file-icon v-else :file="selected"></file-icon></div>
      <div class="line-between"><h3>{{selected.name}}</h3><button v-if="!selected.trash" class="icon-btn" :title="selected.fav?'取消收藏':'收藏'" @click="favorite(selected)"><ic :class="{gold:selected.fav}" n="Star"></ic></button></div>
      <small>{{pathOf(selected.parent)}}</small>
+     <button class="link" v-if="searching" @click="showLocation(selected)">打开所在位置</button>
      <div class="meta">
       <div v-if="!selected.folder" class="line-between"><span>当前版本</span><b>{{bytes(selected.size)}}</b></div>
       <div v-if="!selected.folder&&!selected.trash" class="line-between"><span>历史版本</span><button class="link" @click="open('versions')">合计 {{bytes(selected.history)}} ›</button></div>
       <div class="line-between"><span>占用空间</span><b>{{bytes(totalSize(selected))}}</b></div>
       <div v-if="!selected.folder&&!selected.trash" class="line-between"><span>分享链接</span><button class="link" @click="go('shares')">{{selected.shares}} 条 ›</button></div>
       <div class="line-between"><span>修改时间</span><span>{{stamp(selected.modified)}}</span></div>
+      <div v-if="!selected.trash" class="desc-meta">
+       <div class="line-between"><span>描述</span><button class="link" @click="open('description')">{{selected.description?'编辑描述':'添加描述'}}</button></div>
+       <p v-if="selected.description"><mark-hits :text="selected.description" :words="searching?words:null"></mark-hits></p>
+      </div>
       <div v-if="!selected.trash" class="line-between"><span>标签</span><button class="link" @click="open('tags')">{{selected.tags||'添加标签'}} ›</button></div>
      </div>
      <div v-if="selected.trash" class="actions"><button class="btn soft" @click="open('restore')">恢复</button><button class="btn danger" @click="open('purge')">彻底删除</button></div>
      <template v-else>
-      <div class="actions"><button class="btn soft" @click="enter(selected)">{{selected.folder?'打开':'预览'}}</button><button class="btn" v-if="!selected.folder" @click="pick(selected)">上传新版本</button><button v-else @click="open('rename')">重命名</button></div>
+      <div class="actions"><button class="btn soft" @click="enter(selected)">{{selected.folder?'打开':'预览'}}</button><button class="btn" v-if="!selected.folder&&!searching" @click="pick(selected)">上传新版本</button><button v-else @click="open('rename')">重命名</button></div>
       <button class="link danger" @click="open('trash')"><ic n="Trash2"></ic>移入回收站</button>
      </template>
     </aside>
    </div>
   </template>
-  <admin-panel v-else-if="page==='admin'&&user.admin" ref="admin" :state="s" :run="run" :bytes="bytes" :stamp="stamp"></admin-panel>
+  <admin-panel v-else-if="page==='admin'&&user.admin" ref="admin" :state="s" :run="run" :bytes="bytes" :stamp="stamp" @refresh="refresh"></admin-panel>
   <template v-else>
    <div class="heading"><div class="breadcrumbs"><h1>{{title}}</h1></div>
     <div class="actions"><button v-if="page==='tasks'" class="btn" @click="open('clearRecords')">清除已完成记录</button>
@@ -182,6 +209,16 @@
        </div>
       </div>
       <div v-if="!pending.length" class="empty"><ic n="CircleCheck"></ic><strong>没有待处理的上传</strong></div>
+     </section>
+     <section class="panel card stack">
+      <div class="line-between"><h2>文字索引</h2><small>已完成 {{indexedCount}} · 待处理 {{toIndex.length}} · 失败 {{indexFailed.length}}</small></div>
+      <p class="muted">打开云盘时逐项提取文档内容和图片文字。关闭页面会暂停，重新打开后继续。仅搜索当前文件，未完成或失败的文字不作为排除依据。</p>
+      <p v-if="indexBusy" role="status">正在处理 {{map[indexBusy]?.name}}</p>
+      <div class="notice" v-if="indexPaused">{{indexPaused}} <button class="link" @click="retryIndex">重试</button></div>
+      <div v-for="n in indexFailed" :key="n.id" class="record line-between">
+       <span>{{n.name}} · {{n.indexError}}</span><button class="link" :disabled="!!indexBusy" @click="indexOne(n,true)">重试提取</button>
+      </div>
+      <div class="actions" v-if="user.admin"><button @click="openSetting({section:'系统设置'})">系统设置</button><button @click="openSetting({section:'存储维护'})">存储维护</button></div>
      </section>
      <section class="panel card stack"><h2>最近操作</h2>
       <div v-for="t in completed" :key="t.id" class="record line-between"><span>{{status(t)}} · {{t.name}}</span><small>{{stamp(t.updated)}}</small><button class="link" v-if="map[t.node]&&!map[t.node].trash" @click="locate(map[t.node])">打开位置</button></div>
@@ -227,7 +264,7 @@
        <div class="actions"><button @click="open('password')">修改密码</button><button @click="open('resetPrefs')">重置偏好</button><button v-if="user.admin" @click="go('admin')">管理员</button><button @click="logout">退出登录</button></div>
      </section>
      <section class="panel card stack"><h2>关于云盘</h2>
-       <p>本机版 0.1.0 · 登录会话有效期 7 天。操作记录与重试凭据保留 30 天。清除已完成记录不会清除用于防止重复执行的凭据。</p>
+       <p>本机版 0.2.0 · 登录会话有效期 7 天。操作记录与重试凭据保留 30 天。清除已完成记录不会清除用于防止重复执行的凭据。</p>
        <a href="/licenses" target="_blank" rel="noopener">前端组件许可</a>
      </section>
     </template>
@@ -238,6 +275,9 @@
  </main>
  <nav class="mobile-nav"><button v-for="item in mobile" :class="{active:page===item[0]}" :key="item[0]" @click="go(item[0])"><ic :n="item[1]"></ic>{{item[2]}}</button></nav>
 
+ <dialog ref="filterBox" class="search-editor" aria-labelledby="search-editor-title" @cancel.prevent="closeFilter">
+  <search-filters v-if="editingFilters" v-model="filter" @apply="applyFilter" @cancel="closeFilter" @clear="applyFilter(null)"></search-filters>
+ </dialog>
  <dialog ref="modal" :class="{viewer:mode==='preview'}" @cancel.prevent="close">
   <form v-if="mode" @submit.prevent="submit">
    <div class="line-between"><h2>{{modalTitle}}</h2><button type="button" class="icon-btn" aria-label="关闭" @click="close"><ic n="X"></ic></button></div>
@@ -253,7 +293,8 @@
       <template v-if="!target.trash">
        <button type="button" @click="close();enter(target)">{{target.folder?'打开':'预览'}}</button>
        <button type="button" @click="close();mobileDetail=true">查看详情</button>
-       <button type="button" v-for="a in ['rename','move','copy','tags']" @click="open(a)">{{labels[a]}}</button>
+       <button type="button" v-if="searching" @click="showLocation(target)">打开所在位置</button>
+       <button type="button" v-for="a in ['rename','move','copy','tags','description']" @click="open(a)">{{labels[a]}}</button>
        <button type="button" @click="favorite(target);close()">{{target.fav?'取消收藏':'收藏'}}</button>
        <button type="button" v-if="!target.folder" @click="open('versions')">历史版本</button>
        <button type="button" v-if="!target.folder" @click="open('share')">分享链接</button>
@@ -307,6 +348,7 @@
      <label v-if="form.items.length<2">{{mode==='mkdir'?'文件夹名称':'新名称'}}<input v-model="form.name" autofocus required autocomplete="off" maxlength="255"></label>
      <p v-if="form.items.length>1">将依次处理 {{form.items.length}} 项。冲突时保留未完成项。</p>
     </template>
+    <label v-if="mode==='description'">描述<textarea v-model="form.description" maxlength="2000" rows="5" placeholder="记录用途、来源或方便日后查找的关键词"></textarea><small>最多 2000 字，留空保存可清除。描述仅自己可见。</small></label>
     <template v-if="mode==='tags'"><label>标签<input v-model="form.tags" placeholder="用空格分隔多个标签"></label></template>
     <template v-if="mode==='password'"><label>当前密码<input type="password" required autocomplete="current-password" v-model="form.current"></label>
      <label>新密码<input type="password" required minlength="8" maxlength="128" autocomplete="new-password" v-model="form.password"></label></template>

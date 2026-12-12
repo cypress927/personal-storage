@@ -8,8 +8,9 @@ const { randomUUID } = require("node:crypto");
 
 const work = path.resolve(__dirname, "../.work");
 const root = fs.mkdtempSync(path.join(work,"ui-"));
-const exe = path.join(root, "cloud-drive");
-fs.copyFileSync(path.join(work,"target",process.env.PROFILE||"debug","cloud-drive"),exe);
+const program=process.platform==="win32"?"cloud-drive.exe":"cloud-drive";
+const exe = path.join(root, program);
+fs.copyFileSync(path.join(work,"target",process.env.PROFILE||"debug",program),exe);
 const server = spawn(exe, ["--port","0"],{cwd:root,stdio:["ignore","pipe","inherit"]});
 let browser, page;
 const errors=[];
@@ -136,6 +137,8 @@ const shot = name=>page.screenshot({path:path.join(work,name+".png")});
   await page.locator("tbody tr").nth(1).waitFor();
   await shot("mobile");
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),390);
+  await page.setViewportSize({width:1440,height:900});
+  await require("./search.cjs")({page,btn,nav,shot,dialog,url});
   assert.deepEqual(errors,[]);
   console.log("浏览器验证通过：首次启动、目录、上传、重名重试、空间、回收恢复、管理员和手机布局");
 })().catch(async e=>{

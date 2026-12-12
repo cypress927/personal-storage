@@ -1,0 +1,27 @@
+.topbar .profile{margin-left:auto}
+.open-filter{flex:none}
+.scope{display:flex;align-items:center;flex-wrap:wrap;gap:6px 14px;padding:6px var(--pad);color:var(--muted);background:#f8fcfb;border-bottom:1px solid var(--line);font-size:.91rem}
+.scope .link{min-height:30px;text-align:left}
+.scope button:last-of-type{margin-left:auto}
+.filter-label{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block;max-width:65%}
+mark{background:#ffe7a1;color:#593a00;border-radius:3px}
+.results td{padding-block:12px!important}
+.result-info{padding-left:46px;min-width:0}
+.result-info .origin{max-width:100%;min-height:27px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:.84rem;display:block;text-align:left}
+.origin svg{vertical-align:-3px;margin-right:6px;width:15px}
+.excerpt{display:block;white-space:normal;overflow-wrap:anywhere;color:var(--text);font-size:.91rem;margin-top:4px;line-height:1.5}
+.excerpt small{margin-right:7px;color:var(--muted)}
+.results .tile{justify-content:flex-start;height:auto;min-height:170px}
+.results .tile .excerpt{font-size:.82rem;max-width:100%}
+.desc-meta p{white-space:pre-wrap;overflow-wrap:anywhere;color:var(--text);max-height:7rem;overflow:auto}
+[data-node]:focus-visible{outline-offset:-3px}
+@container browser (max-width:710px){.result-info{padding-left:0}}
+@media(max-width:760px){
+  .open-filter span{display:none}
+  .open-filter{padding:6px;width:42px}
+  .scope{padding-block:4px;font-size:.82rem;gap:3px}
+  .scope .filter-label{max-width:62%}
+  .scope .link{font-size:.82rem}
+  .topbar .search{min-width:0}
+  .scope small{width:100%}
+}

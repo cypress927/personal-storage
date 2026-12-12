@@ -119,6 +119,7 @@ def run(binary):
         api.edit("move", original, parent=folder)
         api.edit("favorite", original, value=True)
         api.edit("tags", original, tags="示例")
+        api.edit("description", original, description="画册来源\n第二行")
         old = api.selection(folder)
         api.action("mkdir", parent=folder, name="空目录")
         api.request("/api/export", old, expected=409)
@@ -178,6 +179,7 @@ def run(binary):
         state = api.state()
         assert not state["shares"] and not state["records"]
         assert state["user"]["used"] == SIZE and state["user"]["reserved"] == SIZE
+        assert api.node(original)["description"] == "画册来源\n第二行"
         assert api.request(f"/api/download?version={version}") == CONTENT
         assert api.request(f"/api/download?upload={pending['id']}") == CONTENT
         assert api.action("saveUpload", **pending)["status"] == "saved"
@@ -280,8 +282,87 @@ def run(binary):
         print("通过：实例互斥、离线重置所有者密码、旧会话失效、偏好冲突保护")
 
 
+def search_checks(binary):
+    with server(binary) as api:
+        owner_password = secrets.token_hex(16)
+        api.action("setup", name="admin", password=owner_password)
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("word/document.xml",
+                '<w:document><w:p><w:r><w:t>星球探险 Voyage</w:t></w:r></w:p></w:document>')
+        doc = buf.getvalue()
+
+        def upload(name, data, **extra):
+            t = api.action("createUpload", parent=0, name=name, size=len(data), **extra)
+            api.request(f"/api/part?id={t['id']}&offset=0", data)
+            complete = api.action("finishUpload", id=t["id"])
+            return api.action("saveUpload", id=t["id"], rev=complete["rev"])["node"]
+
+        def source(n):
+            f = api.node(n)
+            return dict(id=n, name=f["name"], version=f["current"], epoch=api.state()["indexEpoch"])
+
+        terms = {"terms":[{"value":v, "match":"contains"} for v in ["星球", "VOYAGE", "再次更新"]]}
+        idx = upload("正文.docx", doc)
+        api.edit("description", idx, description="原始描述")
+        first = source(idx)
+        assert api.request("/api/index", first) == {"error":""}
+        assert api.request("/api/index", first) == {"error":""}
+        clone = api.edit("copy", idx, parent=0, name="另一个.docx")["id"]
+        assert api.node(clone)["description"] == "原始描述"
+        api.edit("description", clone, description="")
+        assert api.node(idx)["description"] == "原始描述"
+        hits = api.request("/api/search", terms)
+        assert len(hits) == 2 and all(x["hits"] == [0,1] for x in hits)
+        assert api.state()["admin"]["indexed"] == 1
+        other = Client(api.port)
+        member = {"name":"other","password":secrets.token_hex(16)}
+        api.action("addUser",quota=SIZE,**member)
+        other.action("login",**member)
+        assert other.request("/api/search",terms) == []
+        other.request("/api/index", first, expected=409)
+        api.edit("trash",clone)
+        assert [x["id"] for x in api.request("/api/search",terms)] == [idx]
+        api.edit("rename",idx,name="新内容.txt")
+        api.request("/api/index",first,expected=409)
+        assert api.state()["admin"]["indexed"] == 0
+        upload("新内容.txt","再次更新".encode(),target=idx,target_rev=api.node(idx)["rev"])
+        source2 = source(idx)
+        assert api.request("/api/index",source2)["error"] == ""
+        assert api.request("/api/search",terms)[0]["hits"] == [2]
+        old = api.state()
+        api.action("adminSettings",settingsRev=old["admin"]["settingsRev"],
+                   **dict(old["settings"],documents=False))
+        assert api.state()["admin"]["indexStats"] == old["admin"]["indexStats"]
+        assert api.request("/api/search",terms)==[]
+        api.request("/api/index",source2,expected=409)
+        assert api.node(idx)["index"] == "off"
+        stale_epoch=api.state()["indexEpoch"]
+        api.action("rebuildIndex",engine="ocr",epoch=stale_epoch)
+        assert api.state()["admin"]["indexed"] == 1
+        api.action("adminSettings",settingsRev=api.state()["admin"]["settingsRev"],**old["settings"])
+        assert api.node(idx)["index"] == "ready"
+        assert api.request("/api/search",terms)[0]["hits"] == [2]
+        api.action("clearIndex",engine="documents",epoch=stale_epoch,expected=409)
+        backup=api.action("backup")["name"]
+        api.action("rebuildIndex",engine="documents",epoch=api.state()["indexEpoch"])
+        assert api.node(idx)["index"] == "pending"
+        api.request("/api/index",source(idx))
+        assert api.state()["admin"]["indexed"] == 1
+        print("通过：压缩 DOCX 搜索、描述复制、账号隔离、关闭不清除、重新开启立即命中、按类别重建")
+    subprocess.run([binary, "--restore",backup],cwd=binary.parent,check=True,timeout=30)
+    with server(binary) as api:
+        api.action("login",name="admin",password=owner_password)
+        assert api.node(idx)["description"]=="原始描述"
+        assert api.node(idx)["index"]=="pending" and api.state()["admin"]["indexed"]==0
+        print("通过：恢复保留文件描述，派生搜索索引不进入备份")
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="smoke-", dir=WORK) as isolated:
-        binary = Path(isolated) / "cloud-drive"
-        shutil.copy(WORK / "target" / os.environ.get("PROFILE", "debug") / "cloud-drive", binary)
+        binary = Path(isolated) / ("cloud-drive.exe" if os.name == "nt" else "cloud-drive")
+        shutil.copy(WORK / "target" / os.environ.get("PROFILE", "debug") / binary.name, binary)
         run(binary)
+        nested = Path(isolated) / "search"
+        nested.mkdir()
+        search_checks(Path(shutil.copy(binary,nested)))

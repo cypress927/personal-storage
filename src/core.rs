@@ -102,6 +102,7 @@ pub fn settings(c: &Connection) -> Result<Value> {
     Ok(
         json!({"autoSave":setting(c,"autoSave","true")?=="true","dedup":setting(c,"dedup","true")?=="true",
         "history":setting(c,"history","true")?=="true","shareDays":setting(c,"shareDays","7")?.parse::<i64>().unwrap_or(7),
+        "documents":setting(c,"documents","true")?=="true","ocr":setting(c,"ocr","true")?=="true",
         "resumeHours":setting(c,"resumeHours","24")?.parse::<i64>().unwrap_or(24)}),
     )
 }
@@ -199,6 +200,7 @@ pub fn snapshot(c: &Connection, root: &Path, h: &HeaderMap) -> Result<Value> {
         "prefs":serde_json::from_str::<Value>(&prefs).unwrap_or(json!({}))});
     data["uploads"] = upload::state(c, uid)?;
     data["settings"] = settings(c)?;
+    search::annotate(c, uid, &mut data)?;
     let mut s=c.prepare("SELECT action,created,CASE WHEN action IN ('move','rename') THEN result END
       FROM actions WHERE uid=? AND created>=? AND action NOT IN ('prefs','') AND action NOT LIKE '%Upload'
       ORDER BY rowid DESC LIMIT 100")?;

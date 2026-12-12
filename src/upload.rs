@@ -308,6 +308,9 @@ fn save(c: &Connection, uid: i64, task: &Task, v: &Value) -> Result<()> {
         params![node, timestamp, name, parent, path, target, target_rev, task.id],
     )?;
     files::touch_parents(c, uid, parent)?;
+    if target != 0 {
+        search::prune(c, uid)?;
+    }
     Ok(())
 }
 

@@ -9,7 +9,7 @@ const labels = {
   mkdir:'新建文件夹', mkdirTree:'上传文件夹', rename:'重命名', move:'移动', copy:'复制', trash:'移入回收站',
   restore:'恢复', purge:'彻底删除', purgeAll:'清空回收站', share:'创建分享链接',
   versions:'历史版本', restoreVersion:'恢复为当前版本', deleteVersion:'删除历史版本',
-  tags:'编辑标签',favorite:'更新收藏', pauseShare:'更新分享状态', revokeShare:'撤销链接',
+  description:'编辑描述',rebuildIndex:'重建文字索引',clearIndex:'清除文字索引',tags:'编辑标签',favorite:'更新收藏', pauseShare:'更新分享状态', revokeShare:'撤销链接',
   saveUpload:'保存文件', cancelUpload:'放弃上传', clearRecords:'清除已完成记录',
   resetPrefs:'重置偏好', password:'修改密码', more:'文件操作', profile:'账号菜单',
   link:'分享链接', preview:'预览', prefs:'更新偏好', adminSettings:'更新系统设置',defer:'加入待处理',discardPlan:'取消计划',
@@ -64,6 +64,7 @@ async function send(v) {
   catch(e){ if(e.uncertain)return request('/api/action',body);throw e; }
 }
 const app=Vue.createApp({
+  mixins:[window.DriveSearch],
   data:()=>({
     nav, labels, mobile:[nav[0],nav[5],nav[6],['more','Menu','更多']],
     page:'files',folder:0,s:{},clock:Math.floor(Date.now()/1000),loaded:false,syncing:false,
@@ -80,19 +81,19 @@ const app=Vue.createApp({
     map(){return Object.fromEntries((this.s.nodes||[]).map(f=>[f.id,f]))},
     balance(){return this.user.quota-this.user.used-this.user.reserved},
     free(){return Math.max(0,this.balance)},
-    title(){return this.query?'搜索结果':(this.page==='files'&&this.folder?this.map[this.folder]?.name:navText[this.page]||'更多')},
+    title(){return this.searching?'搜索结果':(this.page==='files'&&this.folder?this.map[this.folder]?.name:navText[this.page]||'更多')},
     browser(){return ['files','recent','favorites','trash'].includes(this.page)},
     folders(){return this.s.nodes.filter(f=>f.folder&&!f.trash)},
     parents(){return this.folder?[{id:0,name:'我的文件'},...this.ancestors(this.folder).slice(0,-1)]:[]},
     selected(){return this.selection.length===1?this.map[this.selection[0]]:null},
     settingsMatches(){
       const q=this.query.trim().toLowerCase();
-      if(!q)return [];
+      if(!q||this.filter)return [];
       const sections={
         '个人设置':['记录最近使用','清空最近使用','文件视图','修改密码','重置偏好'],
-        '系统设置':['上传完成后自动保存','保留历史版本','新写入去重','保留上传断点','新链接默认有效期'],
+        '系统设置':['上传完成后自动保存','保留历史版本','文档内容搜索','图片文字搜索','新写入去重','保留上传断点','新链接默认有效期'],
         '账号与配额':['添加账号','停用账号','删除账号','重置密码'],
-        '存储维护':['检查与清理','整理已有重复内容','校验文件内容','删除旧实例副本'],
+        '存储维护':['检查与清理','整理已有重复内容','校验文件内容','重建文字索引','清除文字索引','删除旧实例副本'],
         '备份与迁移':['创建备份','删除备份','恢复','迁移'],
         '概览':['安全停机']
       };
@@ -101,12 +102,13 @@ const app=Vue.createApp({
     },
     emptyText(){return {files:'文件夹是空的',trash:'回收站是空的',favorites:'还没有收藏的文件',recent:this.prefs.recents?'还没有最近使用的文件':'记录最近使用已关闭，可在个人设置开启'}[this.page]},
     rows(){
-      const search=this.query.trim().toLowerCase();
+      const search=this.searching;
+      if(search&&(this.searchBusy||this.searchError))return [];
       if(this.page==='recent'&&!search)return this.prefs.recents?(this.prefs.recent||[]).map(i=>this.map[i]).filter(f=>f&&!f.trash):[];
       return this.s.nodes.filter(f=>{
         if(this.page==='trash')return f.trash===f.id;
         if(f.trash)return false;
-        if(search)return (f.name+' '+f.tags).toLowerCase().includes(search);
+        if(search)return !!this.matches[f.id];
         if(this.page==='favorites')return f.fav;
         return f.parent===this.folder;
       }).sort((a,b)=>Number(b.folder)-Number(a.folder)||(this.sortBy==='name'?a.name.localeCompare(b.name,'zh-Hans-CN',{numeric:true}):(b.trashed_at||b.modified)-(a.trashed_at||a.modified)||b.id-a.id))
@@ -148,6 +150,7 @@ const app=Vue.createApp({
         this.s=data;this.loaded=true;this.error='';
         this.clock=Math.floor(Date.now()/1000);
         if(!data.user){this.close();return}
+        this.queueIndex();if(this.searching)this.scheduleSearch();
         const active=new Set(this.pending.map(t=>t.id));
         for(const id of files.keys())if(!active.has(id)&&!this.running[id])files.delete(id);
         for(const id of Object.keys(this.taskErrors))if(!active.has(+id))delete this.taskErrors[id];
@@ -175,14 +178,16 @@ const app=Vue.createApp({
       }catch(e){this.fail(e);throw e;}
     },
     go(page,folder=0,push=true){
-      this.close();this.query='';this.unselect();this.page=page;this.folder=folder;
+      this.close();this.query='';this.filter=null;this.unselect();this.page=page;this.folder=folder;
       if(push)history.pushState({page,folder},'',page==='files'&&!folder?'/':'#'+page+'/'+folder);
       document.title='云盘 · '+this.title;
     },
     navigate(){
       const [,page,folder]=location.hash.match(/^#(\w+)\/(\d+)$/)||[];
       const safe=navText[page]||page==='more'||(page==='admin'&&this.user?.admin);
-      this.go(safe?page:'files',page==='files'&&this.map[folder]?.folder&&!this.map[folder].trash?+folder:0,false)
+      this.go(safe?page:'files',page==='files'&&this.map[folder]?.folder&&!this.map[folder].trash?+folder:0,false);
+      const search=history.state?.driveSearch;
+      if(search){this.page='files';this.folder=search.folder;this.query=search.query;this.filter=search.filter}
     },
     searchChange(){this.unselect();if(this.page!=='files'){this.page='files';this.folder=0}},
     openSetting({section,title}){
@@ -269,14 +274,18 @@ const app=Vue.createApp({
       const f=item||this.selected;
       this.mode=mode;this.modalError='';this.target=f;
       const items=mode==='purgeAll'?this.rows.slice():mode==='saveUpload'?[]:this.selection.map(id=>this.map[id]).filter(Boolean);
-      let name=mode==='mkdir'?'':f?.name||'';
+      if(this.searching&&['trash','move','copy'].includes(mode)){
+        const chosen=new Set(items.map(i=>i.id));
+        for(let i=items.length-1;i>=0;i--)if(this.ancestors(items[i].parent).some(p=>chosen.has(p.id)))items.splice(i,1);
+      }
+      let name=mode==='mkdir'?'':f?.name||(items.length===1?items[0].name:'');
       let parent=mode==='mkdir'?this.folder:f?.parent||0;
       if(mode==='saveUpload' && this.conflict(f)){
         const p=name.lastIndexOf('.');
         const stem=p>0?name.slice(0,p):name,ext=p>0?name.slice(p):'';
         for(let i=2;this.taken(name,parent);i++)name=stem+' ('+i+')'+ext;
       }
-      this.form={items,name,parent,version,asNew:!f?.target,tags:f?.tags||'',days:this.s.settings.shareDays,code:'',key:uid()};
+      this.form={items,name,parent,version,asNew:!f?.target,tags:f?.tags||'',description:f?.description||'',days:this.s.settings.shareDays,code:'',key:uid()};
       if(mode==='purge'||mode==='purgeAll'){
         const form=this.form;
         send({action:'purgePreview',ids:items.map(i=>i.id)}).then(result=>{form.estimate=result}).catch(e=>{
@@ -315,8 +324,8 @@ const app=Vue.createApp({
         }else if(a==='share'){
           const result=await this.run({action:a,id:f.id,rev:f.rev,days:d.days,code:d.code,key:d.key});
           this.mode='link';this.form.token=result.token;return
-        }else if(a==='revokeShare'||a==='deleteVersion'||a==='restoreVersion'||a==='tags'){
-          await this.run({action:a,id:f.id,rev:f.rev,tags:d.tags,version:d.version});
+        }else if(a==='revokeShare'||a==='deleteVersion'||a==='restoreVersion'||a==='tags'||a==='description'){
+          await this.run({action:a,id:f.id,rev:f.rev,tags:d.tags,description:d.description,version:d.version});
         }else{
           const action=a==='purgeAll'?'purge':a;
           const multi=d.items.length>1;
@@ -363,7 +372,8 @@ const app=Vue.createApp({
       Object.assign(this.form,{batch,parent:this.folder,name:batch[0].webkitRelativePath.split('/')[0]})
     },
     dropFiles(e){
-      if(this.page==='files'&&!this.query&&!this.mode)this.enqueue([...e.dataTransfer.files],null)
+      if(this.searching){this.error='搜索结果不能接收文件，请打开目标文件夹后上传';return}
+      if(this.page==='files'&&!this.mode)this.enqueue([...e.dataTransfer.files],null)
     },
     clearQueue(){
       const count=this.queue.length;
@@ -469,6 +479,8 @@ const app=Vue.createApp({
     })
   }
 });
+app.component('search-filters',window.SearchFilters);
+app.component('mark-hits',window.MarkHits);
 app.component('admin-panel',window.AdminPanel);
 app.component('ic',{props:['n'],render(){
   return Vue.h('svg',{class:'icon',viewBox:'0 0 24 24','aria-hidden':true},

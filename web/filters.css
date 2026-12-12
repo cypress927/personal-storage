@@ -1,0 +1,97 @@
+dialog.search-editor { width: min(832px, calc(100% - 24px)) }
+.search-filters { gap: 12px; max-height: inherit }
+.search-filters > :not(.filter-scroll) { flex: none }
+.search-filters > .line-between .badge { margin-right: auto }
+.search-filters > p.muted { color: var(--muted) }
+.search-filters .filter-group {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 8px;
+}
+.search-filters .filter-scroll {
+  min-height: 128px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  padding: 3px;
+}
+.search-filters .filter-group > * { flex: none }
+.search-filters .filter-group .filter-group {
+  border-left: 3px solid #90cbbf;
+  padding: 0 0 0 14px;
+  margin: 4px 0;
+}
+.search-filters .filter-relations,
+.search-filters .filter-add,
+.search-filters .filter-rule-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px 16px;
+  flex-wrap: wrap;
+}
+.search-filters .filter-relations {
+  background: var(--bg);
+  padding: 6px 10px;
+  border-radius: 10px;
+}
+.search-filters .filter-relations select {
+  color: var(--deep);
+  font-weight: 600;
+  border-color: #abd4cb;
+}
+.search-filters .filter-relations .danger { margin-left: auto }
+.search-filters .filter-rule {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: 8rem 8rem minmax(0, 1fr) auto;
+  align-items: center;
+}
+.search-filters .filter-rule > select { width: 100% }
+.search-filters .filter-choice { grid-column: span 2 }
+.search-filters .filter-value {
+  display: flex;
+  min-width: 0;
+  gap: 6px;
+}
+.search-filters .filter-value input { flex: 1; width: 0; min-width: 0 }
+.search-filters .filter-rule-actions { gap: 6px }
+.search-filters .filter-rule-actions label { padding-left: 5px }
+.search-filters .filter-rule small { grid-column: 1 / -1 }
+.search-filters .excluded label, .search-filters label.excluded { color: var(--amber); font-weight: 600 }
+.search-filters .filter-add .icon { width: 17px; height: 17px }
+.search-filters .filter-preview {
+  height: 4.8em;
+  padding: .7em 12px;
+  border-radius: 9px;
+  background: var(--mint);
+  color: var(--deep);
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.search-filters .filter-preview strong { margin-right: .4em }
+.search-filters footer { padding-top: 12px; margin: 0 }
+.search-filters footer .link { margin-right: auto }
+@media (max-width: 700px) {
+  .search-filters { gap: 10px; padding: 12px }
+  .search-filters .filter-relations { gap: 0 8px; padding: 5px 8px }
+  .search-filters .filter-group .filter-group { padding-left: 6px }
+  .search-filters .filter-rule {
+    grid-template-columns: repeat(2, minmax(0,1fr));
+    gap: 6px;
+    border-bottom: 1px solid var(--line);
+    padding-bottom: 3px;
+  }
+  .search-filters .filter-rule :is(select,input:not([type="checkbox"])),
+  .search-filters .filter-relations select { padding-inline: 6px }
+  .search-filters .filter-choice { grid-column: span 1 }
+  .search-filters .filter-value, .search-filters .filter-rule-actions { grid-column: 1 / -1 }
+  .search-filters .filter-rule-actions { justify-content: space-between }
+  .search-filters footer { flex-wrap: nowrap; gap: 6px }
+  .search-filters footer > button { flex: none; min-width: 0; padding-inline: 10px }
+  .search-filters footer .link { padding-inline: 0 }
+}
+@media (max-height: 560px) {
+  .search-filters { max-height: none }
+  .search-filters .filter-scroll { overflow: visible }
+}

@@ -4,3 +4,5 @@
 /node_modules/
 /.DS_Store
 /cloud-drive
+/cloud-drive.exe
+/dist/

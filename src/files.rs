@@ -35,7 +35,7 @@ pub fn state(c: &Connection, uid: i64) -> Result<Value> {
                 n.modified,n.rev,coalesce(v.size,0),
                 (SELECT coalesce(sum(h.size),0) FROM versions h
                  WHERE h.node=n.id AND h.id<>n.current),
-                coalesce(links.count,0)
+                coalesce(links.count,0),coalesce((SELECT body FROM descriptions WHERE node=n.id),'')
          FROM nodes n LEFT JOIN versions v ON v.id=n.current AND v.node=n.id
          LEFT JOIN (SELECT sv.node,count(*) AS count FROM shares s JOIN versions sv ON sv.id=s.version
                     WHERE s.uid=?1 AND s.expires>?2 GROUP BY sv.node) links ON links.node=n.id
@@ -45,7 +45,7 @@ pub fn state(c: &Connection, uid: i64) -> Result<Value> {
         "folder":r.get::<_,bool>(3)?, "current":r.get::<_,Option<i64>>(4)?,
         "trash":r.get::<_,Option<i64>>(5)?, "trashed_at":r.get::<_,Option<i64>>(6)?,
         "fav":r.get::<_,bool>(7)?, "tags":r.get::<_,String>(8)?, "modified":r.get::<_,i64>(9)?,
-        "rev":r.get::<_,i64>(10)?, "size":r.get::<_,i64>(11)?,
+        "rev":r.get::<_,i64>(10)?, "size":r.get::<_,i64>(11)?, "description":r.get::<_,String>(14)?,
         "history":r.get::<_,i64>(12)?, "shares":r.get::<_,i64>(13)?
     })))?.collect::<rusqlite::Result<Vec<_>>>()?;
     let versions = c
@@ -267,6 +267,10 @@ fn copy_tree(c: &Connection, uid: i64, id: i64, parent: i64, name: &str) -> Resu
             return err("目录结构异常，复制已取消");
         };
         let new = insert_node(c, uid, dest, label, folder)?;
+        c.execute(
+            "INSERT INTO descriptions(node,body) SELECT ?,body FROM descriptions WHERE node=?",
+            params![new, old],
+        )?;
         mapped.insert(old, new);
         if !folder {
             let Some(object) = object else {
@@ -568,6 +572,23 @@ pub fn command(c: &Connection, uid: i64, a: &str, v: &Value) -> Result<Value> {
                 params![value, uid, id],
             )? != 0
             {
+                touch_parents(c, uid, id)?;
+            }
+        }
+        "description" => {
+            let Some(value) = v["description"].as_str() else {
+                return err("请填写描述");
+            };
+            let body = value.trim();
+            if body.chars().count() > 2000 || body.contains('\0') {
+                return err("描述不能包含空字符或超过 2000 字");
+            }
+            let changed = if body.is_empty() {
+                c.execute("DELETE FROM descriptions WHERE node=?", [id])?
+            } else {
+                c.execute("INSERT INTO descriptions(node,body) VALUES(?,?) ON CONFLICT(node) DO UPDATE SET body=excluded.body WHERE body<>excluded.body",params![id,body])?
+            };
+            if changed > 0 {
                 touch_parents(c, uid, id)?;
             }
         }
