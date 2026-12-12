@@ -1,0 +1,344 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#087f70"><link rel="stylesheet" href="/style.css">
+<title>云盘 · 我的文件</title></head><body>
+<div id="drive" v-cloak>
+<section v-if="publicToken" class="login-page">
+ <div class="login-card"><brand></brand><h1>下载分享文件</h1><p>此链接指向创建分享时选定的文件版本。</p>
+ <form method="post" action="/api/public"><input type="hidden" name="token" :value="publicToken">
+ <label>访问码（未设置时留空）<input name="code" type="password" autocomplete="off"></label>
+ <button class="btn primary"><ic n="Download"></ic>下载文件</button></form></div>
+</section>
+<section v-else-if="!user" class="login-page">
+ <div class="login-card"><brand></brand>
+ <template v-if="loaded"><h1>{{s.setup?'创建你的云盘':'登录云盘'}}</h1>
+ <p class="muted">{{s.setup?'创建第一个账号后，你就可以管理这台设备上的云盘。文件只保存在本机。':'使用本机云盘账号继续。'}}</p>
+ <form @submit.prevent="login">
+ <label>账号<input v-model.trim="loginName" autocomplete="username" required maxlength="80" placeholder="输入账号"></label>
+ <label>密码<input type="password" v-model="pass" :autocomplete="s.setup?'new-password':'current-password'" required minlength="8" maxlength="128" placeholder="至少 8 个字符"></label>
+ <label v-if="s.setup">可用配额（GB）<input type="number" min="1" max="9000000" v-model.number="quota" required></label>
+ <button class="btn primary" :disabled="busy">{{busy?'请稍候…':s.setup?'创建管理员账号':'登录'}}</button>
+ </form></template><template v-else><p>正在连接本机服务…</p><button v-if="error" @click="refresh">重试</button></template>
+ <p class="error" v-if="error" role="alert">{{error}}</p>
+ </div>
+</section>
+<div v-else class="app" @dragover.prevent @drop.prevent="dropFiles">
+ <aside class="sidebar"><brand></brand>
+  <nav><template v-for="(item,i) in nav" :key="item[0]"><hr v-if="i===5">
+    <button class="nav-item" :class="{active:page===item[0]}" @click="go(item[0])"><ic :n="item[1]"></ic>{{item[2]}}<small v-if="item[0]==='tasks'&&(pending.length+s.plans.length)" class="badge">{{pending.length+s.plans.length}}</small></button></template>
+  </nav>
+  <div class="quota"><div class="line-between"><strong>空间用量</strong><span>总计 {{bytes(user.quota)}}</span></div>
+    <div class="meter"><i :style="width(user.used)"></i><i :style="width(user.reserved)"></i></div>
+    <div class="line-between"><span>已用</span><b>{{bytes(user.used)}}</b></div>
+    <div class="line-between"><span>上传空间</span><b>{{bytes(user.reserved)}}</b></div>
+    <div class="line-between"><span>可用</span><b style="color:var(--teal)">{{bytes(free)}}</b></div>
+  </div>
+ </aside>
+ <header class="topbar">
+  <label class="search"><ic n="Search"></ic><input type="search" v-model="query" placeholder="搜索文件、标签或设置" ref="search" @input="searchChange"><kbd>⌘ K</kbd></label>
+  <button class="profile" @click="open('profile')" aria-label="账号菜单"><span class="avatar">{{user.name.slice(0,1)}}</span><span>{{user.name}}</span><small v-if="user.admin">管理员</small><ic n="ChevronDown"></ic></button>
+ </header>
+ <main class="main">
+  <input hidden ref="picker" type="file" multiple @change="picked">
+  <input hidden ref="dirPicker" type="file" webkitdirectory multiple @change="folderPicked">
+  <input hidden ref="resume" type="file" @change="resumePicked">
+  <div v-if="syncing" class="sync" aria-live="polite">正在核对最新状态…</div>
+  <template v-if="browser">
+   <div class="heading">
+    <div class="breadcrumbs"><template v-if="page==='files'&&!query">
+      <template v-for="f in parents" :key="f.id"><button @click="go('files',f.id)">{{f.name}}</button><ic n="ChevronRight"></ic></template>
+    </template><h1>{{title}}</h1><small>{{rows.length}} 项</small></div>
+    <div class="actions" v-if="page==='files'&&!query">
+      <button class="btn" aria-label="新建文件夹" @click="open('mkdir')"><ic n="FolderPlus"></ic><span>新建文件夹</span></button>
+      <button class="btn" title="上传文件夹" aria-label="上传文件夹" @click="$refs.dirPicker.click()"><ic n="FolderInput"></ic><span>上传文件夹</span></button>
+      <button class="btn primary" @click="pick()"><ic n="Upload"></ic>上传</button>
+    </div>
+    <button v-if="page==='trash'&&rows.length" class="btn danger" @click="open('purgeAll')">清空回收站</button>
+   </div>
+   <div class="workspace" :class="{wide:!selected}">
+    <section class="panel browser">
+     <div class="toolbar">
+      <template v-if="selection.length">
+       <span class="selection">已选 {{selection.length}} 项</span>
+       <div class="actions" v-if="page==='trash'"><button @click="open('restore')"><ic n="RotateCcw"></ic>恢复</button><button class="danger" @click="open('purge')"><ic n="Trash2"></ic>彻底删除</button></div>
+       <div class="actions" v-else>
+        <button v-if="selected&&!selected.folder" @click="download(selected)"><ic n="Download"></ic>下载</button>
+        <button v-else @click="bundle"><ic n="Download"></ic>打包下载</button>
+        <button v-if="selected&&!selected.folder" @click="open('share')"><ic n="Link"></ic>分享链接</button>
+        <button @click="open('move')"><ic n="FolderInput"></ic>移动</button>
+        <button @click="open('copy')"><ic n="Copy"></ic>复制</button>
+        <button @click="open('trash')"><ic n="Trash2"></ic>移入回收站</button>
+        <button v-if="selected" @click="more(selected)"><ic n="Ellipsis"></ic>更多</button>
+       </div>
+      </template>
+      <div v-else class="actions">
+       <button @click="sortBy=sortBy==='name'?'modified':'name'"><ic n="ArrowUpDown"></ic>{{sortBy==='name'?'按名称':'按修改时间'}}</button>
+       <button @click="refresh"><ic n="RefreshCw"></ic>刷新</button>
+      </div>
+      <div class="view-toggle">
+       <button :class="{active:!grid}" title="列表" @click="setView(false)"><ic n="List"></ic></button>
+       <button :class="{active:grid}" title="网格" @click="setView(true)"><ic n="LayoutGrid"></ic></button>
+      </div>
+     </div>
+     <div class="scroll" :key="page+'-'+folder">
+      <div class="settings-matches" v-if="settingsMatches.length">
+        <button class="link" v-for="hit in settingsMatches" :key="hit.section+hit.title" @click="openSetting(hit)">
+          <ic n="SlidersHorizontal"></ic>{{hit.section===hit.title?hit.title:hit.section+' › '+hit.title}}
+        </button>
+      </div>
+      <table v-if="!grid&&rows.length" class="file-table">
+       <thead><tr><th><input type="checkbox" aria-label="全选" :checked="rows.length===selection.length" :indeterminate="selection.length>0&&rows.length!==selection.length" @change="selectAll"></th>
+        <th @click="sortBy='name'">名称 {{sortBy==='name'?'↑':''}}</th><th>大小</th><th @click="sortBy='modified'">{{page==='trash'?'删除时间':'修改时间'}} {{sortBy==='modified'?'↓':''}}</th><th>操作</th>
+       </tr></thead>
+       <tbody><tr v-for="f in rows" :key="f.id" :class="{selected:selection.includes(f.id)}" tabindex="0" @click="select(f)" @dblclick="enter(f)" @keydown.enter.self="enter(f)" @contextmenu.prevent="more(f)">
+        <td @click.stop><input type="checkbox" :aria-label="'选择 '+f.name" :value="f.id" v-model="selection"></td>
+        <td><div class="filename"><file-icon :file="f"></file-icon><span :title="f.name">{{f.name}}</span><ic v-if="f.fav" n="Star"></ic><ic v-if="f.shares" n="Link"></ic></div></td>
+        <td>{{f.folder?'—':bytes(f.size)}}</td><td>{{stamp(f.trashed_at||f.modified)}}</td>
+        <td><button class="icon-btn" :aria-label="f.name+' 更多'" @click.stop="more(f)"><ic n="Ellipsis"></ic></button></td>
+       </tr></tbody>
+      </table>
+      <div v-else-if="rows.length" class="grid-view">
+       <div v-for="f in rows" :key="f.id" class="tile" :class="{selected:selection.includes(f.id)}" @click="select(f)" @dblclick="enter(f)" @contextmenu.prevent="more(f)">
+        <input type="checkbox" :value="f.id" v-model="selection" @click.stop :aria-label="'选择 '+f.name">
+        <img v-if="!f.trash&&kind(f)==='image'" loading="lazy" :src="url(f.current,true)" alt=""><file-icon v-else :file="f"></file-icon>
+        <span>{{f.name}}</span><button class="icon-btn" @click.stop="more(f)" aria-label="更多"><ic n="Ellipsis"></ic></button>
+       </div>
+      </div>
+      <div v-else-if="!settingsMatches.length" class="empty big-empty">
+       <div class="illustration"><file-icon :file="{folder:true}"></file-icon></div>
+       <strong>{{query?'没有找到匹配的文件':emptyText}}</strong>
+       <p v-if="page==='files'&&!query">拖放文件到这里，或选择本机文件上传</p>
+       <button v-if="page==='files'&&!query" @click="pick()" class="btn primary"><ic n="Upload"></ic>选择文件</button>
+      </div>
+     </div>
+     <div class="feedback" :class="{error:!!error}" role="status"><ic :n="error?'CircleAlert':notice?'CircleCheck':'Info'"></ic>
+       <strong>{{error||notice||'文件保存在本机'}}</strong><span v-if="!error">{{detail}}</span>
+       <button class="link" @click="go('tasks')">{{queue.length?'排队中 '+queue.length+' 项':'查看记录'}} <ic n="ChevronRight"></ic></button>
+     </div>
+    </section>
+    <aside v-if="selected" class="panel details" :class="{open:mobileDetail}">
+     <div class="line-between"><h2>{{selected.folder?'文件夹详情':'文件详情'}}</h2><button class="icon-btn" @click="unselect" aria-label="关闭详情"><ic n="X"></ic></button></div>
+     <div class="preview"><img v-if="!selected.trash&&kind(selected)==='image'" :src="url(selected.current,true)" alt=""><file-icon v-else :file="selected"></file-icon></div>
+     <div class="line-between"><h3>{{selected.name}}</h3><button v-if="!selected.trash" class="icon-btn" :title="selected.fav?'取消收藏':'收藏'" @click="favorite(selected)"><ic :class="{gold:selected.fav}" n="Star"></ic></button></div>
+     <small>{{pathOf(selected.parent)}}</small>
+     <div class="meta">
+      <div v-if="!selected.folder" class="line-between"><span>当前版本</span><b>{{bytes(selected.size)}}</b></div>
+      <div v-if="!selected.folder&&!selected.trash" class="line-between"><span>历史版本</span><button class="link" @click="open('versions')">合计 {{bytes(selected.history)}} ›</button></div>
+      <div class="line-between"><span>占用空间</span><b>{{bytes(totalSize(selected))}}</b></div>
+      <div v-if="!selected.folder&&!selected.trash" class="line-between"><span>分享链接</span><button class="link" @click="go('shares')">{{selected.shares}} 条 ›</button></div>
+      <div class="line-between"><span>修改时间</span><span>{{stamp(selected.modified)}}</span></div>
+      <div v-if="!selected.trash" class="line-between"><span>标签</span><button class="link" @click="open('tags')">{{selected.tags||'添加标签'}} ›</button></div>
+     </div>
+     <div v-if="selected.trash" class="actions"><button class="btn soft" @click="open('restore')">恢复</button><button class="btn danger" @click="open('purge')">彻底删除</button></div>
+     <template v-else>
+      <div class="actions"><button class="btn soft" @click="enter(selected)">{{selected.folder?'打开':'预览'}}</button><button class="btn" v-if="!selected.folder" @click="pick(selected)">上传新版本</button><button v-else @click="open('rename')">重命名</button></div>
+      <button class="link danger" @click="open('trash')"><ic n="Trash2"></ic>移入回收站</button>
+     </template>
+    </aside>
+   </div>
+  </template>
+  <admin-panel v-else-if="page==='admin'&&user.admin" ref="admin" :state="s" :run="run" :bytes="bytes" :stamp="stamp"></admin-panel>
+  <template v-else>
+   <div class="heading"><div class="breadcrumbs"><h1>{{title}}</h1></div>
+    <div class="actions"><button v-if="page==='tasks'" class="btn" @click="open('clearRecords')">清除已完成记录</button>
+     <button class="btn" v-if="page==='space'&&user.admin" @click="go('admin')">管理员</button>
+     <button class="icon-btn" @click="refresh" aria-label="刷新"><ic n="RefreshCw"></ic></button>
+    </div>
+   </div>
+   <div class="page-scroll">
+    <template v-if="page==='tasks'">
+     <section v-if="s.plans.length" class="panel card stack"><h2>待处理 · 文件操作</h2>
+      <div v-for="p in s.plans" class="task-row" :key="p.id">
+        <b>{{labels[p.action]}} · {{map[p.node]?.name}}</b>
+        <span class="muted">计划名称 {{p.name}} · {{stamp(p.created)}} · 原文件未改变</span>
+        <div class="actions"><button @click="resumePlan(p)" class="btn primary">继续处理</button>
+        <button @click="discardPlan(p)">取消计划</button></div>
+      </div>
+     </section>
+     <section class="panel card stack">
+      <div class="line-between"><h2>上传空间 <small>{{pending.length}} 项</small></h2><span class="badge">占用 {{bytes(user.reserved)}}</span></div>
+      <div v-if="queue.length" class="notice">本页还有 {{queue.length}} 项排队，尚未创建上传任务。关闭或刷新页面后，这些文件需要重新选择。
+       <button class="link" @click="clearQueue">取消排队</button>
+      </div>
+      <p class="muted">已校验的文件保留到保存或主动放弃。新任务的上传断点保留 {{s.settings.resumeHours}} 小时。</p>
+      <div v-for="t in pending" :key="t.id" class="task-row">
+       <div class="row"><file-icon :file="t"></file-icon><div class="flex1"><b>{{t.name}}</b><div class="muted">{{t.path}} · {{bytes(t.received)}} / {{bytes(t.size)}}</div></div><span class="badge">{{status(t)}}</span></div>
+       <div v-if="t.status==='uploading'" class="meter"><i :style="{width:(100*t.received/(t.size||1))+'%'}"></i></div>
+       <p class="notice" v-if="taskErrors[t.id]||t.error||conflict(t)">{{taskErrors[t.id]||t.error||conflict(t)}}</p>
+       <div class="actions">
+        <template v-if="t.status==='ready'">
+         <button class="btn primary" @click="open('saveUpload',t)">处理保存</button>
+         <a class="btn" :href="'/api/download?upload='+t.id">下载</a>
+        </template>
+        <button v-if="t.status==='waiting'" class="btn primary" @click="retryUpload(t)">重试申请空间</button>
+        <button v-if="t.status==='importing'&&!running[t.id]" class="btn primary" @click="resumeTask(t)">重试校验</button>
+        <template v-if="t.status==='uploading'">
+         <button class="btn" v-if="running[t.id]" @click="paused[t.id]=true">暂停上传</button>
+         <template v-else><button class="btn primary" @click="resumeTask(t)">{{t.received===t.size?'重试校验':'继续上传'}}</button><button class="btn" @click="extend(t)">延长断点</button></template>
+         <small v-if="t.received<t.size">到期 {{stamp(t.updated+3600*t.resumeHours)}}</small>
+        </template>
+        <button class="link danger" v-if="!running[t.id]&&t.status!=='importing'" @click="open('cancelUpload',t)">{{t.status==='ready'?'放弃上传':'取消上传'}}</button>
+       </div>
+      </div>
+      <div v-if="!pending.length" class="empty"><ic n="CircleCheck"></ic><strong>没有待处理的上传</strong></div>
+     </section>
+     <section class="panel card stack"><h2>最近操作</h2>
+      <div v-for="t in completed" :key="t.id" class="record line-between"><span>{{status(t)}} · {{t.name}}</span><small>{{stamp(t.updated)}}</small><button class="link" v-if="map[t.node]&&!map[t.node].trash" @click="locate(map[t.node])">打开位置</button></div>
+      <div v-for="(r,i) in s.records" :key="i" class="record line-between">
+        <span>{{labels[r.action]||r.action}} · 已完成</span><small>{{stamp(r.created)}}</small>
+        <button v-if="r.undo?.rev&&map[r.undo.id]?.rev===r.undo.rev&&!map[r.undo.id].trash" class="link" @click="undo(r)">撤销{{labels[r.action]}} · {{map[r.undo.id].name}}</button>
+      </div>
+      <p class="muted" v-if="!s.records.length&&!completed.length">暂无操作记录</p>
+     </section>
+    </template>
+    <template v-if="page==='space'">
+     <section class="panel card stack">
+      <div class="line-between"><h2>已用 {{bytes(user.used)}} <small>/ {{bytes(user.quota)}}</small></h2><b>可用 {{bytes(free)}}</b></div>
+      <p v-if="balance<0" class="notice">当前超出配额 {{bytes(-balance)}}，已预留的上传仍可保存。清理内容或提高配额后可继续新增文件。</p>
+      <div class="meter full"><i v-for="n in stats" :style="width(n.size)" :key="n.title"></i></div>
+      <div class="category-grid"><div v-for="(n,i) in stats" :key="n.title"><span>{{n.title}}</span><h2>{{bytes(n.size)}}</h2><button class="link" @click="i===3?go('tasks'):category=i">{{i===3?'查看任务':'查看明细'}}</button></div></div>
+      <p class="muted">每份文件和历史版本按逻辑大小计入配额。内容相同的文件去重后仍各算一份。移入回收站不会释放配额。</p>
+     </section>
+     <section class="panel card stack"><div class="line-between"><h2>{{stats[category].title}}明细</h2><button v-if="category===2" @click="go('trash')">管理回收站</button></div>
+      <div v-for="f in spaceRows" class="record line-between" :key="f.id"><div class="row flex1"><file-icon :file="f"></file-icon><span>{{f.name}}</span></div>
+       <b>{{bytes(category===2?totalSize(f):category===1?f.history:f.size)}}</b>
+       <button class="link" @click="locate(f,category===1)">{{category===1?'历史版本':'打开位置'}}</button>
+      </div><p class="muted" v-if="!spaceRows.length">这里暂无文件</p>
+     </section>
+    </template>
+    <section class="panel card stack" v-if="page==='shares'"><h2>分享链接</h2><p class="muted">链接固定到选定的版本。当前仅本机可访问，上传新版本不会改变分享内容。</p>
+     <div v-if="!s.shares.length" class="empty"><ic n="Link"></ic><strong>没有分享链接</strong>选择文件后，使用“分享链接”创建。</div>
+     <div v-for="r in s.shares" class="task-row" :key="r.id">
+      <div class="line-between"><b>{{r.name}}</b><span class="badge">{{r.expires<=clock?'已过期':r.paused?'已暂停':'分享中'}}</span></div>
+      <p class="muted">版本 {{r.version}} · {{stamp(r.expires)}} 到期 · {{r.protected?'需要访问码':'持有链接可下载'}}</p>
+      <div class="actions"><button @click="copyLink(r.token)">复制链接</button><button v-if="r.expires>clock" @click="pauseShare(r)">{{r.paused?'恢复分享':'暂停分享'}}</button>
+      <button class="link danger" @click="open('revokeShare',r)">撤销链接</button></div>
+     </div>
+    </section>
+    <template v-if="page==='settings'">
+     <section class="panel card stack"><h2>浏览</h2>
+       <label class="line-between">记录最近使用<input type="checkbox" :checked="prefs.recents" @change="savePrefs({recents:$event.target.checked})"></label>
+       <button class="btn" @click="savePrefs({recent:[]})">清空最近使用</button>
+       <label class="line-between">文件视图<select :value="grid?'grid':'list'" @change="setView($event.target.value==='grid')"><option value="list">列表</option><option value="grid">网格</option></select></label>
+     </section>
+     <section class="panel card stack"><h2>账号与数据</h2>
+       <p>当前账号 {{user.name}} · {{user.admin?'站点所有者':'普通账号'}}</p>
+       <div class="actions"><button @click="open('password')">修改密码</button><button @click="open('resetPrefs')">重置偏好</button><button v-if="user.admin" @click="go('admin')">管理员</button><button @click="logout">退出登录</button></div>
+     </section>
+     <section class="panel card stack"><h2>关于云盘</h2>
+       <p>本机版 0.1.0 · 登录会话有效期 7 天。操作记录与重试凭据保留 30 天。清除已完成记录不会清除用于防止重复执行的凭据。</p>
+       <a href="/licenses" target="_blank" rel="noopener">前端组件许可</a>
+     </section>
+    </template>
+    <section v-if="page==='more'" class="panel card"><button v-for="item in nav" :key="item[0]" class="nav-item" @click="go(item[0])"><ic :n="item[1]"></ic>{{item[2]}}</button><button v-if="user.admin" class="nav-item" @click="go('admin')"><ic n="Shield"></ic>管理员</button><button class="nav-item" @click="logout"><ic n="LogOut"></ic>退出登录</button></section>
+   </div>
+   <div class="feedback" :class="{error:!!error}" role="status"><ic :n="error?'CircleAlert':'CircleCheck'"></ic><strong>{{error||notice||'已同步'}}</strong><span>{{detail}}</span></div>
+  </template>
+ </main>
+ <nav class="mobile-nav"><button v-for="item in mobile" :class="{active:page===item[0]}" :key="item[0]" @click="go(item[0])"><ic :n="item[1]"></ic>{{item[2]}}</button></nav>
+
+ <dialog ref="modal" :class="{viewer:mode==='preview'}" @cancel.prevent="close">
+  <form v-if="mode" @submit.prevent="submit">
+   <div class="line-between"><h2>{{modalTitle}}</h2><button type="button" class="icon-btn" aria-label="关闭" @click="close"><ic n="X"></ic></button></div>
+   <template v-if="mode==='profile'">
+    <div class="row"><span class="avatar">{{user.name.slice(0,1)}}</span><b>{{user.name}}</b><small>{{user.admin?'管理员':'普通账号'}}</small></div>
+    <button type="button" v-if="user.admin" @click="go('admin')"><ic n="Shield"></ic>管理员</button>
+    <button type="button" @click="go('settings')"><ic n="SlidersHorizontal"></ic>个人设置</button>
+    <button type="button" @click="logout"><ic n="LogOut"></ic>退出登录</button>
+   </template>
+   <template v-else-if="mode==='more'&&target">
+     <b>{{target.name}}</b>
+     <div class="menu-grid">
+      <template v-if="!target.trash">
+       <button type="button" @click="close();enter(target)">{{target.folder?'打开':'预览'}}</button>
+       <button type="button" @click="close();mobileDetail=true">查看详情</button>
+       <button type="button" v-for="a in ['rename','move','copy','tags']" @click="open(a)">{{labels[a]}}</button>
+       <button type="button" @click="favorite(target);close()">{{target.fav?'取消收藏':'收藏'}}</button>
+       <button type="button" v-if="!target.folder" @click="open('versions')">历史版本</button>
+       <button type="button" v-if="!target.folder" @click="open('share')">分享链接</button>
+       <button type="button" @click="open('trash')" class="danger">移入回收站</button>
+      </template>
+      <template v-else><button type="button" @click="open('restore')">恢复</button><button type="button" class="danger" @click="open('purge')">彻底删除</button></template>
+     </div>
+   </template>
+   <template v-else-if="mode==='preview'">
+    <b>{{target.name}}</b>
+    <img v-if="kind(target)==='image'" :src="url(target.current,true)" :alt="target.name">
+    <video v-else-if="kind(target)==='video'" :src="url(target.current,true)" controls></video>
+    <audio v-else-if="kind(target)==='audio'" :src="url(target.current,true)" controls></audio>
+    <iframe v-else-if="['pdf','text'].includes(kind(target))" :src="url(target.current,true)" title="文件预览"></iframe>
+    <p v-else>此格式暂不支持在线预览，请下载后打开。</p>
+    <a class="btn primary" :href="url(target.current)">下载文件</a>
+   </template>
+   <template v-else-if="mode==='versions'">
+    <p>{{target.name}} · 恢复历史版本会保留当前版本。</p>
+    <div v-for="v in s.versions.filter(v=>v.node===target.id)" class="stack record" :key="v.id">
+     <b>版本 {{v.id}} {{v.id===target.current?' · 当前版本':''}}</b><small>{{stamp(v.created)}} · {{bytes(v.size)}}</small>
+     <div class="actions"><a class="btn" :href="url(v.id)">下载</a>
+      <template v-if="v.id!==target.current"><button type="button" @click="open('restoreVersion',target,v.id)">恢复为当前版本</button>
+       <button type="button" class="link danger" @click="open('deleteVersion',target,v.id)">彻底删除</button></template></div>
+    </div>
+   </template>
+   <template v-else-if="mode==='link'">
+     <p>已创建分享链接，仅在本机可访问。</p><input readonly :value="link(form.token)" @click="$event.target.select()">
+     <button type="button" @click="copyLink(form.token)">复制链接</button>
+   </template>
+   <template v-else>
+    <div v-if="mode==='saveUpload'" class="stack">
+     <span class="badge">已校验 · 尚未保存 · {{bytes(target.size)}}</span>
+     <p>{{target.name}} · 原位置 {{target.path}}</p>
+     <p v-if="conflict(target)||taskErrors[target.id]" class="notice">{{conflict(target)||taskErrors[target.id]}}</p>
+     <p>完整内容会保留到保存或主动放弃。改名或换位置后无需重传。</p>
+     <label v-if="target.target"><input type="checkbox" v-model="form.asNew">另存为独立新文件</label>
+     <label v-if="!form.asNew&&!s.settings.history"><input type="checkbox" v-model="form.discardHistory">已关闭历史版本，确认永久舍弃被替换的版本</label>
+    </div>
+    <template v-if="mode==='mkdirTree'">
+      <label>导入到新文件夹<input v-model="form.name" required autofocus maxlength="255"></label>
+      <p>{{form.batch.length}} 个文件，合计 {{bytes(form.batch.reduce((n,f)=>n+f.size,0))}}，目标位置 {{pathOf(form.parent)}}。</p>
+      <p class="notice">先创建独立目录，再逐项上传。未完成的上传可在任务中继续。浏览器不会提供空目录。</p>
+    </template>
+    <p v-if="form.undo">将“{{target.name}}”恢复到上一步的名称或位置。请核对后确认。</p>
+    <p v-if="['rename','move'].includes(mode)&&linksAffected" class="notice">现有分享链接仍指向原版本，分享时的名称不变。</p>
+    <template v-if="mode==='saveUpload'?form.asNew:['mkdir','rename','move','copy','restore'].includes(mode)">
+     <label v-if="!['mkdir','rename'].includes(mode)">保存位置<select v-model.number="form.parent">
+      <option :value="0">我的文件</option><option v-for="f in folders" :key="f.id" :value="f.id">{{pathOf(f.id)}}</option>
+     </select></label>
+     <label v-if="form.items.length<2">{{mode==='mkdir'?'文件夹名称':'新名称'}}<input v-model="form.name" autofocus required autocomplete="off" maxlength="255"></label>
+     <p v-if="form.items.length>1">将依次处理 {{form.items.length}} 项。冲突时保留未完成项。</p>
+    </template>
+    <template v-if="mode==='tags'"><label>标签<input v-model="form.tags" placeholder="用空格分隔多个标签"></label></template>
+    <template v-if="mode==='password'"><label>当前密码<input type="password" required autocomplete="current-password" v-model="form.current"></label>
+     <label>新密码<input type="password" required minlength="8" maxlength="128" autocomplete="new-password" v-model="form.password"></label></template>
+    <template v-if="mode==='share'"><p>{{target.name}} · 分享当前版本，仅本机访问，可下载。</p>
+     <label>有效天数<input type="number" min="1" max="365" v-model.number="form.days" required></label>
+     <label>访问码（可选）<input v-model="form.code" autocomplete="off" maxlength="32"></label></template>
+    <template v-if="['trash','purge','purgeAll'].includes(mode)">
+     <p>{{form.items.length}} 项 · {{bytes(form.items.reduce((v,n)=>v+totalSize(n),0))}}（含历史版本）</p>
+     <ul class="chosen"><li v-for="n in form.items" :key="n.id">{{n.name}}</li></ul>
+     <p class="notice" v-if="mode==='trash'">移入后仍占用配额，可以恢复。关联的 {{linksAffected}} 条分享链接将永久失效。</p>
+     <p class="error" v-else>选中的文件和历史版本将彻底删除，无法恢复。另有副本的内容仍会保留。</p>
+    </template>
+    <p v-if="mode==='restore'">恢复后保持私有，原分享链接不会恢复。</p>
+     <template v-if="mode==='purge'||mode==='purgeAll'">
+       <div v-if="form.estimate" class="stack">
+        <div class="line-between"><span>个人配额将释放</span><strong>{{bytes(form.estimate.logical)}}</strong></div>
+        <div class="line-between" v-if="form.estimate.physical!==undefined"><span>磁盘内容预计释放</span><strong>{{bytes(form.estimate.physical)}}</strong></div>
+       </div>
+       <p v-else>正在核对文件引用和去重占用…</p>
+     </template>
+    <p v-if="mode==='restoreVersion'">将版本 {{form.version}} 设为当前版本，原版本转入历史。</p>
+    <p v-if="mode==='deleteVersion'" class="error">彻底删除历史版本 {{form.version}} 后无法恢复。</p>
+    <p v-if="mode==='revokeShare'">撤销 {{target.name}} 的链接后，旧网址永久失效。</p>
+    <p v-if="mode==='clearRecords'">清除本人的已完成记录。正在上传、等待保存的文件和管理员记录不受影响。</p>
+    <p v-if="mode==='resetPrefs'">恢复列表视图并清除最近使用记录，不影响文件。</p>
+    <p v-if="mode==='cancelUpload'" class="notice">放弃 {{target.name}} 的上传内容并释放占用。已保存的文件不会改变。</p>
+    <footer><button type="button" autofocus @click="close">{{mode==='saveUpload'?'稍后处理':'取消'}}</button>
+     <button type="button" v-if="['move','rename','copy','restore'].includes(mode)" :disabled="busy" @click="defer">稍后处理</button>
+     <button class="btn" :class="danger?'danger':'primary'" :disabled="busy||syncing||(['purge','purgeAll'].includes(mode)&&!form.estimate)">{{busy?'处理中…':mode==='saveUpload'?'重试保存':modalTitle}}</button></footer>
+   </template>
+   <div class="error" v-if="modalError" role="alert">{{modalError}}</div>
+  </form>
+ </dialog>
+</div>
+</div>

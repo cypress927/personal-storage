@@ -1,0 +1,17 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+root=$(pwd -P)
+work="$root/.work"
+mkdir -p "$work/home" "$work/tmp" "$work/cache" "$work/cargo" "$work/target"
+export RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
+export PATH="$HOME/.cargo/bin:$PATH"
+for bin in "$RUSTUP_HOME"/toolchains/stable-*/bin; do
+  if test -x "$bin/cargo"; then PATH="$bin:$PATH"; break; fi
+done
+export HOME="$work/home" CFFIXED_USER_HOME="$work/home"
+export CARGO_HOME="$work/cargo" CARGO_TARGET_DIR="$work/target"
+export TMPDIR="$work/tmp" TMP="$work/tmp" TEMP="$work/tmp" XDG_CACHE_HOME="$work/cache"
+export CLANG_MODULE_CACHE_PATH="$work/cache/clang" npm_config_cache="$work/cache/npm"
+export NODE_DISABLE_COMPILE_CACHE=1
+exec "$@"

@@ -1,0 +1,6 @@
+/.work/
+/target/
+/data/
+/node_modules/
+/.DS_Store
+/cloud-drive

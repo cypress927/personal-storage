@@ -1,0 +1,421 @@
+// The draft and its revision travel together. A background refresh may update
+// the overview, but must not overwrite edits or give an old draft a new revision.
+window.AdminPanel = {
+  props: { state: Object, run: Function, bytes: Function, stamp: Function },
+  data() {
+    return {
+      sections: ['概览', '系统设置', '账号与配额', '存储维护', '备份与迁移', '管理记录'],
+      section: '概览',
+      transfer: '备份',
+      titles: {
+        addUser: '添加账号', editUser: '编辑账号', adminSettings: '保存系统设置',
+        maintenance: '检查与清理', backup: '创建备份', deleteBackup: '删除备份',
+        stop: '确认停机', deletePrevious: '删除旧实例副本', deleteUser: '删除账号',
+        verifyObjects: '校验文件内容', consolidate: '整理已有重复内容'
+      },
+      defaults: { autoSave: true, history: true, dedup: true, resumeHours: 24, shareDays: 7 },
+      options: [
+        ['autoSave', '上传完成后自动保存', '关闭后，新上传的内容会留在上传空间，等待用户手动保存。同名冲突始终需要手动处理。'],
+        ['history', '保留历史版本', '关闭后，上传新版本时不再保留本次替换的旧版。之前保留的历史版本不受影响。'],
+        ['dedup', '新写入去重', '相同内容可以共用一份存储。关闭后不拆分已有副本，个人空间始终按每份文件计量。']
+      ],
+      draft: {}, base: {}, revision: null,
+      modal: '', review: false, account: {}, target: null,
+      busy: false, stopping: false, status: '', failure: false, formError: ''
+    }
+  },
+  computed: {
+    admin() { return this.state.admin },
+    saved() { return this.admin.users.reduce((n, u) => n + u.used, 0) },
+    held() { return this.admin.users.reduce((n, u) => n + u.reserved, 0) },
+    ready() { return Math.max(0, this.admin.logical - this.saved) },
+    over() { return this.admin.users.filter(u => u.used + u.reserved > u.quota) },
+    backups() { return [...this.admin.backups].sort((a, b) => b.created - a.created) },
+    changed() { return Object.keys(this.defaults).some(k => this.draft[k] !== this.base[k]) },
+    stale() { return this.revision !== this.admin.settingsRev },
+    editing() { return this.modal === 'editUser' || this.modal === 'addUser' },
+    quota() { return Math.round(Number(this.account.gb) * 1e9) },
+    accountChanges() {
+      if (!this.target || this.modal !== 'editUser') return []
+      const u = this.target, a = this.account, changes = []
+      if (this.quota !== u.quota) {
+        changes.push('配额由 ' + this.bytes(u.quota) + ' 调整为 ' + this.bytes(this.quota) + '。')
+        if (this.quota < u.used + u.reserved) changes.push('新配额低于当前占用。保留已有文件，清理出可用空间后才能新增内容。')
+      }
+      if (a.disabled !== u.disabled) changes.push(a.disabled
+        ? '停用账号将结束所有登录会话，并撤销该账号的分享链接。重新启用不会恢复旧链接。'
+        : '恢复该账号的登录权限。')
+      if (a.password) changes.push('更换密码后，该账号的所有设备都需要重新登录。')
+      return changes
+    }
+  },
+  watch: {
+    'admin.settingsRev': {
+      immediate: true,
+      handler() { if (this.admin && (this.revision === null || !this.changed)) this.readSettings() }
+    }
+  },
+  methods: {
+    readSettings() {
+      this.draft = { ...this.admin.settings }
+      this.base = { ...this.draft }
+      this.revision = this.admin.settingsRev
+    },
+    go(section, transfer) {
+      if (this.busy) return
+      this.section = section
+      if (transfer) this.transfer = transfer
+      this.status = ''
+      this.$refs.page.scrollTop = 0
+    },
+    message(text, failed = false) {
+      this.failure = failed
+      this.status = text
+    },
+    open(kind, target = null) {
+      if (this.busy || this.modal) return
+      this.target = target ? { ...target } : null
+      this.account = kind === 'editUser'
+        ? { name: target.name, gb: target.quota / 1e9, disabled: target.disabled, password: '' }
+        : { name: '', gb: 50, disabled: false, password: '' }
+      this.formError = ''
+      this.review = false
+      this.modal = kind
+      this.$nextTick(() => {
+        this.$refs.prompt.showModal()
+        ;(this.$refs.firstField || this.$refs.cancel).focus()
+      })
+    },
+    close() {
+      if (this.busy) return
+      this.$refs.prompt.close()
+      this.modal = ''
+      this.account = {}
+      this.target = null
+    },
+    async submit() {
+      if (!this.modal || this.busy) return
+      this.formError = ''
+      const action = this.modal
+      const data = { action }
+      if (this.editing) {
+        const { name, password, disabled } = this.account
+        if (!name.trim() || name !== name.trim()) {
+          this.formError = '请输入账号名称，首尾不能有空格。'
+          return
+        }
+        if ((password || action === 'addUser') && (Array.from(password).length < 8 || Array.from(password).length > 128)) {
+          this.formError = '密码长度应为 8 到 128 个字符。'
+          return
+        }
+        if (!Number.isSafeInteger(this.quota) || this.quota < 1 || this.quota > 9e15) {
+          this.formError = '请输入有效配额，范围为 1 B 到 9,000,000 GB。'
+          return
+        }
+        data.quota = this.quota
+        if (password) data.password = password
+        if (action === 'addUser') data.name = name
+        else {
+          const live = this.admin.users.find(u => u.id === this.target.id)
+          if (!live || live.quota !== this.target.quota || live.disabled !== this.target.disabled) {
+            this.formError = '账号已变化，请关闭后重新打开核对。'
+            return
+          }
+          if (!this.accountChanges.length) {
+            this.formError = '尚未修改任何内容。'
+            return
+          }
+          if (!this.review) {
+            this.review = true
+            this.$nextTick(() => this.$refs.cancel.focus())
+            return
+          }
+          data.id = this.target.id
+          data.disabled = disabled
+          data.previous = {quota: this.target.quota, disabled:this.target.disabled}
+        }
+      }
+      if (action === 'adminSettings') Object.assign(data, this.draft, { settingsRev: this.revision })
+      if (action === 'deleteUser') {
+        if (this.account.name !== this.target.name) {
+          this.formError = '账号名称不一致，请核对后再试。'
+          return
+        }
+        Object.assign(data, {id:this.target.id, name:this.account.name})
+      }
+      if (action === 'deleteBackup' || action === 'deletePrevious') data.name = this.target.name
+      this.busy = true
+      try {
+        if (action === 'stop') {
+          const res = await fetch('/api/stop', { method: 'POST', headers: { 'X-Drive': '1' } })
+          if (!res.ok) throw new Error((await res.json()).error || '停机请求未完成，请检查服务状态。')
+          this.stopping = true
+          this.message('已提交停机请求。请等待本机程序完全退出。')
+        } else {
+          const result = await this.run(data)
+          if (action === 'adminSettings') this.readSettings()
+          this.message(result?.message || this.titles[action] + '成功。')
+        }
+        this.busy = false
+        this.close()
+      } catch (error) {
+        this.formError = action === 'stop' && error instanceof TypeError
+          ? '未收到停机结果，请先查看本机程序是否已经退出。'
+          : (error.message || String(error))
+      } finally { this.busy = false }
+    }
+  },
+  template: `
+    <div class="heading admin-heading">
+      <h1>管理员</h1>
+      <div role="status" :class="failure ? 'danger' : 'muted'">{{ status }}</div>
+    </div>
+    <div ref="page" class="page-scroll admin-panel" v-if="admin">
+      <nav class="admin-tabs" aria-label="管理员">
+        <button v-for="s in sections" :key="s" :aria-current="section===s?'page':null"
+          :class="{active:section===s}" @click="go(s)">{{s}}</button>
+      </nav>
+      <div v-if="stopping" class="notice" role="status">
+        请等本机程序退出后再复制目录或恢复备份。重新启动后，刷新页面即可继续使用。
+      </div>
+
+      <template v-if="section==='概览'">
+        <section class="panel card stack">
+          <div class="line-between"><h2>站点概览</h2><span class="badge">{{stopping?'正在停机':'运行中'}}</span></div>
+          <div class="admin-stats">
+            <div>账号数<strong>{{admin.users.length}}</strong></div>
+            <div>已保存文件<strong>{{bytes(saved)}}</strong></div>
+            <div>上传空间占用<strong>{{bytes(held)}}</strong></div>
+            <div>本机备份<strong>{{backups.length}} 份</strong></div>
+          </div>
+          <div v-if="over.length" class="notice">
+            有 {{over.length}} 个账号超出配额，原文件仍会保留。
+            <button class="link" @click="go('账号与配额')">查看账号</button>
+          </div>
+          <div class="muted">数据目录　<code>{{admin.root}}</code></div>
+        </section>
+        <section class="panel card stack">
+          <h2>日常维护</h2>
+          <p class="muted">{{backups.length?'最近一次备份时间为 '+stamp(backups[0].created)+'。':'当前没有本机备份。'}}</p>
+          <div class="actions">
+            <button @click="go('存储维护')">存储维护</button>
+            <button @click="go('备份与迁移','备份')">备份与迁移</button>
+          </div>
+          <hr>
+          <div class="line-between"><div><h3>安全停机</h3><p class="muted">停机后需要在本机重新启动程序。</p></div>
+            <button class="danger" :disabled="stopping" @click="open('stop')">安全停机</button>
+          </div>
+        </section>
+      </template>
+
+      <form v-else-if="section==='系统设置'" class="panel card stack" @submit.prevent="open('adminSettings')">
+        <div class="line-between"><h2>系统设置</h2><span class="muted">{{changed?'有未保存的修改':'适用于所有账号'}}</span></div>
+        <div v-if="stale" class="notice">其他设备已修改设置。请重新读取后再次核对。</div>
+        <label v-for="[key,title,tip] in options" :key="key" class="admin-setting">
+          <input type="checkbox" v-model="draft[key]">
+          <span><strong>{{title}}</strong><small>{{tip}}</small></span>
+        </label>
+        <div class="admin-split">
+          <label>保留上传断点（小时）
+            <input type="number" required min="1" max="720" step="1" v-model.number="draft.resumeHours">
+            <small>1 到 720 小时，仅限未传完的内容。</small>
+          </label>
+          <label>新链接默认有效期（天）
+            <input type="number" required min="1" max="365" step="1" v-model.number="draft.shareDays">
+            <small>1 到 365 天，已创建的链接保持原期限。</small>
+          </label>
+        </div>
+        <div class="actions">
+          <button type="submit" class="btn primary" :disabled="stopping || stale || !changed">保存系统设置</button>
+          <button type="button" :disabled="!changed && !stale" @click="readSettings">{{stale?'重新读取':'撤销修改'}}</button>
+          <button type="button" class="link" @click="draft={...defaults}">恢复默认值</button>
+        </div>
+      </form>
+
+      <section v-else-if="section==='账号与配额'" class="panel card stack">
+        <div class="line-between"><h2>账号与配额</h2><button class="btn primary" :disabled="stopping" @click="open('addUser')">添加账号</button></div>
+        <div class="admin-table">
+          <table class="data-table">
+            <thead><tr><th>账号</th><th>状态</th><th>已用</th><th>上传空间</th><th>配额</th><th>操作</th></tr></thead>
+            <tbody><tr v-for="u in admin.users" :key="u.id">
+              <td><b>{{u.name}}</b> <span class="badge" v-if="u.admin">管理员</span></td>
+              <td>{{u.disabled?'已停用':'已启用'}}</td>
+              <td>{{bytes(u.used)}}</td><td>{{bytes(u.reserved)}}</td>
+              <td>{{bytes(u.quota)}}<small v-if="u.used+u.reserved>u.quota" class="danger"> 超出配额</small></td>
+              <td><button class="link" :disabled="stopping" @click="open('editUser',u)">编辑账号</button>
+                <button v-if="u.disabled&&!u.admin" class="link danger" :disabled="stopping" @click="open('deleteUser',u)">删除账号</button>
+              </td>
+            </tr></tbody>
+          </table>
+        </div>
+        <p class="muted">降低配额不会删除文件。已用空间与上传空间共同占用配额。普通账号需先停用，才会显示“删除账号”。</p>
+      </section>
+
+      <section v-else-if="section==='存储维护'" class="panel card stack">
+        <div class="line-between"><h2>去重存储</h2><button class="link" @click="go('系统设置')">新写入去重 · {{admin.settings.dedup?'已开启':'已关闭'}}</button></div>
+        <div class="admin-stats">
+          <div>内容逻辑总量<strong>{{bytes(admin.logical)}}</strong></div>
+          <div>内容实际占用<strong>{{bytes(admin.objects)}}</strong></div>
+          <div>去重节省<strong>{{bytes(Math.max(0,admin.logical-admin.objects))}}</strong></div>
+          <div>上传空间中已传完<strong>{{bytes(ready)}}</strong></div>
+        </div>
+        <p class="muted">内容逻辑总量包括当前文件、历史版本、回收站和已上传待保存内容。实际占用仅统计内容文件，不含数据库、备份和未传完的分片。</p>
+        <hr>
+        <h3>检查与清理</h3>
+        <p class="muted">检查数据库及内容文件大小，清理过期的未完成上传。已上传待保存的内容会保留。</p>
+        <div class="actions"><button class="btn primary" :disabled="stopping" @click="open('maintenance')">检查与清理</button>
+          <button class="btn" :disabled="stopping" @click="open('verifyObjects')">校验文件内容</button>
+          <button class="btn" :disabled="stopping" @click="open('consolidate')">整理已有重复内容</button>
+        </div>
+        <template v-if="admin.previous.length">
+          <h3>恢复前保留的旧实例</h3>
+          <p>核对当前网盘恢复结果后，可以主动清除这些副本。它们不计入个人配额。</p>
+          <div v-for="p in admin.previous" class="admin-list-row" :key="p.name">
+            <div>{{stamp(p.created)}}<small>{{p.name}}</small></div>
+            <button class="link danger" @click="open('deletePrevious',p)">删除旧实例副本</button>
+          </div>
+        </template>
+      </section>
+
+      <section v-else-if="section==='备份与迁移'" class="stack">
+        <nav class="admin-tabs secondary" aria-label="备份与迁移">
+          <button v-for="s in ['备份','恢复','迁移']" :key="s" :class="{active:transfer===s}"
+            :aria-current="transfer===s?'page':null" @click="go(section,s)">{{s}}</button>
+        </nav>
+        <template v-if="transfer==='备份'">
+          <section class="panel card stack">
+            <div class="line-between">
+              <h2>本机备份</h2><button class="btn primary" @click="open('backup')" :disabled="stopping">创建备份</button>
+            </div>
+            <p class="muted">ZIP 备份保存在 <code>data/backups/</code>。包含站点设置、所有账号、当前文件、历史版本、回收站及已上传待保存内容。未传完的分片、分享链接、登录会话和操作记录不进入备份。</p>
+            <p class="notice">备份包含所有账号的私有数据。可手动下载至其他磁盘，妥善保存，以免原磁盘损坏时一并丢失。</p>
+          </section>
+          <section class="panel card stack">
+            <h2>备份文件 · {{backups.length}}</h2>
+            <div class="empty" v-if="!backups.length">还没有本机备份</div>
+            <div class="admin-list-row" v-for="b in backups" :key="b.name">
+              <div><strong>{{b.name}}</strong><small>{{stamp(b.created)}} · {{bytes(b.size)}}</small></div>
+              <div class="actions">
+                <a class="btn" :href="'/api/backup?name='+encodeURIComponent(b.name)" download>下载</a>
+                <button :disabled="stopping" class="link danger" @click="open('deleteBackup',b)">删除备份</button>
+              </div>
+            </div>
+          </section>
+        </template>
+        <section v-else-if="transfer==='恢复'" class="panel card stack">
+          <h2>从备份恢复整站</h2>
+          <div class="notice">恢复将用备份时的内容替换当前站点，所有会话和分享链接失效。旧数据会保留在 <code>data/maintenance/</code>，请为两份数据留出空间。</div>
+          <ol class="admin-steps">
+            <li><h3>确认备份文件</h3><p>将可信的备份包放在 <code>data/backups/</code>，记下完整文件名。建议先备份当前站点。</p></li>
+            <li><h3>安全停机</h3><p>点击下方的「安全停机」，确认后等待本机程序退出。</p></li>
+            <li><h3>在运行目录执行恢复命令</h3>
+              <p>将“备份文件名.zip”替换为实际文件名，保留引号。</p>
+              <pre>./cloud-drive --restore "备份文件名.zip"</pre>
+            </li>
+            <li><h3>检查结果并启动</h3><p>等待程序完成校验和恢复，再启动云盘。登录后核对文件和上传空间。</p></li>
+          </ol>
+          <div class="actions"><button class="btn" @click="go(section,'备份')">查看备份</button>
+            <button class="danger" @click="open('stop')" :disabled="stopping">安全停机</button>
+          </div>
+        </section>
+        <div v-else class="admin-migration">
+          <section class="panel card stack">
+            <div class="line-between"><h2>迁移方式</h2><span class="badge">整目录迁移</span></div>
+            <div class="admin-tree">
+              <strong>运行目录</strong>
+              <div class="line-between"><code>cloud-drive</code><span>单文件程序</span></div>
+              <div class="line-between"><code>data/</code><span>设置、账号、文件、任务及备份</span></div>
+            </div>
+            <h2>迁移步骤</h2>
+            <ol class="admin-steps">
+              <li><h3>安全停机</h3><p>点击「准备迁移」，核对停机影响后再选择「确认停机」。</p></li>
+              <li><h3>复制整个运行目录</h3><p>等旧机完全停止再复制。跨平台迁移时，仅替换为新平台的同版本程序。</p></li>
+              <li><h3>在新机启动并校验</h3><p>启动后在「存储维护」检查文件，核对账号和任务。校验通过前保留旧目录。</p></li>
+            </ol>
+            <div class="notice">请勿同时运行新旧两份程序。</div>
+          </section>
+          <section class="panel card stack">
+            <h2>迁移前检查</h2>
+            <div class="admin-list-row">已保存文件（逻辑用量）<strong>{{bytes(saved)}}</strong></div>
+            <div class="admin-list-row">已上传待保存<strong>{{bytes(ready)}}</strong></div>
+            <p class="admin-tip">已上传待保存的内容随目录迁移，无需重传。迁移后可在「任务与记录」的「上传空间」中继续处理。</p>
+            <p class="muted">未上传完成的任务保留断点，续传时可能需要重新选择本地文件。</p>
+            <hr>
+            <h3>下一步只核对停机影响</h3>
+            <p class="muted">只有选择「确认停机」后，服务才会停止。</p>
+            <button class="btn primary" @click="open('stop')" :disabled="stopping">准备迁移</button>
+          </section>
+        </div>
+      </section>
+
+      <section v-else class="panel card stack">
+        <div class="line-between"><h2>管理记录</h2><small>最近 50 条</small></div>
+        <div class="empty" v-if="!admin.logs.length">暂无管理记录</div>
+        <table class="data-table" v-else>
+          <thead><tr><th>操作</th><th>操作人</th><th>时间</th></tr></thead>
+          <tbody><tr v-for="(log,i) in admin.logs" :key="i">
+            <td>{{titles[log.action] || log.action}}</td><td>{{log.name}}</td><td>{{stamp(log.created)}}</td>
+          </tr></tbody>
+        </table>
+      </section>
+
+      <dialog ref="prompt" aria-labelledby="admin-dialog-title" @cancel.prevent="close">
+        <form v-if="modal" @submit.prevent="submit">
+          <h2 id="admin-dialog-title">{{review?'核对账号修改':titles[modal]}}</h2>
+          <template v-if="editing && !review">
+            <label v-if="modal==='addUser'">账号名称<input ref="firstField" v-model="account.name" required autocomplete="off"></label>
+            <p v-else>账号　<strong>{{account.name}}</strong></p>
+            <label>配额（GB）<input v-model.number="account.gb" required type="number" step="any" min="0.000000001" max="9000000"></label>
+            <label>{{modal==='addUser'?'初始密码':'重置密码（留空保持不变）'}}
+              <input v-model="account.password" type="password" :required="modal==='addUser'" autocomplete="new-password" placeholder="8 到 128 个字符">
+            </label>
+            <label v-if="modal==='editUser' && target.id!==state.user.id"><input type="checkbox" v-model="account.disabled">停用账号</label>
+          </template>
+          <template v-else-if="review">
+            <p>账号　<strong>{{account.name}}</strong></p>
+            <div class="notice" v-for="change in accountChanges" :key="change">{{change}}</div>
+          </template>
+          <template v-else-if="modal==='adminSettings'">
+            <p>请核对以下改动。保存后适用于所有账号。</p>
+            <div v-for="[key,title] in options" :key="key">
+              <div v-if="base[key]!==draft[key]" class="line-between">{{title}}<strong>{{draft[key]?'开启':'关闭'}}</strong></div>
+            </div>
+            <div v-if="base.resumeHours!==draft.resumeHours" class="line-between">保留上传断点<strong>{{draft.resumeHours}} 小时</strong></div>
+            <div v-if="base.shareDays!==draft.shareDays" class="line-between">新链接默认有效期<strong>{{draft.shareDays}} 天</strong></div>
+            <div v-if="draft.resumeHours!==base.resumeHours" class="notice">断点期限只影响新上传，已有任务的期限不变。</div>
+          </template>
+          <template v-else-if="modal==='deleteUser'">
+            <p class="error">将彻底删除普通账号 {{target.name}}、全部文件和历史版本、回收站、上传任务与个人记录，无法撤销。其他账号与独立备份不受影响。</p>
+            <p>已用 {{bytes(target.used)}}，上传空间 {{bytes(target.reserved)}}。</p>
+            <label>输入账号名称确认<input v-model="account.name" autocomplete="off" required></label>
+          </template>
+          <template v-else-if="modal==='deletePrevious'">
+            <p>{{stamp(target.created)}} · {{target.name}}</p>
+            <p class="error">这将彻底删除恢复前保留的整份旧数据，包括当时的文件和上传任务。当前实例和独立备份不受影响。</p>
+          </template>
+          <template v-else-if="modal==='deleteBackup'">
+            <p><strong>{{target.name}}</strong> · {{bytes(target.size)}}</p>
+            <div class="notice">将永久删除这份本机备份，无法恢复。当前站点内容和已下载的副本不受影响。</div>
+          </template>
+          <p v-else-if="modal==='verifyObjects'">逐个读取已入库的内容，核对文件长度和 SHA-256 摘要。校验期间其他操作可能需要等待，文件不会改变。</p>
+          <p v-else-if="modal==='consolidate'">逐字节核对重复内容，完全相同才共用一份磁盘存储。所有文件名、版本、链接和个人配额保持不变。整理期间其他操作可能需要等待。</p>
+          <p v-else-if="modal==='maintenance'">将检查数据库和内容文件大小，并清理过期的未完成上传。过期分片清理后无法续传，已上传待保存内容不会被删除。</p>
+          <p v-else-if="modal==='backup'">将备份所有账号及文件，包括历史版本、回收站和已上传待保存内容。备份期间部分操作可能需要等待。</p>
+          <template v-else-if="modal==='stop'">
+            <div class="notice">所有账号将暂时无法访问云盘。请先告知其他用户，确认传输任务的状态。</div>
+            <p>已保存的文件及已上传待保存内容将留在本机。服务停止后，需要在本机重新启动程序。</p>
+            <p v-if="section==='备份与迁移' && transfer==='迁移'">请等程序完全退出后再复制整个运行目录，避免新旧两份程序同时运行。</p>
+          </template>
+          <div v-if="formError" class="error" role="alert">{{formError}}</div>
+          <footer>
+            <button ref="cancel" type="button" :disabled="busy" @click="close">取消</button>
+            <button type="button" v-if="review" :disabled="busy" @click="review=false">返回修改</button>
+            <button type="submit" class="btn" :class="modal==='deleteBackup'||modal==='deletePrevious'||modal==='deleteUser'||modal==='stop'||(review && account.disabled)?'danger':'primary'" :disabled="busy">
+              {{busy?'正在处理…':modal==='editUser'?(review?'保存修改':'核对修改'):titles[modal]}}
+            </button>
+          </footer>
+        </form>
+      </dialog>
+    </div>
+  `
+}
