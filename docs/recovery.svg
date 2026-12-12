@@ -1,0 +1,134 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1440" height="900" viewBox="0 0 1440 900" role="img" aria-labelledby="title desc" lang="zh-CN">
+  <title id="title">云盘 · 在手机上移入回收站与恢复</title>
+  <desc id="desc">三个界面依次为移入前核对影响、从任务记录恢复、确认文件已回到原位置且旧链接仍然失效。</desc>
+  <defs>
+  <style>
+  text{font:16px "PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#192F3A;font-variant-numeric:tabular-nums}
+  .hero{font-size:27px;font-weight:650}.title{font-weight:600;font-size:20px}.head{font-weight:600;font-size:18px}.strong{font-weight:600}
+  .s{font-size:14px}.xs{font-size:13px}.green{fill:#087F70}.white{fill:#FFF}.muted{fill:#62747E}.dark{fill:#394F5A}.amber{fill:#905711}
+  .line{fill:none;stroke:#E3E9EB}.icon{fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round;stroke-width:1.8}
+  .end{text-anchor:end}.mid{text-anchor:middle}
+  </style>
+  <g id="pdf">
+    <path d="M5 0h21l10 10v28q0 3-3 3H5q-3 0-3-3V3q0-3 3-3Z" fill="#FAE9E7"/>
+    <path d="M26 0v7q0 3 3 3h7Z" fill="#EEB1AA"/>
+    <rect y="17" width="32" height="16" rx="4" fill="#D85A51"/>
+    <text x="16" y="29" class="white mid strong" style="font-size:11px">PDF</text>
+  </g>
+  <g id="folder" class="icon"><path d="M3 6a2 2 0 0 1 2-2h5l3 3h6a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></g>
+  <g id="clock" class="icon"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l4 2"/></g>
+  <g id="restore" class="icon"><path d="M4 4v6h6M4 10a8.4 8.4 0 1 1 .7 6.4M12 8v4l3.5 1.8"/></g>
+  <g id="link" class="icon"><path d="m9 15 6-6M10.4 6.6l1.8-1.8a5 5 0 0 1 7 7l-1.8 1.8m-3.8 3.8-1.8 1.8a5 5 0 0 1-7-7l1.8-1.8"/></g>
+  <g id="warning" class="icon"><path d="M10.4 4.7a1.8 1.8 0 0 1 3.2 0l8 14A1.6 1.6 0 0 1 20 21H4a1.6 1.6 0 0 1-1.6-2.3ZM12 10v4m0 3v.2"/></g>
+  <g id="space" class="icon"><ellipse cx="12" cy="6" rx="8.5" ry="3.5"/><path d="M3.5 6v12c0 4.7 17 4.7 17 0V6M3.5 12c0 4.7 17 4.7 17 0"/></g>
+  <g id="lock" class="icon"><rect x="4.5" y="10" width="15" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3"/></g>
+  <g id="success"><circle cx="0" cy="0" r="32" fill="#E9F6F3"/><circle cx="0" cy="0" r="22" fill="#087F70"/><path d="m-10 0 7 7 14-15" stroke-linejoin="round" stroke-linecap="round" stroke-width="3" stroke="#FFF" fill="none"/></g>
+  </defs>
+  <rect width="1440" height="900" fill="#F2F6F6"/>
+  <text x="72" y="60" class="hero">移入回收站与恢复</text>
+  <text x="1368" y="59" class="end muted">云盘　/　手机端操作流程</text>
+  <path d="M72 86H1368" class="line"/>
+  <g transform="translate(72 158)" aria-label="先看清影响">
+    <circle cx="16" cy="-35" r="15" fill="#D8EFEB"/>
+    <text x="16" y="-30" class="mid green strong s">01</text>
+    <text x="44" y="-28" class="head">先看清影响</text>
+    <rect x="0" y="6" width="384" height="698" rx="24" fill="#DDE7E8" opacity=".5"/>
+    <rect width="384" height="698" rx="24" fill="#FFF" stroke="#D8E2E4"/>
+    <path d="m28 25-7 7 7 7" fill="none" stroke="#087F70" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="39" y="38" class="green s">文件详情</text>
+    <text x="192" y="39" class="head mid">移入回收站</text>
+    <path d="M0 64H384" class="line"/>
+    <rect x="20" y="88" width="344" height="82" rx="12" fill="#F6F8F9"/>
+    <use xlink:href="#pdf" x="36" y="108"/>
+    <text x="88" y="123" class="strong">春季画册.pdf</text>
+    <text x="88" y="147" class="s muted">我的文件 / 设计资料</text>
+    <text x="24" y="215" class="strong">文件可以恢复</text>
+    <text x="24" y="243" class="s muted">当前版本和所有历史版本将一起移入。</text>
+    <text x="24" y="266" class="s muted">未开启自动清理，不会到期删除。</text>
+    <rect x="20" y="291" width="344" height="93" rx="12" fill="#FFF5E5"/>
+    <use xlink:href="#warning" transform="translate(36 309) scale(.88)" color="#A76815"/>
+    <text x="66" y="326" class="strong amber">1 条分享链接将永久失效</text>
+    <text x="66" y="354" class="s amber">恢复文件后，旧链接也无法访问。</text>
+    <text x="24" y="425" class="strong">已用空间不会减少</text>
+    <text x="24" y="454" class="s muted">当前 80 MB ＋ 历史 120 MB ＝ 200 MB</text>
+    <text x="24" y="481" class="s muted">移入后仍占用 32 GB / 50 GB</text>
+    <path d="M0 534H384" class="line"/>
+    <rect x="20" y="554" width="344" height="48" rx="10" fill="#B2433B"/>
+    <text x="192" y="584" class="mid white strong">移入回收站</text>
+    <rect x="20" y="614" width="344" height="46" rx="10" fill="#FFF" stroke="#D7E1E4"/>
+    <text x="192" y="643" class="mid dark strong">取消</text>
+    <rect x="135" y="680" width="114" height="4" rx="2" fill="#D9E1E2"/>
+  </g>
+  <g transform="translate(528 158)" aria-label="从记录里恢复">
+    <circle cx="16" cy="-35" r="15" fill="#D8EFEB"/>
+    <text x="16" y="-30" class="mid green strong s">02</text>
+    <text x="44" y="-28" class="head">从记录里恢复</text>
+    <rect x="0" y="6" width="384" height="698" rx="24" fill="#DDE7E8" opacity=".5"/>
+    <rect width="384" height="698" rx="24" fill="#FFF" stroke="#D8E2E4"/>
+    <path d="m28 25-7 7 7 7" fill="none" stroke="#087F70" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="39" y="38" class="green s">任务与记录</text>
+    <text x="192" y="39" class="head mid">任务详情</text>
+    <path d="M0 64H384" class="line"/>
+    <use xlink:href="#success" x="192" y="122"/>
+    <text x="192" y="191" class="title mid">已移入回收站</text>
+    <text x="192" y="218" class="mid muted s">2026-12-12　16:26</text>
+    <rect x="20" y="246" width="344" height="82" rx="12" fill="#F6F8F9"/>
+    <use xlink:href="#pdf" x="36" y="266"/>
+    <text x="88" y="281" class="strong">春季画册.pdf</text>
+    <text x="88" y="305" class="s muted">含历史版本，共 200 MB</text>
+    <use xlink:href="#folder" transform="translate(24 346) scale(.82)" color="#62747E"/>
+    <text x="54" y="361" class="s muted">恢复位置</text>
+    <text x="360" y="361" class="s dark end">我的文件 / 设计资料</text>
+    <use xlink:href="#link" transform="translate(24 388) scale(.82)" color="#62747E"/>
+    <text x="54" y="403" class="s muted">分享链接</text>
+    <text x="360" y="403" class="s dark end">1 条已失效</text>
+    <use xlink:href="#space" transform="translate(24 430) scale(.82)" color="#62747E"/>
+    <text x="54" y="445" class="s muted">已用空间</text>
+    <text x="360" y="445" class="s dark end">32 GB / 50 GB</text>
+    <rect x="20" y="472" width="344" height="44" rx="9" fill="#E9F6F3"/>
+    <use xlink:href="#restore" transform="translate(34 484) scale(.84)" color="#087F70"/>
+    <text x="65" y="499" class="s green">恢复到原位置，文件保持私有。</text>
+    <path d="M0 534H384" class="line"/>
+    <rect x="20" y="554" width="344" height="48" rx="10" fill="#087F70"/>
+    <text x="192" y="584" class="mid white strong">恢复</text>
+    <rect x="20" y="614" width="344" height="46" rx="10" fill="#FFF" stroke="#D7E1E4"/>
+    <text x="192" y="643" class="mid dark strong">查看回收站</text>
+    <rect x="135" y="680" width="114" height="4" rx="2" fill="#D9E1E2"/>
+  </g>
+  <g transform="translate(984 158)" aria-label="核对位置和访问权限">
+    <circle cx="16" cy="-35" r="15" fill="#D8EFEB"/>
+    <text x="16" y="-30" class="mid green strong s">03</text>
+    <text x="44" y="-28" class="head">核对位置和访问权限</text>
+    <rect x="0" y="6" width="384" height="698" rx="24" fill="#DDE7E8" opacity=".5"/>
+    <rect width="384" height="698" rx="24" fill="#FFF" stroke="#D8E2E4"/>
+    <path d="m28 25-7 7 7 7" fill="none" stroke="#087F70" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="39" y="38" class="green s">任务与记录</text>
+    <text x="192" y="39" class="head mid">任务详情</text>
+    <path d="M0 64H384" class="line"/>
+    <use xlink:href="#success" x="192" y="122"/>
+    <text x="192" y="191" class="title mid">已恢复到原位置</text>
+    <text x="192" y="218" class="mid muted s">2026-12-12　16:28</text>
+    <rect x="20" y="246" width="344" height="82" rx="12" fill="#F6F8F9"/>
+    <use xlink:href="#pdf" x="36" y="266"/>
+    <text x="88" y="281" class="strong">春季画册.pdf</text>
+    <text x="88" y="305" class="s muted">当前版本 80 MB，历史版本 120 MB</text>
+    <use xlink:href="#folder" transform="translate(24 346) scale(.82)" color="#62747E"/>
+    <text x="54" y="361" class="s muted">当前位置</text>
+    <text x="360" y="361" class="s green strong end">我的文件 / 设计资料</text>
+    <use xlink:href="#lock" transform="translate(24 388) scale(.82)" color="#62747E"/>
+    <text x="54" y="403" class="s muted">访问权限</text>
+    <text x="360" y="403" class="s dark end">仅自己可见</text>
+    <use xlink:href="#space" transform="translate(24 430) scale(.82)" color="#62747E"/>
+    <text x="54" y="445" class="s muted">已用空间</text>
+    <text x="360" y="445" class="s dark end">32 GB / 50 GB</text>
+    <rect x="20" y="472" width="344" height="44" rx="9" fill="#F5F7F8"/>
+    <use xlink:href="#link" transform="translate(34 484) scale(.84)" color="#62747E"/>
+    <text x="65" y="499" class="s dark">旧链接已失效。如需分享，请创建新链接。</text>
+    <path d="M0 534H384" class="line"/>
+    <rect x="20" y="554" width="344" height="48" rx="10" fill="#087F70"/>
+    <text x="192" y="584" class="mid white strong">打开位置</text>
+    <rect x="20" y="614" width="344" height="46" rx="10" fill="#FFF" stroke="#D7E1E4"/>
+    <text x="192" y="643" class="mid dark strong">创建新链接</text>
+    <rect x="135" y="680" width="114" height="4" rx="2" fill="#D9E1E2"/>
+  </g>
+</svg>
