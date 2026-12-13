@@ -2,16 +2,20 @@
 (() => {
   'use strict';
   const fields = {
-    any:'任意文本', name:'名称', description:'描述', tags:'标签', content:'文件内容',
-    type:'文件类别', size:'文件大小', modified:'修改日期', favorite:'收藏状态', path:'所在路径', shared:'分享状态'
+    space:'所属空间',state:'数据状态',any:'任意文本', name:'名称', description:'描述', tags:'标签', content:'文件内容',
+    type:'文件类别', size:'文件大小', modified:'修改日期', favorite:'收藏状态', path:'所在路径', shared:'分享状态',
+    album:'相册名称',person:'人物',place:'地点',scene:'场景与物体',semantic:'语义搜索',camera:'拍摄设备',taken:'拍摄日期',live:'实况照片'
   };
   const choices = {
+    space:{files:'文件空间',photos:'照片空间'},
+    state:{active:'正常',trash:'回收站'},
+    live:{true:'实况照片',false:'静态照片'},
     type:{folder:'文件夹', document:'文档', image:'图片', audio:'音频', video:'视频', archive:'压缩包', other:'其他'},
     shared:{true:'有未过期链接',false:'无未过期链接'},
     favorite:{true:'已收藏', false:'未收藏'}
   };
   const textMatches = {contains:'包含', exact:'完全匹配', prefix:'开头是', suffix:'结尾是'};
-  const ranges = {size:{gte:'不小于', lte:'不大于'}, modified:{gte:'不早于', lte:'不晚于'}};
+  const ranges = {taken:{gte:'不早于',lte:'不晚于'},semantic:{similar:'描述画面'},size:{gte:'不小于', lte:'不大于'}, modified:{gte:'不早于', lte:'不晚于'}};
   const units = ['B','KB','MB','GB','TB','PB'];
   const isText = field => !choices[field] && !ranges[field];
   const count = node => node.items ? node.items.reduce((sum,n) => sum + count(n), 0) : 1;
@@ -52,8 +56,8 @@
   function errorOf(rule) {
     if (rule.field === 'size' && readBytes(rule.value,rule.unit) === null)
       return '请填写非负数，换算后应为整数字节，且不超过 9 PB。';
-    if (rule.field === 'modified' && !/^\d{4}-\d{2}-\d{2}$/.test(rule.value)) return '请选择有效日期。';
-    if (isText(rule.field) && Array.from(rule.value).length > 256) return '每个关键词最多 256 个字。';
+    if (['modified','taken'].includes(rule.field) && !/^\d{4}-\d{2}-\d{2}$/.test(rule.value)) return '请选择有效日期。';
+    if ((isText(rule.field)||rule.field==='semantic') && Array.from(rule.value).length > 256) return '每个关键词最多 256 个字。';
     return rule.value.trim() ? '' : '请输入关键词。';
   }
   const valid = node => node.items ? node.items.length > 0 && node.items.every(valid) : !errorOf(node);
@@ -73,7 +77,7 @@
     else if (field === 'size') {
       const size = displaySize(value);
       caption = '大小' + ranges.size[match] + ' ' + size.value + ' ' + size.unit;
-    } else if (field === 'modified') caption = fields[field] + ranges.modified[match] + ' ' + value;
+    } else if (ranges[field]) caption = fields[field] + ranges[field][match] + ' ' + value;
     else caption = fields[field] + textMatches[match] + '“' + value + '”';
     return node.not ? '排除（' + caption + '）' : caption;
   }
@@ -94,7 +98,7 @@
         const keepKeyword = isText(rule.field) && isText(field);
         rule.field = field;
         if (keepKeyword) return;
-        rule.match = choices[field] ? 'eq' : ranges[field] ? 'gte' : 'contains';
+        rule.match = field==='semantic'?'similar':choices[field] ? 'eq' : ranges[field] ? 'gte' : 'contains';
         rule.value = choices[field] ? Object.keys(choices[field])[0] : '';
         if (field === 'size') rule.unit = 'MB';
       },
@@ -135,7 +139,7 @@
                 <option v-for="(title,k) in ranges[item.field] || textMatches" :key="k" :value="k">{{title}}</option>
               </select>
               <div class="filter-value">
-                <input v-if="item.field==='modified'" type="date" v-model="item.value" aria-label="修改日期"
+                <input v-if="item.field==='modified'||item.field==='taken'" type="date" v-model="item.value" :aria-label="fields[item.field]"
                   :aria-invalid="attempted && !!errorOf(item)" :aria-describedby="'filter-error-'+item.id">
                 <template v-else-if="item.field==='size'">
                   <input inputmode="decimal" placeholder="大小" maxlength="32" v-model="item.value" aria-label="文件大小"
@@ -194,7 +198,7 @@
           <span class="badge">{{total}} / 24 条条件</span>
           <button type="button" class="icon-btn" aria-label="关闭" @click="$emit('cancel')"><ic n="X"></ic></button>
         </div>
-        <p class="muted">“任意文本”匹配名称、描述、标签、文档内容和图片文字。可添加分组组合条件，最多 4 层。</p>
+        <p class="muted">可按所属空间和数据状态组合筛选。人物、相册与语义仅匹配照片。添加数据状态条件会同时查询正常和回收项。</p>
         <div class="filter-scroll">
           <filter-group :group="tree" :depth="1" :total="total" :attempted="attempted"></filter-group>
         </div>

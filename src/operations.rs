@@ -300,6 +300,12 @@ fn inventory(c: &Connection) -> Result<Inventory> {
     let mut files = HashMap::new();
     let mut statement = c.prepare(
         "SELECT n.uid,n.id,json_array(n.parent,n.name,n.tags,n.fav,n.trash,n.current,o.hash,d.body,
+         (SELECT json_array(p.edited_taken,p.edited_lat,p.edited_lng,p.edited_place,l.name,
+           (SELECT json_group_array(json_array(a.id,a.name,a.position,a.cover) ORDER BY a.id)
+            FROM photo_members m JOIN photo_albums a ON m.album=a.id WHERE m.node=n.id),
+           (SELECT json_group_array(json_array(f.id,f.box,f.ignored,t.id,t.name,t.hidden,t.cover) ORDER BY f.id)
+            FROM photo_faces f LEFT JOIN photo_people t ON t.id=f.person WHERE f.node=n.id AND f.manual=1))
+          FROM photo_data p LEFT JOIN live_pairs l ON l.photo=p.node WHERE p.node=n.id),
          (SELECT json_group_array(json_array(h.id,content.hash,h.created,m.note,m.keep) ORDER BY h.id)
           FROM versions h JOIN objects content ON content.id=h.object
           LEFT JOIN version_notes m ON m.version=h.id WHERE h.node=n.id))
@@ -319,7 +325,11 @@ fn inventory(c: &Connection) -> Result<Inventory> {
         "folders":count(c,"SELECT count(*) FROM nodes WHERE folder=1")?,
         "files":count(c,"SELECT count(*) FROM nodes WHERE folder=0 AND trash IS NULL")?,
         "trash":count(c,"SELECT count(*) FROM nodes WHERE folder=0 AND trash IS NOT NULL")?,
-        "versions":count(c,"SELECT count(*) FROM versions")?,
+        "versions":count(c,"SELECT count(*) FROM versions WHERE id NOT IN (SELECT version FROM live_pairs)")?,
+        "photos":count(c,"SELECT count(*) FROM photo_data")?,
+        "live":count(c,"SELECT count(*) FROM live_pairs")?,
+        "albums":count(c,"SELECT count(*) FROM photo_albums")?,
+        "photoIndex":count(c,"SELECT count(*) FROM photo_analysis")?,
         "ready":count(c,"SELECT count(*) FROM uploads WHERE status='ready'")?,
         "index":count(c,"SELECT count(*) FROM content_index")?,
         "bytes":count(c,"SELECT coalesce(sum(size),0) FROM objects")?
@@ -515,7 +525,7 @@ mod tests {
     #[test]
     fn inspection_receipts_are_bounded_restartable_and_expire() -> Result<()> {
         let tmp = Scratch::new();
-        let c = db(include_str!("schema.sql"));
+        let c = db(SCHEMA);
         for i in 0..65 {
             let id = format!("key-{i:02}");
             fs::write(tmp.0.join("objects").join(&id), b"abc")?;
@@ -560,7 +570,7 @@ mod tests {
     #[test]
     fn due_backup_runs_once_preserves_manual_and_detaches_replacements() -> Result<()> {
         let tmp = Scratch::new();
-        let c = db(include_str!("schema.sql"));
+        let c = db(SCHEMA);
         let folder = tmp.0.join("backups");
         backup::create(&c, &tmp.0, "manual.zip")?;
         schedule(
@@ -595,7 +605,7 @@ mod tests {
     #[test]
     fn rehearsal_migrates_both_legacy_formats_without_touching_live_data() -> Result<()> {
         let tmp = Scratch::new();
-        let full = include_str!("schema.sql");
+        let full = SCHEMA;
         let v1 = full.split_once("-- Search v2").unwrap().0;
         let v2 = full.split_once("-- Extensions v3").unwrap().0;
         for (name, schema, ocr) in [("v1.zip", v1, false), ("v2.zip", v2, true)] {

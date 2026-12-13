@@ -221,9 +221,11 @@ pub fn snapshot(c: &Connection, root: &Path, h: &HeaderMap) -> Result<Value> {
     search::annotate(c, uid, &mut data)?;
     library::annotate(c, uid, &mut data)?;
     access::annotate(c, h, uid, &mut data)?;
+    photos::annotate(c, uid, &mut data)?;
+    live::annotate(c, uid, &mut data)?;
     data["collections"] = collections::state(c, uid)?;
     let mut s=c.prepare("SELECT action,created,CASE WHEN action IN ('move','rename','batchRename') THEN result END,n.node,n.name,json_extract(result,'$.count'),json_extract(result,'$.message'),json_extract(result,'$.ok')
-      FROM actions a LEFT JOIN action_nodes n USING(uid,key) WHERE a.uid=? AND created>=? AND action NOT IN ('prefs','') AND action NOT LIKE '%Upload'
+      FROM actions a LEFT JOIN action_nodes n USING(uid,key) WHERE a.uid=? AND created>=? AND action NOT IN ('prefs','','photoIndex') AND action NOT LIKE '%Upload'
       ORDER BY a.rowid DESC LIMIT 500")?;
     data["records"] = Value::Array(
         s.query_map(params![uid, now() - 30 * 86400], |r| {

@@ -1,6 +1,6 @@
 [package]
 name = "cloud-drive"
-version = "0.3.1"
+version = "0.4.0"
 edition = "2021"
 
 [dependencies]
@@ -19,6 +19,8 @@ quick-xml = "0.38"
 encoding_rs = "0.8"
 fs2 = "0.4"
 pdf-extract = "0.10"
+image = { version="0.25", default-features=false, features=["jpeg","png","gif","webp","bmp"] }
+kamadak-exif = "0.6"
 
 [profile.release]
 strip = "none"

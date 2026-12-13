@@ -8,7 +8,11 @@ mod download;
 mod export;
 mod files;
 mod library;
+mod live;
 mod maintenance;
+mod models;
+mod photos;
+const SCHEMA: &str = concat!(include_str!("schema.sql"), "\n", include_str!("photos.sql"));
 mod operations;
 mod portable;
 mod search;
@@ -166,6 +170,8 @@ fn action(app: &App, h: HeaderMap, v: Value) -> Result<Response> {
             lan_change = Some(access::configure(&tx, &h, uid, &v)?);
             json!({"ok":true})
         }
+        "livePair" => live::pair(&tx, &app.root, uid, &v)?,
+        op if op.starts_with("photo") => photos::command(&tx, &app.root, uid, a, &v)?,
         op if op.starts_with("ops") => operations::command(&tx, &app.root, uid, a, &v)?,
         op if op.starts_with("coll") => collections::command(&tx, &app.root, uid, a, &v)?,
         "batchRename" | "recycleRule" | "ensurePaths" | "clearTrend" => {
@@ -244,6 +250,7 @@ fn action(app: &App, h: HeaderMap, v: Value) -> Result<Response> {
             | "restoreVersion"
             | "collClean"
             | "batchRename"
+            | "photoTransfer"
             | "deleteVersion"
             | "saveUpload"
     ) {
@@ -384,6 +391,8 @@ fn web(lan: Option<(std::net::SocketAddr, String)>) -> Router<App> {
         };
     }
     Router::new()
+        .merge(models::routes())
+        .route("/api/thumb", get(live::thumb))
         .merge(portable::routes())
         .merge(collections::routes())
         .route("/filters.js", asset!("filters.js", script))
@@ -444,7 +453,13 @@ fn web(lan: Option<(std::net::SocketAddr, String)>) -> Router<App> {
                         "\n",
                         include_str!("../web/collections.css"),
                         "\n",
-                        include_str!("../web/operations.css")
+                        include_str!("../web/operations.css"),
+                        "\n",
+                        include_str!("../web/photo-admin.css"),
+                        "\n",
+                        include_str!("../web/spaces.css"),
+                        "\n",
+                        include_str!("../web/photos.css")
                     ),
                 )
             }),
@@ -493,6 +508,16 @@ fn web(lan: Option<(std::net::SocketAddr, String)>) -> Router<App> {
                         include_str!("../web/portable.js"),
                         "\n;\n",
                         include_str!("../web/collections.js"),
+                        "\n;\n",
+                        include_str!("../web/world.js"),
+                        "\n;\n",
+                        include_str!("../web/vision.js"),
+                        "\n;\n",
+                        include_str!("../web/photo-admin.js"),
+                        "\n;\n",
+                        include_str!("../web/spaces.js"),
+                        "\n;\n",
+                        include_str!("../web/photos.js"),
                         "\n;\n",
                         include_str!("../web/app.js")
                     ),
@@ -607,7 +632,14 @@ async fn start() -> Result<()> {
         }
     };
     let c = Connection::open(root.join("state/drive.sqlite3"))?;
-    c.execute_batch(include_str!("schema.sql"))?;
+    // A previous development build may have opened an empty instance.
+    if c.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='recycle_rules') AND NOT EXISTS(SELECT 1 FROM pragma_table_info('recycle_rules') WHERE name='photos')",[],|r|r.get::<_,bool>(0))? {
+        if c.query_row("SELECT EXISTS(SELECT 1 FROM users)",[],|r|r.get::<_,bool>(0))? {
+            return err("旧开发版数据目录不兼容，请在新目录启动并保留原目录");
+        }
+        c.execute_batch("BEGIN; DROP TABLE recycle_rules; DROP INDEX IF EXISTS node_names; COMMIT;")?;
+    }
+    c.execute_batch(SCHEMA)?;
     access::close(&c)?;
     upload::init(&c)?;
     upload::recover(&c, &root)?;

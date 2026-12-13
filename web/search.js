@@ -1,7 +1,7 @@
 'use strict';
 (() => {
   const types={
-    image:'jpg jpeg png gif bmp webp heic tiff tif avif svg',
+    image:'jpg jpeg png gif bmp webp heic heif tiff tif avif svg',
     audio:'mp3 wav ogg m4a flac aac opus',video:'mp4 mov webm mkv avi m4v wmv',
     archive:'zip 7z rar tar gz xz bz2 tgz',
     document:'doc dot docx docm xls xlsx xlsm ppt pptx pptm ppsx odt ods odp pdf txt rtf md markdown csv tsv html htm json log epub xml'
@@ -21,7 +21,7 @@
   };
   // Keep the expression in the browser. Only its content predicates require
   // the server. Unknown text (pending or failed) cannot satisfy a negation.
-  function compile(q,filter) {
+  function compile(q,filter,drive,embeddings) {
     const terms=[], words=new Set();
     function rule(r,inverted=false){
       const negative=!!r.not!==inverted;
@@ -34,7 +34,20 @@
         };
       } else {
         const field=r.field,match=r.match,value=r.value.toLowerCase();
-        if(field==='type')test=f=>category(f)===value;
+        if(field==='space')test=f=>f.space===value;
+        else if(field==='state')test=f=>(f.trash?'trash':'active')===value;
+        else if(field==='live')test=f=>f.photo?String(!!f.live)===value:null;
+        else if(field==='taken')test=f=>{
+          const date=f.photo?.taken?.slice(0,10);
+          return date?(match==='gte'?date>=value:date<=value):null;
+        };
+        else if(field==='semantic')test=(f,c,out)=>{
+          if(!f.photo?.semantic?.length||!drive.s.photoSettings.semantic)return null;
+          const score=DriveVision.score(f.photo.semantic,embeddings.get(value));
+          if(!negative)out.semantic='相似度 '+score.toFixed(3);
+          return score>=DriveVision.threshold;
+        };
+        else if(field==='type')test=f=>category(f)===value;
         else if(field==='shared')test=f=>!f.folder&&String(f.shares>0)===value;
         else if(field==='favorite')test=f=>String(f.fav)===value;
         else if(field==='size')test=f=>!f.folder&&(match==='gte'?f.size>=Number(value):f.size<=Number(value));
@@ -48,8 +61,30 @@
           const fields=field==='any'?['name','description','tags']:field==='content'?[]:[field];
           const idx=content?terms.push({value,match,highlight:!negative})-1:-1;
           test=(f,c,out)=>{
-            let found=false;
+            if(field==='path'&&f.photo)return null;
+            if(['album','person','scene','camera','place'].includes(field)&&!f.photo)return null;
+            let found=false,unknown=false;
+            const p=f.photo;
+            if(p){
+              const values={
+                album:p.albums.map(id=>drive.albumById[id]?.name),
+                person:p.people.map(id=>drive.personById[id]).filter(x=>x&&!x.hidden).map(x=>x.name),
+                scene:p.scenes,place:window.photoLocation(p),camera:[p.camera]
+              };
+              for(const key of field==='any'?Object.keys(values):[field]){
+                if(!values[key])continue;
+                const valueHit=values[key].find(x=>x&&compare(x,match,value));
+                if(valueHit){
+                  if(!negative)out[key]=excerpt(valueHit,value);
+                  found=true;
+                }else if(({scene:'scenes',person:'faces',place:'geo'})[key]&&
+                  p.index[({scene:'scenes',person:'faces',place:'geo'})[key]]!=='ready'&&!(key==='place'&&p.locationManual)){
+                  if(field!=='any'||p.index[({scene:'scenes',person:'faces',place:'geo'})[key]]!=='off')unknown=true;
+                }
+              }
+            }
             for(const k of fields){
+              if(['album','person','scene','camera','place'].includes(k))continue;
               if(compare(f[k],match,value)){
                 found=true;
                 if(!negative&&k!=='name'&&!out[k])out[k]=excerpt(f[k],value);
@@ -59,7 +94,7 @@
               if(!negative&&c.snippet)out.content=c.snippet;
               found=true;
             }
-            if(!found&&content&&f.engine&&!c&&!(f.index==='off'&&field==='any'))return null;
+            if(!found&&(unknown||(content&&f.engine&&!c&&!(f.index==='off'&&field==='any'))))return null;
             return found;
           };
         }
@@ -130,10 +165,10 @@
     data:()=>({filter:null,editingFilters:false,searchSeq:0,searchDelay:null,searchBusy:false,searchError:'',
       matches:{},words:[],indexBusy:0,indexPaused:'',indexTimer:null,indexChanged:false}),
     computed:{
-      searching(){return !!this.query.trim()||!!this.filter},
-      criteria(){return this.searching?JSON.stringify([this.query.trim(),this.filter,this.scopeId]):''},
+      searching(){return !!this.query.trim()||!!this.filter||this.explicitSearch},
+      criteria(){return this.searching?JSON.stringify([this.query.trim(),this.filter,this.scopeId,this.spaceScope,this.albumScope,this.lifeScope]):''},
       summary(){return this.filter?window.describeFilters(this.filter):''},
-      toIndex(){return (this.s.nodes||[]).filter(f=>f.index==='pending')},
+      toIndex(){return (this.s.nodes||[]).filter(f=>!f.trash&&f.index==='pending')},
       indexFailed(){return (this.s.nodes||[]).filter(f=>f.index==='failed')},
       indexedCount(){return (this.s.nodes||[]).filter(f=>f.index==='ready').length}
     },
@@ -146,8 +181,13 @@
     methods:{
       startFilter(){this.editingFilters=true;this.$nextTick(()=>openDriveDialog(this.$refs.filterBox))},
       closeFilter(){this.$refs.filterBox?.close();this.editingFilters=false},
-      applyFilter(tree){this.closeFilter();this.filter=tree;this.searchChange()},
-      resetSearch(){this.scopeId=0;this.query='';this.filter=null;this.unselect();this.scheduleSearch(0)},
+      applyFilter(tree){this.closeFilter();this.filter=tree;this.searchChange();if(this.hasStateFilter)this.lifeScope='all'},
+      resetSearch(){
+        const origin=this.searchOrigin;
+        if(origin==='trash')this.goTrash(this.spaceScope);
+        else this.go(origin==='photos'?'photos':'files',this.folder);
+        this.scheduleSearch(0)
+      },
       scheduleSearch(delay=0){
         clearTimeout(this.searchDelay);
         const seq=++this.searchSeq;
@@ -158,12 +198,22 @@
       },
       async findMatches(seq){
         try{
-          const {terms,words,matches}=compile(this.query.trim(),this.filter);
-          const data=terms.length&&(this.s.settings.documents||this.s.settings.ocr)?await request('/api/search',{terms}):[];
+          const embeddings=new Map();
+          for(const text of this.semanticTerms){
+            if(!this.s.photoSettings.semantic)throw Error('语义索引已关闭，可在管理员 → 照片索引开启');
+            embeddings.set(text,await DriveVision.text(text));
+            if(seq!==this.searchSeq)return;
+          }
+          const {terms,words,matches}=compile(this.query.trim(),this.filter,this,embeddings);
+          const data=terms.length&&(this.s.settings.documents||this.s.settings.ocr)?await request('/api/search',{terms,trash:this.lifeScope!=='active'}):[];
           if(seq!==this.searchSeq)return;
           const content=new Map(data.map(x=>[x.id,x])),result={};
           for(const f of this.s.nodes){
-            if(f.trash||this.scopeId&&!this.ancestors(f.parent).some(p=>p.id===this.scopeId))continue;
+            if(f.trash&&f.trash!==f.id)continue;
+            if(this.lifeScope!=='all'&&!!f.trash!==(this.lifeScope==='trash'))continue;
+            if(this.spaceScope!=='all'&&f.space!==this.spaceScope)continue;
+            if(this.albumScope&&!f.photo?.albums.includes(this.albumScope))continue;
+            if(this.scopeId&&!this.ancestors(f.parent).some(p=>p.id===this.scopeId))continue;
             const c=content.get(f.id),out={};
             if(matches({...f,path:this.pathOf(f.parent)},c?.version===f.current?c:null,out)===true)result[f.id]=out;
           }
@@ -173,8 +223,9 @@
         finally{if(seq===this.searchSeq)this.searchBusy=false}
       },
       showLocation(f){
-        const state={scopeId:this.scopeId,query:this.query,filter:this.filter&&JSON.parse(JSON.stringify(this.filter)),folder:this.folder};
+        const state={...this.searchRange,scopeId:this.scopeId,query:this.query,filter:this.filter&&JSON.parse(JSON.stringify(this.filter)),folder:this.folder};
         history.replaceState({...history.state,driveSearch:state},'');
+        if(f.trash||f.photo){this.locate(f);return}
         this.go('files',f.parent);
         this.$nextTick(()=>{
           this.selection=[f.id];this.mobileDetail=false;

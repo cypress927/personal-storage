@@ -1,0 +1,21 @@
+/* Allow every control to wrap, even in a narrow or heavily zoomed admin panel. */
+.photo-ops, .photo-ops :is(.line-between,.actions,.photo-op) {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  flex-wrap: wrap;
+}
+.photo-ops > section { flex-shrink: 0 }
+.photo-op {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-block: 14px;
+  border-top: 1px solid var(--line);
+}
+.photo-op > :first-child { flex: 1 1 290px; min-width: 0 }
+.photo-op > .actions { min-width: 0; max-width: 100% }
+.photo-ops :is(button,code,small) { white-space: normal; overflow-wrap: anywhere; max-width: 100% }
+.photo-op small { display: block; margin-top: 5px }
+.photo-ops details > * + * { display: block; margin-top: 12px }
+.photo-ops summary { color: var(--teal); font-weight: 600 }
+.photo-ops dialog > form > * { flex-shrink: 0 }

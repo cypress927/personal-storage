@@ -51,6 +51,13 @@ fn checked(c: &Connection, uid: i64, v: &Value) -> Result<i64> {
 
 fn preview(c: &Connection, uid: i64, v: &Value) -> Result<Value> {
     let current = checked(c, uid, v)?;
+    if c.query_row(
+        "SELECT parent=-1 FROM nodes WHERE id=?",
+        [num(v, "id")],
+        |r| r.get::<_, bool>(0),
+    )? {
+        return err("照片空间没有可清理的历史版本");
+    }
     let Some(amount) = v["amount"].as_i64() else {
         return err("请填写整数");
     };
@@ -100,7 +107,14 @@ fn share(c: &Connection, uid: i64, v: &Value) -> Result<Value> {
         if !seen.insert(id) {
             return err("每个文件只能选择一个版本");
         }
-        checked(c, uid, item)?;
+        let current = checked(c, uid, item)?;
+        if current != num(item, "version")
+            && c.query_row("SELECT parent=-1 FROM nodes WHERE id=?", [id], |r| {
+                r.get::<_, bool>(0)
+            })?
+        {
+            return err("实况照片必须成组分享");
+        }
         if !c.query_row(
             "SELECT EXISTS(SELECT 1 FROM versions WHERE node=? AND id=?)",
             params![id, num(item, "version")],
@@ -126,6 +140,13 @@ fn share(c: &Connection, uid: i64, v: &Value) -> Result<Value> {
         )?;
         files::touch_parents(c, uid, node)?;
     }
+    c.execute(
+        "INSERT INTO share_files(share,version,name)
+        SELECT ?1,p.version,p.name FROM live_pairs p JOIN nodes n ON n.id=p.photo
+        JOIN json_each(?2) AS j ON json_extract(j.value,'$.id')=p.photo
+        WHERE j.key>0 AND n.uid=?3 AND n.current=json_extract(j.value,'$.version')",
+        params![num(&link, "id"), v["items"].to_string(), uid],
+    )?;
     Ok(link)
 }
 
@@ -179,7 +200,13 @@ pub fn command(c: &Connection, _root: &Path, uid: i64, a: &str, v: &Value) -> Re
         "collShare" => share(c, uid, v),
         "collRevoke" => revoke_all(c, uid, v),
         "collVersion" => {
-            checked(c, uid, v)?;
+            if checked(c, uid, v)? != num(v, "version")
+                && c.query_row("SELECT parent=-1 FROM nodes WHERE id=?", [node], |r| {
+                    r.get::<_, bool>(0)
+                })?
+            {
+                return err("实况视频不能单独设置版本");
+            }
             let version = num(v, "version");
             let (Some(note), Some(keep)) = (v["note"].as_str(), v["keep"].as_bool()) else {
                 return err("请核对版本备注和保留状态");

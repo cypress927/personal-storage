@@ -18,7 +18,7 @@ module.exports=async function(browser){
       sections:document.querySelectorAll('main section').length,
       rows:document.querySelectorAll('#s3 table:first-of-type tbody tr').length
     }));
-    assert.deepEqual(report,{figures:5,inline:true,links:true,sections:10,rows:11});
+    assert.deepEqual(report,{figures:5,inline:true,links:true,sections:10,rows:12});
     await page.locator('nav a[href="#s3"]').click();
     assert.equal(new URL(page.url()).hash,"#s3");
     await page.locator("#size-files").check();
@@ -28,6 +28,6 @@ module.exports=async function(browser){
       await page.setViewportSize({width,height:850});
       assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width);
     }
-    console.log("离线文档验证通过，五张图、十个章节、十一项功能、页内链接和移动布局均可用");
+    console.log("离线文档验证通过，五张图、十个章节、十二项功能、页内链接和移动布局均可用");
   }finally{await context.close()}
 };

@@ -40,7 +40,7 @@ pub async fn private(
         let row=if let Some(id)=q.upload{
             c.query_row("SELECT name,object FROM uploads WHERE uid=? AND id=? AND status='ready'",params![uid,id],|r|Ok((r.get(0)?,r.get(1)?))).optional()?
         }else{
-            c.query_row("SELECT n.name,v.object FROM versions v JOIN nodes n ON n.id=v.node WHERE n.uid=? AND n.trash IS NULL AND v.id=?",params![uid,q.version],|r|Ok((r.get(0)?,r.get(1)?))).optional()?
+            c.query_row("SELECT coalesce(p.name,n.name),v.object FROM versions v JOIN nodes n ON n.id=v.node LEFT JOIN live_pairs p ON p.version=v.id WHERE n.uid=? AND n.trash IS NULL AND v.id=?",params![uid,q.version],|r|Ok((r.get(0)?,r.get(1)?))).optional()?
         };
         match row{Some((name,key))=>open(&s.root,name,key),None=>err("文件不可用或版本已删除")}
     }).await?;
@@ -159,6 +159,9 @@ fn mime(name: &str) -> &'static str {
         "pdf" => "application/pdf",
         "txt" | "md" | "json" | "log" | "csv" => "text/plain; charset=utf-8",
         "mp4" => "video/mp4",
+        "mov" => "video/quicktime",
+        "heic" | "heif" => "image/heic",
+        "bmp" => "image/bmp",
         "webm" => "video/webm",
         "mp3" => "audio/mpeg",
         "wav" => "audio/wav",

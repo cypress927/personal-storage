@@ -34,6 +34,7 @@ struct Node {
     name: String,
     included: bool,
     object: Option<Object>,
+    movie: Option<(String, Object)>,
 }
 
 // Check every supplied item, including repeated choices and children whose
@@ -71,10 +72,13 @@ fn snapshot(c: &Connection, uid: i64, items: &str) -> Result<HashMap<i64, Node>>
              WHERE n.parent<>0 AND n.uid=?2 AND n.trash IS NULL
          )
          SELECT n.id,n.parent,n.name,n.id IN (SELECT id FROM selected),n.folder,
-                v.object,v.size,o.hash
+                v.object,v.size,o.hash,pair.name,m.object,m.size,mo.hash
          FROM paths p JOIN nodes n ON n.id=p.id
          LEFT JOIN versions v ON v.id=n.current AND v.node=n.id
          LEFT JOIN objects o ON o.id=v.object AND o.size=v.size
+         LEFT JOIN live_pairs pair ON pair.photo=n.id
+         LEFT JOIN versions m ON m.id=pair.version AND m.node=n.id
+         LEFT JOIN objects mo ON mo.id=m.object AND mo.size=m.size
          WHERE n.uid=?2 AND n.trash IS NULL",
     )?;
     let mut nodes = HashMap::new();
@@ -96,6 +100,18 @@ fn snapshot(c: &Connection, uid: i64, items: &str) -> Result<HashMap<i64, Node>>
                 name: r.get(2)?,
                 included: r.get(3)?,
                 object,
+                movie: if let Some(name) = r.get::<_, Option<String>>(8)? {
+                    Some((
+                        name,
+                        Object {
+                            key: r.get(9)?,
+                            size: r.get(10)?,
+                            hash: r.get(11)?,
+                        },
+                    ))
+                } else {
+                    None
+                },
             },
         );
     }
@@ -126,7 +142,13 @@ fn paths(nodes: &HashMap<i64, Node>) -> Result<Vec<(String, i64)>> {
         0
     };
     let mut names = Vec::new();
+    let mixed = nodes.values().any(|n| n.parent == -1) && nodes.values().any(|n| n.parent != -1);
     for (&id, node) in nodes.iter().filter(|(_, n)| n.included) {
+        if node.parent == -1 {
+            component(&node.name)?;
+            names.push((format!("照片空间/{id}/{}", node.name), id));
+            continue;
+        }
         let mut parts = Vec::new();
         let mut current = node;
         let mut len = 0;
@@ -146,6 +168,9 @@ fn paths(nodes: &HashMap<i64, Node>) -> Result<Vec<(String, i64)>> {
             current = parent;
         }
         parts.reverse();
+        if mixed {
+            parts.insert(0, "文件空间");
+        }
         names.push((parts.join("/"), id));
     }
     names.sort_unstable();
@@ -229,6 +254,17 @@ fn write_archive(
             continue;
         };
         write_object(&mut zip, root, &name, obj, cancel, &mut buf)?;
+        if let Some((file, movie)) = &nodes[&id].movie {
+            component(file)?;
+            write_object(
+                &mut zip,
+                root,
+                &format!("照片空间/{id}/{file}"),
+                movie,
+                cancel,
+                &mut buf,
+            )?;
+        }
     }
     zip.finish().map_err(zip_error)?;
     Ok(())

@@ -1,5 +1,5 @@
 //! Content is derived from immutable objects. A session only searches its own
-//! current, live files. Never send whole documents as part of a drive snapshot.
+//! current files and explicitly requested recycle bin entries. Never send whole documents as part of a drive snapshot.
 use crate::*;
 use std::collections::HashMap;
 
@@ -100,7 +100,7 @@ pub fn maintain(c: &Connection, action: &str, v: &Value) -> Result<Value> {
 pub fn prune(c: &Connection, uid: i64) -> Result<()> {
     c.execute("DELETE FROM content_index AS i WHERE uid=? AND NOT EXISTS (
         SELECT 1 FROM versions v JOIN nodes n ON n.current=v.id AND n.uid=i.uid
-        WHERE v.object=i.object AND n.trash IS NULL AND
+        WHERE v.object=i.object AND
           ((i.kind='ocr' AND lower(n.name) GLOB '*.*' AND
             (lower(n.name) LIKE '%.jpg' OR lower(n.name) LIKE '%.jpeg' OR lower(n.name) LIKE '%.png'
              OR lower(n.name) LIKE '%.webp' OR lower(n.name) LIKE '%.gif' OR lower(n.name) LIKE '%.bmp'))
@@ -254,10 +254,10 @@ fn query(app: &App, h: HeaderMap, v: Value) -> Result<Value> {
         "SELECT n.id,n.current,n.name,i.kind,i.body FROM nodes n
        JOIN versions v ON v.id=n.current AND v.node=n.id
        JOIN content_index i ON n.uid=i.uid AND v.object=i.object
-       WHERE n.uid=?1 AND n.trash IS NULL AND i.error=''
+       WHERE n.uid=?1 AND (n.trash IS NULL OR ?4) AND i.error=''
        AND ((i.kind<>'ocr' AND ?2) OR (i.kind='ocr' AND ?3))",
     )?;
-    let mut rows = stmt.query(params![uid, documents, ocr])?;
+    let mut rows = stmt.query(params![uid, documents, ocr, v["trash"] == true])?;
     let mut matches = Vec::new();
     while let Some(row) = rows.next()? {
         let name: String = row.get(2)?;

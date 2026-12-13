@@ -224,6 +224,7 @@
         <div v-if="message" role="status" class="collection-ok">{{message}}</div>
         <template v-if="x.screen==='share'">
           <p>以下 {{x.items.length}} 个文件将共用一个本机链接。接收者可下载指定版本，原文件改名或更新不会改变分享内容。</p>
+          <p v-if="x.items.some(n=>d.map[n.id]?.photo)" class="notice">分享原件可能公开照片中的 GPS 坐标和其他拍摄信息。实况照片会同时分享配套视频。人物标记与相册信息保持私有。</p>
           <div class="collection-list">
             <label v-for="n in x.items" :key="n.id">
               <strong>{{n.name}}</strong>

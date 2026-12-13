@@ -78,13 +78,15 @@ pub fn annotate(c: &Connection, uid: i64, data: &mut Value) -> Result<()> {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?,
     );
-    data["rule"]=c.query_row("SELECT enabled,days,rev,last_run FROM recycle_rules WHERE uid=?",[uid],|r|Ok(json!({
+    for (key, photo) in [("rule", false), ("photoRule", true)] {
+        data[key]=c.query_row("SELECT enabled,days,rev,last_run FROM recycle_rules WHERE uid=? AND photos=?",params![uid,photo],|r|Ok(json!({
         "enabled":r.get::<_,bool>(0)?,"days":r.get::<_,i64>(1)?,"rev":r.get::<_,i64>(2)?,"last":r.get::<_,i64>(3)?
     }))).optional()?.unwrap_or(json!({"enabled":false,"days":30,"rev":0}));
-    let mut q=c.prepare("SELECT n.id FROM nodes n JOIN recycle_items i ON i.node=n.id WHERE n.uid=? AND n.trash=n.id")?;
-    data["rule"]["items"] = json!(q
-        .query_map([uid], |r| r.get::<_, i64>(0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?);
+        let mut q=c.prepare("SELECT n.id FROM nodes n JOIN recycle_items i ON i.node=n.id WHERE n.uid=? AND (n.parent=-1)=? AND n.trash=n.id")?;
+        data[key]["items"] = json!(q
+            .query_map(params![uid, photo], |r| r.get::<_, i64>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?);
+    }
     let mut q =
         c.prepare("SELECT day,used,reserved,quota FROM capacity WHERE uid=? ORDER BY day")?;
     data["trend"]=Value::Array(q.query_map([uid],|r|Ok(json!({
@@ -117,7 +119,10 @@ fn rename(c: &Connection, uid: i64, v: &Value) -> Result<Value> {
         else {
             return err("清单已变化，请重新预览");
         };
-        if !ids.insert(id) || !names.insert((parent, name)) {
+        if parent == -1 {
+            photos::check_rename(&old, name)?;
+        }
+        if !ids.insert(id) || (parent != -1 && !names.insert((parent, name))) {
             return err("同一目录的目标名称重复，请修改后重试");
         }
         if old != name {
@@ -191,6 +196,11 @@ fn ensure_paths(c: &Connection, uid: i64, v: &Value) -> Result<Value> {
 }
 
 fn rule(c: &Connection, uid: i64, v: &Value) -> Result<Value> {
+    let photo = match txt(v, "space") {
+        "files" | "" => false,
+        "photos" => true,
+        _ => return err("清理范围无效"),
+    };
     let days = num(v, "days");
     let Some(enabled) = v["enabled"].as_bool() else {
         return err("请选择清理方式");
@@ -199,28 +209,31 @@ fn rule(c: &Connection, uid: i64, v: &Value) -> Result<Value> {
         return err("请确认清理范围及保留天数（1 到 3650 天）");
     }
     let rev: i64 = c
-        .query_row("SELECT rev FROM recycle_rules WHERE uid=?", [uid], |r| {
-            r.get(0)
-        })
+        .query_row(
+            "SELECT rev FROM recycle_rules WHERE uid=? AND photos=?",
+            params![uid, photo],
+            |r| r.get(0),
+        )
         .optional()?
         .unwrap_or_default();
     if rev != num(v, "rev") {
         return err("清理规则已更新，请重新查看");
     }
     c.execute(
-        "INSERT INTO recycle_rules(uid,enabled,days,rev) VALUES(?,?,?,?) ON CONFLICT(uid)
+        "INSERT INTO recycle_rules(uid,enabled,days,rev,photos) VALUES(?,?,?,?,?) ON CONFLICT(uid,photos)
         DO UPDATE SET enabled=excluded.enabled,days=excluded.days,rev=excluded.rev,last_run=0",
-        params![uid, enabled, days, rev + 1],
+        params![uid, enabled, days, rev + 1,photo],
     )?;
     c.execute(
-        "DELETE FROM recycle_items WHERE node IN (SELECT id FROM nodes WHERE uid=?)",
-        [uid],
+        "DELETE FROM recycle_items WHERE node IN (SELECT id FROM nodes WHERE uid=? AND (parent=-1)=?)",
+        params![uid,photo],
     )?;
     if enabled && v["include"] == true {
-        let mut stmt =
-            c.prepare("SELECT id,rev FROM nodes WHERE uid=? AND trash=id ORDER BY id")?;
+        let mut stmt = c.prepare(
+            "SELECT id,rev FROM nodes WHERE uid=? AND (parent=-1)=? AND trash=id ORDER BY id",
+        )?;
         let items = stmt
-            .query_map([uid], |r| {
+            .query_map(params![uid, photo], |r| {
                 Ok(json!([r.get::<_, i64>(0)?, r.get::<_, i64>(1)?]))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -228,8 +241,8 @@ fn rule(c: &Connection, uid: i64, v: &Value) -> Result<Value> {
             return err("回收站已变化，请重新核对清单");
         }
         c.execute(
-            "INSERT INTO recycle_items SELECT id FROM nodes WHERE uid=? AND trash=id",
-            [uid],
+            "INSERT INTO recycle_items SELECT id FROM nodes WHERE uid=? AND (parent=-1)=? AND trash=id",
+            params![uid,photo],
         )?;
     }
     Ok(json!({"enabled":enabled}))
@@ -266,13 +279,15 @@ fn sample(c: &Connection, uid: i64) -> Result<()> {
 pub fn after(c: &Connection, uid: i64, a: &str, v: &Value, result: &Value) -> Result<()> {
     let id = num(v, "id");
     if a == "trash" {
-        c.execute("INSERT OR IGNORE INTO recycle_items SELECT ? WHERE EXISTS(SELECT 1 FROM recycle_rules WHERE uid=? AND enabled=1)",params![id,uid])?;
+        c.execute("INSERT OR IGNORE INTO recycle_items SELECT n.id FROM nodes n JOIN recycle_rules r ON n.uid=r.uid AND r.photos=(n.parent=-1) WHERE n.id=? AND n.uid=? AND r.enabled=1",params![id,uid])?;
     } else if a == "restore" {
         c.execute("DELETE FROM recycle_items WHERE node=?", [id])?;
     }
     if matches!(
         a,
         "prefs"
+            | "livePair"
+            | "photoTransfer"
             | "trash"
             | "saveUpload"
             | "cancelUpload"
@@ -287,7 +302,7 @@ pub fn after(c: &Connection, uid: i64, a: &str, v: &Value, result: &Value) -> Re
     }
     let node = match a {
         "mkdir" | "mkdirTree" | "copy" => num(result, "id"),
-        "saveUpload" => num(result, "node"),
+        "saveUpload" | "livePair" => num(result, "node"),
         "move" | "rename" | "tags" | "description" | "favorite" | "trash" | "restore"
         | "restoreVersion" | "deleteVersion" | "collClean" | "collVersion" => id,
         _ => 0,
@@ -313,16 +328,17 @@ pub fn tick(c: &Connection, root: &Path) -> Result<()> {
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut changed = false;
     for uid in users {
-        if tx.execute(
-            "UPDATE recycle_rules SET last_run=? WHERE uid=? AND enabled=1 AND last_run<=?",
-            params![stamp, uid, stamp - 3600],
+        for photo in [false, true] {
+            if tx.execute(
+            "UPDATE recycle_rules SET last_run=? WHERE uid=? AND enabled=1 AND last_run<=? AND photos=?",
+            params![stamp, uid, stamp - 3600,photo],
         )? > 0
         {
-            let entries=tx.prepare("SELECT n.id,n.rev FROM recycle_items i JOIN nodes n ON i.node=n.id JOIN recycle_rules r ON r.uid=n.uid
-                WHERE n.uid=? AND n.id=n.trash AND n.trashed_at<=?-86400*r.days AND NOT EXISTS (
+            let entries=tx.prepare("SELECT n.id,n.rev FROM recycle_items i JOIN nodes n ON i.node=n.id JOIN recycle_rules r ON r.uid=n.uid AND r.photos=(n.parent=-1)
+                WHERE n.uid=? AND r.photos=? AND n.id=n.trash AND n.trashed_at<=?-86400*r.days AND NOT EXISTS (
                     SELECT 1 FROM nodes m JOIN versions v ON v.node=m.id JOIN version_notes k ON k.version=v.id
                     WHERE m.trash=n.id AND m.uid=n.uid AND k.keep=1)")?
-                .query_map(params![uid,stamp],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?)))?
+                .query_map(params![uid,photo,stamp],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?)))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             if !entries.is_empty() {
                 for (id, rev) in &entries {
@@ -340,6 +356,7 @@ pub fn tick(c: &Connection, root: &Path) -> Result<()> {
                 )?;
                 changed = true;
             }
+        }
         }
         sample(&tx, uid)?;
     }

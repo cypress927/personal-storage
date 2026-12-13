@@ -95,9 +95,7 @@ fn validate(c: &Connection) -> Result<()> {
     // snapshot's own tables. Restore only accepts this application's format.
     c.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY; PRAGMA query_only=ON;")?;
     let reference = Connection::open_in_memory()?;
-    let (base, search) = include_str!("schema.sql")
-        .split_once("-- Search v2")
-        .unwrap();
+    let (base, search) = SCHEMA.split_once("-- Search v2").unwrap();
     reference.execute_batch(base)?;
     upload::init(&reference)?;
     let actual = schema(c)?;
@@ -120,7 +118,7 @@ fn validate(c: &Connection) -> Result<()> {
     }
     let invalid:bool = c.query_row(
         "WITH RECURSIVE reachable(id) AS (
-             SELECT id FROM nodes WHERE (parent=0 AND trash IS NULL) OR trash=id
+             SELECT id FROM nodes WHERE (parent IN (0,-1) AND trash IS NULL) OR trash=id
              UNION
              SELECT n.id FROM reachable r JOIN nodes p ON p.id=r.id
              JOIN nodes n ON n.parent=p.id AND n.uid=p.uid AND n.trash IS p.trash
@@ -129,7 +127,7 @@ fn validate(c: &Connection) -> Result<()> {
          SELECT NOT EXISTS(SELECT 1 FROM users WHERE admin=1 AND disabled=0)
            OR EXISTS(SELECT 1 FROM nodes n LEFT JOIN users u ON u.id=n.uid
                      LEFT JOIN versions v ON v.node=n.id AND v.id=n.current
-                     WHERE n.id<=0 OR u.id IS NULL OR (n.folder=0 AND v.id IS NULL)
+                     WHERE n.id<=0 OR (n.parent=-1 AND n.folder<>0) OR u.id IS NULL OR (n.folder=0 AND v.id IS NULL)
                      OR (n.folder=1 AND n.current IS NOT NULL) OR n.id NOT IN (SELECT id FROM reachable))
            OR EXISTS(SELECT 1 FROM versions v JOIN objects o ON o.id=v.object WHERE v.size<>o.size)
            OR EXISTS(SELECT 1 FROM uploads u LEFT JOIN objects o ON u.object=o.id
@@ -360,11 +358,12 @@ fn unpack(archive: &Path, next: &Path, write_objects: bool) -> Result<()> {
 fn prepare_snapshot(next: &Path) -> Result<Connection> {
     let db = Connection::open(next.join(DB))?;
     db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY;")?;
-    db.execute_batch(include_str!("schema.sql"))?;
+    db.execute_batch(SCHEMA)?;
     upload::init(&db)?;
     detach_runtime(&db)?;
     db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
     validate(&db)?;
+    live::validate(&db)?;
     Ok(db)
 }
 

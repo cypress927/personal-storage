@@ -178,7 +178,7 @@ def verify(args):
         ["cargo", "test", "--release", *locked],
     ]
     commands.extend([sys.executable, "-B", f"tests/{name}.py"]
-                    for name in ("smoke", "library", "collections_check", "ops"))
+                    for name in ("smoke", "library", "collections_check", "photos", "live", "ops"))
     if args.ui:
         commands.append(["node", "tests/ui.cjs"])
     for cmd in commands:

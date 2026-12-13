@@ -22,7 +22,7 @@ pub(crate) fn check_references(c: &Connection) -> Result<()> {
     if invalid || c.prepare("PRAGMA foreign_key_check")?.exists([])? {
         return err("文件、版本或上传任务的内容引用有误，请核对备份");
     }
-    Ok(())
+    live::validate(c)
 }
 
 pub(crate) fn checked_file(

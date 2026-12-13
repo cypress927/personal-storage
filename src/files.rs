@@ -37,7 +37,7 @@ pub fn state(c: &Connection, uid: i64) -> Result<Value> {
                  WHERE h.node=n.id AND h.id<>n.current),
                 coalesce(links.count,0),coalesce((SELECT body FROM descriptions WHERE node=n.id),'')
          FROM nodes n LEFT JOIN versions v ON v.id=n.current AND v.node=n.id
-         LEFT JOIN (SELECT sv.node,count(*) AS count FROM shares s JOIN share_versions x ON x.share=s.id JOIN versions sv ON sv.id=x.version
+         LEFT JOIN (SELECT sv.node,count(DISTINCT s.id) AS count FROM shares s JOIN share_versions x ON x.share=s.id JOIN versions sv ON sv.id=x.version
                     WHERE s.uid=?1 AND s.expires>?2 GROUP BY sv.node) links ON links.node=n.id
          WHERE n.uid=?1 ORDER BY n.id"
     )?.query_map(params![uid, at], |r| Ok(json!({
@@ -123,7 +123,7 @@ pub fn plan(c: &Connection, uid: i64, a: &str, v: &Value) -> Result<Value> {
 // A directory revision covers its complete live subtree, including links and
 // history. A confirmation obtained before a child changed cannot delete it.
 pub fn touch_parents(c: &Connection, uid: i64, parent: i64) -> Result<()> {
-    if parent != 0 {
+    if parent > 0 {
         c.execute(
             "WITH RECURSIVE ancestors(id) AS (
                SELECT ?2 UNION SELECT n.parent FROM nodes n JOIN ancestors a ON n.id=a.id
@@ -295,6 +295,86 @@ fn copy_tree(c: &Connection, uid: i64, id: i64, parent: i64, name: &str) -> Resu
     }
 }
 
+/// Cross-space writes are all-or-nothing. File transfers reuse the current
+/// immutable content and always validate the original selection revisions.
+pub fn photo_transfer(c: &Connection, root: &Path, uid: i64, v: &Value) -> Result<Value> {
+    let (Some(parent), Some(moving), Some(items)) = (
+        v["parent"].as_i64(),
+        v["move"].as_bool(),
+        v["items"].as_array(),
+    ) else {
+        return err("请确认目标空间和操作");
+    };
+    if items.is_empty() || items.len() > 1000 || v["confirm"] != true {
+        return err("请核对并确认 1 到 1000 项内容");
+    }
+    if parent > 0
+        && v.get("parentRev").is_some()
+        && node(c, uid, parent)?.rev != num(v, "parentRev")
+    {
+        return err("目标文件夹已变化，请重新核对位置");
+    }
+    let mut ids = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for item in items {
+        let n = node(c, uid, num(item, "id"))?;
+        if n.folder
+            || n.rev != num(item, "rev")
+            || n.trash.is_some()
+            || !seen.insert(n.id)
+            || (parent == photos::LIBRARY) == (n.parent == photos::LIBRARY)
+        {
+            return err("所选图片已经变化、重复或不属于源空间，请重新选择");
+        }
+        let name = item["name"].as_str().unwrap_or(&n.name);
+        check_name(name)?;
+        if n.parent == photos::LIBRARY {
+            if c.query_row(
+                "SELECT EXISTS(SELECT 1 FROM live_pairs WHERE photo=?)",
+                [n.id],
+                |r| r.get::<_, bool>(0),
+            )? {
+                return err("请导出实况照片的原件和配套视频，不能只转移其中一项");
+            }
+            destination(c, uid, parent, name, None, true, &Value::Null)?;
+        } else if moving
+            && c.query_row(
+                "SELECT EXISTS(SELECT 1 FROM versions WHERE node=?1 AND id<>?2)",
+                params![n.id, n.current],
+                |r| r.get::<_, bool>(0),
+            )?
+        {
+            return err("此文件含历史版本，不能直接移入照片库。可以复制当前版本");
+        }
+        let id = if moving {
+            if n.parent == photos::LIBRARY {
+                photos::detach(c, uid, n.id)?;
+            }
+            c.execute(
+                "UPDATE nodes SET parent=?,name=?,modified=?,rev=rev+1 WHERE id=?",
+                params![parent, name, now(), n.id],
+            )?;
+            touch_parents(c, uid, n.parent)?;
+            n.id
+        } else {
+            let id = copy_tree(c, uid, n.id, parent, name)?;
+            c.execute(
+                "UPDATE nodes SET tags=(SELECT tags FROM nodes WHERE id=?) WHERE id=?",
+                params![n.id, id],
+            )?;
+            id
+        };
+        if parent == photos::LIBRARY {
+            photos::attach(c, root, uid, id)?;
+        }
+        ids.push(id);
+    }
+    if moving {
+        touch_parents(c, uid, parent)?;
+    }
+    Ok(json!({"ids":ids,"count":ids.len()}))
+}
+
 fn relocate(c: &Connection, uid: i64, a: &str, v: &Value, n: &Node) -> Result<Value> {
     let id = n.id;
     let parent = if a == "rename" || (a == "restore" && v.get("parent").is_none()) {
@@ -309,7 +389,14 @@ fn relocate(c: &Connection, uid: i64, a: &str, v: &Value, n: &Node) -> Result<Va
     } else {
         &n.name
     };
-    destination(c, uid, parent, name, Some(n), a == "copy", v)?;
+    if n.parent == photos::LIBRARY {
+        if !matches!(a, "rename" | "restore") || parent != photos::LIBRARY {
+            return err("照片只能在照片库内恢复或重命名。跨空间请使用复制或移动到文件空间");
+        }
+        photos::check_rename(&n.name, name)?;
+    } else {
+        destination(c, uid, parent, name, Some(n), a == "copy", v)?;
+    }
     if a == "copy" {
         let new = copy_tree(c, uid, id, parent, name)?;
         return Ok(json!({"id":new}));
@@ -323,6 +410,15 @@ fn relocate(c: &Connection, uid: i64, a: &str, v: &Value, n: &Node) -> Result<Va
             "UPDATE nodes SET trash=NULL,trashed_at=NULL,rev=rev+1 WHERE uid=?1 AND trash=?2",
             params![uid, id],
         )?;
+        if n.parent == photos::LIBRARY {
+            let lost: i64 = c.query_row(
+                "SELECT lost_albums FROM photo_data WHERE node=?",
+                [id],
+                |r| r.get(0),
+            )?;
+            c.execute("UPDATE photo_data SET lost_albums=0 WHERE node=?", [id])?;
+            return Ok(json!({"id":id,"lostAlbums":lost,"rev":n.rev+1}));
+        }
     } else {
         if parent == n.parent && name == n.name {
             return Ok(json!({"id":id,"unchanged":true}));
@@ -411,6 +507,9 @@ fn version_action(c: &Connection, uid: i64, a: &str, v: &Value, n: &Node) -> Res
     let mut result = json!({"id":n.id});
     match a {
         "share" => {
+            if n.parent == photos::LIBRARY && version != current {
+                return err("实况照片必须成组分享");
+            }
             let days = if v.get("days").is_some() {
                 num(v, "days")
             } else {
@@ -437,7 +536,14 @@ fn version_action(c: &Connection, uid: i64, a: &str, v: &Value, n: &Node) -> Res
                 "INSERT INTO shares(uid,version,token,name,code,expires) VALUES(?1,?2,?3,?4,?5,?6)",
                 params![uid, version, secret, n.name, hash, expires],
             )?;
-            result = json!({"id":c.last_insert_rowid(),"token":secret,"expires":expires});
+            let link = c.last_insert_rowid();
+            if n.parent == photos::LIBRARY {
+                c.execute(
+                    "INSERT INTO share_files(share,version,name) SELECT ?,version,name FROM live_pairs WHERE photo=?",
+                    params![link, n.id],
+                )?;
+            }
+            result = json!({"id":link,"token":secret,"expires":expires});
         }
         "restoreVersion" => {
             if version == current {
@@ -546,6 +652,9 @@ pub fn command(c: &Connection, uid: i64, a: &str, v: &Value) -> Result<Value> {
         "purge" => {
             // Versions cascade. Object reclamation must still check all other
             // versions and uploads, including references from other accounts.
+            if n.parent == photos::LIBRARY {
+                photos::detach(c, uid, id)?;
+            }
             c.execute(
                 "DELETE FROM uploads WHERE uid=?1 AND status='saved' AND node IN
                 (SELECT id FROM nodes WHERE uid=?1 AND trash=?2)",
@@ -599,6 +708,9 @@ pub fn command(c: &Connection, uid: i64, a: &str, v: &Value) -> Result<Value> {
             {
                 touch_parents(c, uid, id)?;
             }
+        }
+        "restoreVersion" | "deleteVersion" if n.parent == photos::LIBRARY => {
+            return err("照片空间不支持替换或删除版本")
         }
         "share" | "restoreVersion" | "deleteVersion" => return version_action(c, uid, a, v, &n),
         _ => return err("未知文件操作"),

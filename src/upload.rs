@@ -136,6 +136,9 @@ pub fn state(c: &Connection, uid: i64) -> Result<Value> {
 }
 
 fn destination(c: &Connection, uid: i64, mut parent: i64) -> Result<String> {
+    if parent == photos::LIBRARY {
+        return Ok("照片库".to_string());
+    }
     let mut parts = Vec::new();
     while parent != 0 {
         if parts.len() >= 1024 {
@@ -160,7 +163,7 @@ fn destination(c: &Connection, uid: i64, mut parent: i64) -> Result<String> {
 
 fn target_file(c: &Connection, uid: i64, id: i64, rev: i64) -> Result<(String, i64)> {
     let target = c.query_row(
-        "SELECT name,parent FROM nodes WHERE uid=? AND id=? AND rev=? AND folder=0 AND trash IS NULL",
+        "SELECT name,parent FROM nodes WHERE uid=? AND id=? AND rev=? AND folder=0 AND parent>=0 AND trash IS NULL",
         params![uid,id,rev], |r| Ok((r.get(0)?,r.get(1)?)),
     ).optional()?;
     match target {
@@ -217,8 +220,9 @@ fn create(c: &Connection, uid: i64, v: &Value) -> Result<i64> {
     Ok(c.last_insert_rowid())
 }
 
-// The caller owns the transaction. This step never reads or writes file bytes.
-fn save(c: &Connection, uid: i64, task: &Task, v: &Value) -> Result<()> {
+// The caller owns the transaction. Photo registration only reads immutable
+// metadata. Failure leaves the already verified upload in its ready state.
+fn save(c: &Connection, root: &Path, uid: i64, task: &Task, v: &Value) -> Result<()> {
     if task.status != "ready" {
         return err("这项上传尚未完成校验，无法保存");
     }
@@ -235,7 +239,7 @@ fn save(c: &Connection, uid: i64, task: &Task, v: &Value) -> Result<()> {
     };
     check_name(&name)?;
     let path = destination(c, uid, parent)?;
-    if confirm && parent != 0 && v.get("parentRev").is_some() {
+    if confirm && parent > 0 && v.get("parentRev").is_some() {
         let current_rev: i64 = c.query_row(
             "SELECT rev FROM nodes WHERE id=? AND uid=?",
             params![parent, uid],
@@ -269,7 +273,7 @@ fn save(c: &Connection, uid: i64, task: &Task, v: &Value) -> Result<()> {
         }
         target
     } else {
-        if c.query_row(
+        if parent != photos::LIBRARY && c.query_row(
             "SELECT EXISTS(SELECT 1 FROM nodes WHERE uid=? AND parent=? AND name=? AND trash IS NULL)",
             params![uid,parent,name], |r| r.get::<_,bool>(0),
         )? {
@@ -290,6 +294,9 @@ fn save(c: &Connection, uid: i64, task: &Task, v: &Value) -> Result<()> {
         "UPDATE nodes SET current=?,modified=?,rev=rev+? WHERE id=?",
         params![version, timestamp, i64::from(target != 0), node],
     )?;
+    if parent == photos::LIBRARY {
+        photos::attach(c, root, uid, node)?;
+    }
     if let Some(old) = discard {
         c.execute(
             "DELETE FROM versions WHERE id=? AND node=?",
@@ -308,7 +315,7 @@ fn save(c: &Connection, uid: i64, task: &Task, v: &Value) -> Result<()> {
     Ok(())
 }
 
-pub fn command(c: &Connection, _root: &Path, uid: i64, a: &str, v: &Value) -> Result<Value> {
+pub fn command(c: &Connection, root: &Path, uid: i64, a: &str, v: &Value) -> Result<Value> {
     if a == "createUpload" {
         let id = create(c, uid, v)?;
         return Ok(Task::get(c, uid, id)?.result());
@@ -327,7 +334,7 @@ pub fn command(c: &Connection, _root: &Path, uid: i64, a: &str, v: &Value) -> Re
         return err("上传状态已变化，请刷新后确认");
     }
     match a {
-        "saveUpload" => save(c, uid, &task, v)?,
+        "saveUpload" => save(c, root, uid, &task, v)?,
         "cancelUpload" => {
             c.execute(
                 "UPDATE uploads SET status='cancelled',object=NULL,error='',rev=rev+1,updated=? WHERE id=?",

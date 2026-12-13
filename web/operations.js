@@ -12,7 +12,7 @@ window.OperationsPanel = {
         opsCompare:'备份差异检查', opsRehearse:'恢复演练', opsUpgradeCheck:'升级检查',
         opsHealth:'下载健康报告', backup:'创建手动备份'
       },
-      metrics:{folders:'文件夹',files:'当前文件',trash:'回收站文件',versions:'全部版本',ready:'待保存上传',accounts:'账号',index:'文字索引条目',bytes:'内容占用'},
+      metrics:{folders:'文件夹',files:'当前文件',trash:'回收站文件',versions:'全部版本',ready:'待保存上传',accounts:'账号',index:'文字索引条目',photos:'照片（含回收）',live:'实况视频',albums:'相册',photoIndex:'照片分析条目',bytes:'内容占用'},
       action:'',draft:{}, name:'', other:'', busy:false, error:'', status:'', reportKind:''
     }
   },
@@ -167,7 +167,7 @@ window.OperationsPanel = {
           <button class="danger" @click="$emit('stop')">安全停机</button>
         </div>
         <ol class="admin-steps">
-          <li><h3>准备可回退的副本</h3><p>暂停自动计划，关闭局域网访问。创建手动备份并完成升级检查。等到安全停机完成后，再把原程序和整个 data 目录复制到独立目录。旧目录完整保留。</p></li>
+          <li><h3>准备可回退的副本</h3><p>暂停自动计划，关闭局域网访问。创建手动备份并完成升级检查。等到安全停机完成后，再把原程序、整个 data 目录及可选的 models 目录复制到独立目录。旧目录完整保留。</p></li>
           <li><h3>在副本中启动新版本</h3><p>只替换副本里的程序，用新程序在本机启动。先核对文件、配额、任务和索引，再运行“校验文件内容”和“恢复演练”。检查通过后再恢复计划和访问范围。</p></li>
           <li><h3>需要回退时</h3><p>停止新程序。没有新增写入时，重新启动原目录的程序即可。已有新写入时先保留新目录，导出变更后再回退并核对。不要让旧程序直接打开已升级的数据库。</p></li>
         </ol>

@@ -325,6 +325,15 @@ def search_checks(binary):
         assert [x["id"] for x in api.request("/api/search",terms)] == [idx]
         api.edit("rename",idx,name="新内容.txt")
         api.request("/api/index",first,expected=409)
+        # The recycled copy still owns its index. Only an explicit inclusive
+        # search may see it. Purging the final matching reference prunes it.
+        assert api.request("/api/search", terms) == []
+        inclusive = dict(terms, trash=True)
+        assert [x["id"] for x in api.request("/api/search", inclusive)] == [clone]
+        assert other.request("/api/search", inclusive) == []
+        assert api.state()["admin"]["indexed"] == 1
+        api.edit("purge", clone)
+        assert api.request("/api/search", inclusive) == []
         assert api.state()["admin"]["indexed"] == 0
         upload("新内容.txt","再次更新".encode(),target=idx,target_rev=api.node(idx)["rev"])
         source2 = source(idx)

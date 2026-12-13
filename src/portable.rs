@@ -169,7 +169,7 @@ fn plan(c: &Connection, uid: i64, v: &Value) -> Result<Plan> {
         )?;
         p.manifest["account"] = json!({"name":name,"quota":quota,"preferences":serde_json::from_str::<Value>(&prefs).unwrap_or_default()});
         let roots = c
-            .prepare("SELECT id,rev FROM nodes WHERE uid=? AND parent=0 AND trash IS NULL")?
+            .prepare("SELECT id,rev FROM nodes WHERE uid=? AND parent IN (0,-1) AND trash IS NULL")?
             .query_map([uid], |r| {
                 Ok(json!({"id":r.get::<_,i64>(0)?,"rev":r.get::<_,i64>(1)?}))
             })?
@@ -204,7 +204,7 @@ fn plan(c: &Connection, uid: i64, v: &Value) -> Result<Plan> {
         "SELECT n.name,n.current,n.folder,n.modified,n.fav,n.tags,coalesce(d.body,''),n.rev
         FROM nodes n LEFT JOIN descriptions d ON d.node=n.id WHERE n.uid=? AND n.id=?",
     )?;
-    let mut history=c.prepare("SELECT v.id,v.object,v.size,o.hash,v.created FROM versions v JOIN objects o ON o.id=v.object
+    let mut history=c.prepare("SELECT v.id,v.object,v.size,o.hash,v.created,p.name FROM versions v JOIN objects o ON o.id=v.object LEFT JOIN live_pairs p ON p.version=v.id AND p.photo=v.node
         WHERE v.node=? ORDER BY v.id")?;
     for (path, id) in paths {
         let meta = metadata.query_row(params![uid, id], |r| {
@@ -224,11 +224,15 @@ fn plan(c: &Connection, uid: i64, v: &Value) -> Result<Plan> {
         let mut rows = history.query([id])?;
         while let Some(row) = rows.next()? {
             let version: i64 = row.get(0)?;
-            let current = meta["current"] == version;
+            let companion: Option<String> = row.get(5)?;
+            let current = meta["current"] == version || companion.is_some();
             if (current && versions == "history") || (!current && versions == "current") {
                 continue;
             }
-            let name = if current {
+            let name = if let Some(movie) = companion {
+                export::component(&movie)?;
+                format!("{}/{}", path.rsplit_once('/').unwrap().0, movie)
+            } else if current {
                 path.clone()
             } else {
                 format!("history/{version}/{path}")

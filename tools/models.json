@@ -1,0 +1,18 @@
+[
+  {"name": "clip-LICENSE", "pack": "clip", "size": 1264, "sha256": "aaaac89467b2ed90ff9dedb180c43a9007b96cab2396ae5991568fc1940a49b6"},
+  {"name": "clip.onnx", "pack": "clip", "size": 190842404, "sha256": "a2c2849329eafb24100acec5a9421a39f8cb445296444c5c98855b69e5e7a751"},
+  {"name": "face-LICENSE", "pack": "faces", "size": 1093, "sha256": "a75d0c9ddf275d6e25f1e449cc8f8dfa8dab7756cc0e8a360dfedc9c7784d0a5"},
+  {"name": "face-api.min.js", "pack": "faces", "size": 663829, "sha256": "5d66ec95338d7fcc365ce15481b8599baf4b6e22c9a624b76d4ca821a669a659"},
+  {"name": "face_landmark_68_tiny_model-shard1", "pack": "faces", "size": 77224, "sha256": "b98e9f2f7da76f8a6dda9741a36ed485b224b889d552de2b2c1bb16217f67bfc"},
+  {"name": "face_landmark_68_tiny_model-weights_manifest.json", "pack": "faces", "size": 4441, "sha256": "3c63b8984302c187b218d9ef5aa149ed8c2c7fa3fe54db078614692bc48d153c"},
+  {"name": "face_recognition_model-shard1", "pack": "faces", "size": 4194304, "sha256": "412566a2b8d814d84c60b8055ec5d3b3b2328ef7cd7853384e03ec3db7b053d8"},
+  {"name": "face_recognition_model-shard2", "pack": "faces", "size": 2249728, "sha256": "69350fdecd845c532e44dd8f7d0521c773505ef46b87cc34f46640a0cc334ecc"},
+  {"name": "face_recognition_model-weights_manifest.json", "pack": "faces", "size": 18303, "sha256": "6619f4126f845c1f7857f39cbd79565f375734f46e0dd25d9602f8dc21cda9f5"},
+  {"name": "ort-LICENSE", "pack": "clip", "size": 1073, "sha256": "2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c"},
+  {"name": "ort-wasm-simd-threaded.mjs", "pack": "clip", "size": 20856, "sha256": "30dd851d9c00622940500f71ddd2ff8820c5cb65270816080175b958705385a8"},
+  {"name": "ort-wasm-simd-threaded.wasm", "pack": "clip", "size": 11210254, "sha256": "71aef04959c5c1b6de461b6538e2058e306610034a85aad2742d0c7fd4533fe4"},
+  {"name": "ort.wasm.min.js", "pack": "clip", "size": 48327, "sha256": "65e09376df69107e881b5c34d2d37aed333a366b6d941073ec518168e269b87d"},
+  {"name": "tiny_face_detector_model-shard1", "pack": "faces", "size": 193321, "sha256": "b7503ce7df31039b1c43316a9b865cab6a70dd748cc602d3fa28b551503c3871"},
+  {"name": "tiny_face_detector_model-weights_manifest.json", "pack": "faces", "size": 2953, "sha256": "14c60659a31b6b7b1320077171b8f8adcb24ef0e62dde62ce603bcb49a1b49b5"},
+  {"name": "vocab.txt", "pack": "clip", "size": 109540, "sha256": "45bbac6b341c319adc98a532532882e91a9cefc0329aa57bac9ae761c27b291c"}
+]
