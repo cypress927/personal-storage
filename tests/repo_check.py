@@ -155,7 +155,7 @@ class RepositoryTests(unittest.TestCase):
         self.assertEqual(list((self.repo.WORK / "tmp").iterdir()), [])
 
     def copy_docs(self):
-        files = ["Cargo.toml", "README.md", "web/index.html", "tools/design.py",
+        files = ["Cargo.toml", "README.md", "README.en.md", "web/index.html", "tools/design.py",
                  "docs/网盘设计方案.md", "docs/构建.md", "docs/design.css"]
         files.extend(path.relative_to(REPO) for path in (REPO / "docs").glob("*.svg"))
         for name in files:
@@ -197,7 +197,7 @@ class RepositoryTests(unittest.TestCase):
         output = self.copy_docs()
         self.assertEqual(self.invoke("docs"), 0)
         original = output.read_bytes()
-        for name in ("README.md", "web/index.html", "docs/网盘设计方案.md", "docs/构建.md"):
+        for name in ("README.md", "README.en.md", "web/index.html", "docs/网盘设计方案.md", "docs/构建.md"):
             with self.subTest(name=name):
                 path = self.root / name
                 text = path.read_text(encoding="utf-8")

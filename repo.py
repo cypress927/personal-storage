@@ -138,7 +138,7 @@ def docs(check):
     if not match:
         raise ValueError("无法读取 Cargo.toml 的版本号")
     version = match[1]
-    for path in (ROOT / "README.md", ROOT / "web/index.html", directory / "构建.md"):
+    for path in (ROOT / "README.md", ROOT / "README.en.md", ROOT / "web/index.html", directory / "构建.md"):
         text = path.read_text(encoding="utf-8")
         target = text.partition("\n")[0] if path.suffix == ".md" else text
         label = r"本机版\s+" if path.suffix == ".html" else r"(?<![\w.+-])"
