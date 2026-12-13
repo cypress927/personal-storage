@@ -48,10 +48,7 @@ window.OperationsPanel = {
       if(action==='opsRunBackup')this.draft.rev=this.ops.backup.rev
       if(this.review)this.draft.name=this.name
       if(action==='opsCompare')this.draft.other=this.other
-      this.$nextTick(()=>{
-        this.$refs.dialog.showModal()
-        this.$refs.cancel.focus()
-      })
+      this.$nextTick(()=>openDriveDialog(this.$refs.dialog,kind ? null : this.$refs.cancel))
     },
     hide(){
       if(this.busy)return

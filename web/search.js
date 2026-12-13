@@ -138,10 +138,13 @@
       indexedCount(){return (this.s.nodes||[]).filter(f=>f.index==='ready').length}
     },
     watch:{
-      criteria(){this.unselect();this.scheduleSearch(150)},
+      criteria(){
+        if(this.$refs.main)this.$refs.main.scrollTop=0;
+        this.unselect();this.scheduleSearch(150)
+      },
     },
     methods:{
-      startFilter(){this.editingFilters=true;this.$nextTick(()=>this.$refs.filterBox.showModal())},
+      startFilter(){this.editingFilters=true;this.$nextTick(()=>openDriveDialog(this.$refs.filterBox))},
       closeFilter(){this.$refs.filterBox?.close();this.editingFilters=false},
       applyFilter(tree){this.closeFilter();this.filter=tree;this.searchChange()},
       resetSearch(){this.scopeId=0;this.query='';this.filter=null;this.unselect();this.scheduleSearch(0)},

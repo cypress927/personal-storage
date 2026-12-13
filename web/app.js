@@ -26,6 +26,23 @@ const labels = {
 const navText = Object.fromEntries(nav.map(([k,,title])=>[k,title]));
 const uid = () => crypto.randomUUID?.()||Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('');
 const files = new Map();
+// Native autofocus may scroll directly to a footer or retain the offset of
+// the last form. Start at the title when the intended focus is out of view.
+function openDriveDialog(box, preferred) {
+  if (!box) return;
+  if (!box.open) box.showModal();
+  box.scrollTop = 0;
+  box.scrollLeft = 0;
+  const target = preferred || box.querySelector('[autofocus]') || document.activeElement;
+  const heading = box.querySelector('h2');
+  if (heading && (!box.contains(target) || target === box ||
+      target.getBoundingClientRect().bottom > box.getBoundingClientRect().bottom)) {
+    heading.tabIndex = -1;
+    heading.focus({preventScroll:true});
+  } else if (box.contains(target)) {
+    target.focus({preventScroll:true});
+  }
+}
 let account;
 const partSize = 4*1024*1024;
 const fileType = f => {
@@ -189,6 +206,7 @@ const app=Vue.createApp({
       }catch(e){this.fail(e);throw e;}
     },
     go(page,folder=0,push=true){
+      if(this.$refs.main)this.$refs.main.scrollTop=0;
       this.close();this.query='';this.filter=null;this.scopeId=0;this.problemsOnly=false;this.unselect();this.page=page;this.folder=folder;
       if(page==='tasks')this.refresh();
       if(push)history.pushState({page,folder},'',page==='files'&&!folder?'/':'#'+page+'/'+folder);
@@ -308,7 +326,7 @@ const app=Vue.createApp({
           if(this.form===form)this.modalError=e.message
         })
       }
-      this.$nextTick(()=>{if(this.$refs.modal&&!this.$refs.modal.open)this.$refs.modal.showModal()})
+      this.$nextTick(()=>{if(this.mode)openDriveDialog(this.$refs.modal)})
     },
     close(){
       this.$refs.modal?.close();this.mode='';this.modalError='';this.form={};

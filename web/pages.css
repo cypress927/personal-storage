@@ -14,8 +14,7 @@
 .gold {fill:#f7bf4f!important;color:#cb8c12}
 .filename>span:not(.doc-icon){min-width:0;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
 .filename>.icon{color:var(--teal);width:16px;height:16px}
-.feedback strong{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex-shrink:1}
-.feedback.error strong{white-space:normal;max-height:100%;overflow:auto;overflow-wrap:anywhere}
+.feedback strong{white-space:normal;max-height:100%;overflow:auto;overflow-wrap:anywhere;flex-shrink:1}
 .settings-matches{display:flex;align-items:center;gap:8px 16px;flex-wrap:wrap;padding:12px var(--pad);border-bottom:1px solid var(--line)}
 .page-scroll+.feedback{flex:none;margin-top:10px;border-radius:9px}
 .flex1,.details h3{overflow-wrap:anywhere}

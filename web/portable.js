@@ -183,7 +183,7 @@
           this.target=this.drive.folder;
           this.mkKey=uid();
         }
-        this.$nextTick(()=>{if(gen===this.generation)this.$refs.dialog.showModal()});
+        this.$nextTick(()=>{if(gen===this.generation)openDriveDialog(this.$refs.dialog)});
       },
       close(){
         if(this.committing)return;

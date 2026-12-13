@@ -131,9 +131,8 @@
           this.$nextTick(()=>{
             const el=this.$refs.dialog;
             if(!el)return;
-            if(next&&!el.open)el.showModal();
+            if(next)openDriveDialog(el);
             if(!next&&el.open)el.close();
-            el.scrollTop=0;
           })
         }
       }

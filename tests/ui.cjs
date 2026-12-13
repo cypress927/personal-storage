@@ -47,6 +47,7 @@ const shot = name=>page.screenshot({path:path.join(work,name+".png")});
   await page.locator(".filename",{hasText:file.name}).click();
   await page.locator(".details h3",{hasText:file.name}).waitFor();
   await shot("drive");
+  await require("./layout.cjs")({page,btn,dialog,file});
   await upload();
   await page.locator(".feedback.error").waitFor();
   await page.reload();

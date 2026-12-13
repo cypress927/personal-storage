@@ -12,7 +12,6 @@ dialog.search-editor { width: min(832px, calc(100% - 24px)) }
 .search-filters .filter-scroll {
   min-height: 128px;
   overflow: auto;
-  overscroll-behavior: contain;
   scrollbar-width: thin;
   padding: 3px;
 }
@@ -87,11 +86,11 @@ dialog.search-editor { width: min(832px, calc(100% - 24px)) }
   .search-filters .filter-choice { grid-column: span 1 }
   .search-filters .filter-value, .search-filters .filter-rule-actions { grid-column: 1 / -1 }
   .search-filters .filter-rule-actions { justify-content: space-between }
-  .search-filters footer { flex-wrap: nowrap; gap: 6px }
+  .search-filters footer { gap: 6px }
   .search-filters footer > button { flex: none; min-width: 0; padding-inline: 10px }
   .search-filters footer .link { padding-inline: 0 }
 }
-@media (max-height: 560px) {
+@media (max-height: 600px) {
   .search-filters { max-height: none }
   .search-filters .filter-scroll { overflow: visible }
 }

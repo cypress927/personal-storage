@@ -35,7 +35,7 @@
   <button class="btn open-filter" aria-label="高级搜索" title="高级搜索" :class="{soft:filter}" @click="startFilter"><ic n="SlidersHorizontal"></ic><span>高级搜索</span></button>
   <button class="profile" @click="open('profile')" aria-label="账号菜单"><span class="avatar">{{user.name.slice(0,1)}}</span><span>{{user.name}}</span><small v-if="user.admin">管理员</small><ic n="ChevronDown"></ic></button>
  </header>
- <main class="main">
+ <main class="main" ref="main">
   <input hidden ref="picker" type="file" multiple @change="picked">
   <input hidden ref="dirPicker" type="file" webkitdirectory multiple @change="folderPicked">
   <input hidden ref="resume" type="file" @change="resumePicked">
@@ -179,7 +179,7 @@
      <button class="icon-btn" @click="refresh" aria-label="刷新"><ic n="RefreshCw"></ic></button>
     </div>
    </div>
-   <div class="page-scroll">
+   <div class="page-scroll" :key="page">
     <template v-if="page==='tasks'">
      <task-tools :drive="drive"></task-tools>
      <section v-if="s.plans.length" class="panel card stack"><h2>待处理 · 文件操作</h2>
@@ -269,7 +269,7 @@
        <div class="actions"><button @click="open('password')">修改密码</button><button @click="open('resetPrefs')">重置偏好</button><button v-if="user.admin" @click="go('admin')">管理员</button><button @click="logout">退出登录</button></div>
      </section>
      <section class="panel card stack"><h2>关于云盘</h2>
-       <p>本机版 0.3.0 · 登录会话有效期 7 天。操作记录与重试凭据保留 30 天。清除已完成记录不会清除用于防止重复执行的凭据。</p>
+       <p>本机版 0.3.1 · 登录会话有效期 7 天。操作记录与重试凭据保留 30 天。清除已完成记录不会清除用于防止重复执行的凭据。</p>
        <a href="/licenses" target="_blank" rel="noopener">前端组件许可</a>
      </section>
     </template>

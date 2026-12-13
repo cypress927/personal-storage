@@ -93,7 +93,7 @@
         this.serial++;this.status='';this.issue='';this.busy=false;this.records=[];this.mode='start';
         this.parent=this.d.folder;this.rev=this.d.map[this.parent]?.rev||0;
         this.auto=this.d.s.settings.autoSave;this.versions=false;this.requestKey=uid();
-        if(!this.$refs.box.open)this.$refs.box.showModal()
+        this.$nextTick(()=>{if(this.mode)openDriveDialog(this.$refs.box)})
       },
       close(){if(this.saving)return;this.serial++;this.records=[];this.mode='';this.$refs.box.close()},
       picked(e,mode){

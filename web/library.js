@@ -124,7 +124,7 @@
           this.items=undo.map(x=>({...this.d.map[x.id],rev:x.rev}));
           this.overrides=Object.fromEntries(undo.map(x=>[x.id,x.name]))
         }
-        this.$refs.box.showModal()
+        this.$nextTick(()=>{if(this.mode)openDriveDialog(this.$refs.box)})
       },
       close(){if(!this.busy){this.$refs.box.close();this.items=[];this.mode=''}},
       async save(){

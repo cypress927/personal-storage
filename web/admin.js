@@ -72,6 +72,7 @@ window.AdminPanel = {
       if (transfer) this.transfer = transfer
       this.status = ''
       this.$refs.page.scrollTop = 0
+      this.$refs.page.closest('main').scrollTop = 0
     },
     message(text, failed = false) {
       this.failure = failed
@@ -86,10 +87,7 @@ window.AdminPanel = {
       this.formError = ''
       this.review = false
       this.modal = kind
-      this.$nextTick(() => {
-        this.$refs.prompt.showModal()
-        ;(this.$refs.firstField || this.$refs.cancel).focus()
-      })
+      this.$nextTick(() => openDriveDialog(this.$refs.prompt, this.$refs.firstField || this.$refs.cancel))
     },
     close() {
       if (this.busy) return
@@ -132,7 +130,7 @@ window.AdminPanel = {
           }
           if (!this.review) {
             this.review = true
-            this.$nextTick(() => this.$refs.cancel.focus())
+            this.$nextTick(() => openDriveDialog(this.$refs.prompt, this.$refs.cancel))
             return
           }
           data.id = this.target.id

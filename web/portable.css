@@ -1,11 +1,16 @@
-dialog.portable { width:min(740px,94vw); overflow:hidden; }
-dialog.portable[open] {display:flex; flex-direction:column}
+dialog.portable { width:min(740px,94vw) }
 dialog.portable-preview { width:min(1050px,94vw) }
 .portable header, .portable footer { flex:none; padding:16px 22px; background:var(--surface) }
 .portable header { border-bottom:1px solid var(--line) }
-.portable header strong { display:block; margin-top:6px; max-width:min(850px,66vw); overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+.portable header strong { display:block; margin-top:6px; max-height:3.1em; overflow:auto }
 .portable footer { display:flex; justify-content:flex-end; align-items:center; gap:8px; flex-wrap:wrap; border-top:1px solid var(--line); margin:0 }
-.portable-content { min-height:0; overflow:auto; padding:20px 22px }
+.portable-content { padding:20px 22px }
+/* Short windows use the dialog's own scrollbar from title to last action.
+   Keep controls in view on taller screens without clipping a wrapped footer. */
+@media (min-height:601px) {
+  dialog.portable[open] { display:flex; flex-direction:column }
+  .portable-content { min-height:128px; overflow:auto }
+}
 .portable-content,.portable-view,.portable-stack { display:flex; flex-direction:column; gap:14px; overflow-wrap:anywhere }
 .portable-content > *, .portable-view > *, .portable-stack > * { flex-shrink:0; min-width:0 }
 .portable-content p { margin:0 }
