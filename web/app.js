@@ -3,9 +3,14 @@ const nav = [
   ['files', 'Folder', '我的文件'], ['recent', 'Clock', '最近使用'],
   ['favorites', 'Star', '收藏'], ['shares', 'Link', '分享管理'],
   ['trash', 'Trash2', '回收站'], ['tasks', 'ListChecks', '任务与记录'],
-  ['space', 'HardDrive', '空间'], ['settings', 'SlidersHorizontal', '个人设置']
+  ['space', 'HardDrive', '空间'], ['settings', 'SlidersHorizontal', '个人设置'],
+  ['library','FolderOpen','整理与查找']
 ];
 const labels = {
+  ...window.jobLabels,
+  collShare:'创建分享链接',collVersion:'保存版本设置',collClean:'清理历史版本',collRevoke:'批量撤销链接',
+  batchRename:'批量重命名',ensurePaths:'准备导入目录',clearTrend:'清空容量趋势',autoPurge:'自动清理回收站',
+  recycleRule:'保存自动清理规则',lanShare:'更新局域网分享',
   mkdir:'新建文件夹', mkdirTree:'上传文件夹', rename:'重命名', move:'移动', copy:'复制', trash:'移入回收站',
   restore:'恢复', purge:'彻底删除', purgeAll:'清空回收站', share:'创建分享链接',
   versions:'历史版本', restoreVersion:'恢复为当前版本', deleteVersion:'删除历史版本',
@@ -19,7 +24,7 @@ const labels = {
   verifyObjects:'校验文件内容',consolidate:'整理已有重复内容'
 };
 const navText = Object.fromEntries(nav.map(([k,,title])=>[k,title]));
-const uid = () => crypto.randomUUID();
+const uid = () => crypto.randomUUID?.()||Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('');
 const files = new Map();
 let account;
 const partSize = 4*1024*1024;
@@ -64,7 +69,7 @@ async function send(v) {
   catch(e){ if(e.uncertain)return request('/api/action',body);throw e; }
 }
 const app=Vue.createApp({
-  mixins:[window.DriveSearch],
+  mixins:[window.DriveSearch,window.LibraryMixin,window.CollectionsMixin,window.PortableMixin],
   data:()=>({
     nav, labels, mobile:[nav[0],nav[5],nav[6],['more','Menu','更多']],
     page:'files',folder:0,s:{},clock:Math.floor(Date.now()/1000),loaded:false,syncing:false,
@@ -75,6 +80,7 @@ const app=Vue.createApp({
     queue:[],processing:false
   }),
   computed:{
+    drive(){return this},
     user(){return this.s.user},
     prefs(){return this.user?.prefs||{}},
     grid(){return this.prefs.grid||false},
@@ -90,14 +96,17 @@ const app=Vue.createApp({
       const q=this.query.trim().toLowerCase();
       if(!q||this.filter)return [];
       const sections={
-        '个人设置':['记录最近使用','清空最近使用','文件视图','修改密码','重置偏好'],
-        '系统设置':['上传完成后自动保存','保留历史版本','文档内容搜索','图片文字搜索','新写入去重','保留上传断点','新链接默认有效期'],
+        '个人设置':['记录最近使用','清空最近使用','文件视图','修改密码','重置偏好','播放进度','导出个人数据','上传限速','分享到期提醒','配额提醒','上传进度提示'],
+        '空间':['自动清理规则','容量趋势','按目录分析'],
+        '整理与查找':['常用位置','保存的视图','重复文件报告','相似图片'],
+        '维护计划':['增量校验','定期巡检','计划备份','备份差异检查','恢复演练','升级检查','健康报告'],
+        '系统设置':['上传完成后自动保存','保留历史版本','文档内容搜索','图片文字搜索','新写入去重','保留上传断点','新链接默认有效期','访问范围'],
         '账号与配额':['添加账号','停用账号','删除账号','重置密码'],
         '存储维护':['检查与清理','整理已有重复内容','校验文件内容','重建文字索引','清除文字索引','删除旧实例副本'],
         '备份与迁移':['创建备份','删除备份','恢复','迁移'],
         '概览':['安全停机']
       };
-      return Object.entries(sections).filter(([s])=>s==='个人设置'||this.user.admin)
+      return Object.entries(sections).filter(([s])=>['个人设置','空间','整理与查找'].includes(s)||this.user.admin)
         .flatMap(([s,entries])=>[s,...entries].filter(v=>v.includes(q)).map(v=>({section:s,title:v})));
     },
     emptyText(){return {files:'文件夹是空的',trash:'回收站是空的',favorites:'还没有收藏的文件',recent:this.prefs.recents?'还没有最近使用的文件':'记录最近使用已关闭，可在个人设置开启'}[this.page]},
@@ -111,7 +120,7 @@ const app=Vue.createApp({
         if(search)return !!this.matches[f.id];
         if(this.page==='favorites')return f.fav;
         return f.parent===this.folder;
-      }).sort((a,b)=>Number(b.folder)-Number(a.folder)||(this.sortBy==='name'?a.name.localeCompare(b.name,'zh-Hans-CN',{numeric:true}):(b.trashed_at||b.modified)-(a.trashed_at||a.modified)||b.id-a.id))
+      }).sort((a,b)=>Number(b.folder)-Number(a.folder)||this.compareRows(a,b))
     },
     pending(){return this.s.uploads.filter(t=>['uploading','importing','ready','waiting'].includes(t.status))},
     completed(){return this.s.uploads.filter(t=>['saved','cancelled','expired'].includes(t.status)).slice(0,60)},
@@ -128,7 +137,7 @@ const app=Vue.createApp({
     },
     modalTitle(){return this.mode==='cancelUpload'&&this.target?.status!=='ready'?'取消上传':labels[this.mode]},
     danger(){return ['trash','purge','purgeAll','cancelUpload','deleteVersion','revokeShare'].includes(this.mode)},
-    linksAffected(){return this.form.items.reduce((sum,f)=>sum+this.subtree(f).reduce((v,n)=>v+n.shares,0),0)}
+    linksAffected(){return this.linkCount(this.form.items)}
   },
   methods:{
     bytes:asBytes, kind:fileType,
@@ -138,11 +147,13 @@ const app=Vue.createApp({
     link(token){return location.origin+'/#share/'+token},
     feedback(text,detail=''){this.notice=text;this.detail=detail;this.error=''},
     fail(e){if(this.mode)this.modalError=e.message;else this.error=e.message},
-    async refresh(){
-      const seq=++this.readSequence;
+    // A command awaiting its state must not continue against an old
+    // snapshot just because a newer refresh started in another panel.
+    refresh(){return this.latestRead=this.readSnapshot(++this.readSequence)},
+    async readSnapshot(seq){
       try{
         const data=await request('/api/state');
-        if(seq!==this.readSequence)return;
+        if(seq!==this.readSequence)return this.latestRead;
         if(account&&account!==data.user?.id){
           files.clear();this.queue=[];location.replace('/');location.reload();return
         }
@@ -156,7 +167,7 @@ const app=Vue.createApp({
         for(const id of Object.keys(this.taskErrors))if(!active.has(+id))delete this.taskErrors[id];
         if(this.folder&&(!this.map[this.folder]||this.map[this.folder].trash)){this.folder=0;this.selection=[];}
         this.selection=this.selection.filter(id=>this.map[id]&&(this.page==='trash'?!!this.map[id].trash:!this.map[id].trash))
-      } catch(e){this.error=e.message;}
+      } catch(e){if(seq!==this.readSequence)return this.latestRead;this.error=e.message;}
     },
     async login(){
       if(this.busy)return;this.busy=true;
@@ -178,7 +189,8 @@ const app=Vue.createApp({
       }catch(e){this.fail(e);throw e;}
     },
     go(page,folder=0,push=true){
-      this.close();this.query='';this.filter=null;this.unselect();this.page=page;this.folder=folder;
+      this.close();this.query='';this.filter=null;this.scopeId=0;this.problemsOnly=false;this.unselect();this.page=page;this.folder=folder;
+      if(page==='tasks')this.refresh();
       if(push)history.pushState({page,folder},'',page==='files'&&!folder?'/':'#'+page+'/'+folder);
       document.title='云盘 · '+this.title;
     },
@@ -187,11 +199,13 @@ const app=Vue.createApp({
       const safe=navText[page]||page==='more'||(page==='admin'&&this.user?.admin);
       this.go(safe?page:'files',page==='files'&&this.map[folder]?.folder&&!this.map[folder].trash?+folder:0,false);
       const search=history.state?.driveSearch;
-      if(search){this.page='files';this.folder=search.folder;this.query=search.query;this.filter=search.filter}
+      if(search){this.page='files';this.folder=search.folder;this.scopeId=search.scopeId||0;this.query=search.query;this.filter=search.filter}
     },
     searchChange(){this.unselect();if(this.page!=='files'){this.page='files';this.folder=0}},
     openSetting({section,title}){
       if(section==='个人设置')this.go('settings');
+      else if(section==='空间')this.go('space');
+      else if(section==='整理与查找')this.go('library');
       else {
         this.go('admin');
         this.$nextTick(()=>this.$refs.admin?.go(section,['恢复','迁移'].includes(title)?title:undefined))
@@ -214,11 +228,12 @@ const app=Vue.createApp({
     totalSize(f){return this.subtree(f).reduce((sum,n)=>sum+n.size+n.history,0)},
     locate(f,versions=false){
       this.go(f.trash?'trash':'files',f.trash?0:f.parent);this.selection=[f.id];this.mobileDetail=true;
-      if(versions)this.open('versions',f);
+      if(versions)this.showVersions(f);
+      else this.$nextTick(()=>{const row=document.querySelector('[data-node="'+f.id+'"]');row?.focus();row?.scrollIntoView({block:'center'})});
     },
     enter(f){
       if(f.trash){this.mobileDetail=true;return}
-      if(f.folder)this.go('files',f.id);else this.open('preview',f);
+      if(f.folder)this.go('files',f.id);else this.portablePreview(f);
       if(this.prefs.recents)this.savePrefs({recent:[f.id,...(this.prefs.recent||[]).filter(i=>i!==f.id)].slice(0,100)})
     },
     download(f){location.href=this.url(f.current);this.feedback('已请求下载',f.name)},
@@ -231,7 +246,7 @@ const app=Vue.createApp({
       this.feedback('已请求打包下载',this.selection.length+' 项')
     },
     async savePrefs(changes){
-      try{await this.run({action:'prefs',prefs:{...this.prefs,...changes},previous:this.prefs})}catch{await this.refreshAfterError()}
+      try{await this.run({action:'prefs',prefs:{...this.prefs,...changes},previous:this.prefs});return true}catch{await this.refreshAfterError();return false}
     },
     async refreshAfterError(){const msg=this.error;await this.refresh();if(msg)this.error=msg},
     setView(grid){this.savePrefs({grid})},
@@ -285,7 +300,8 @@ const app=Vue.createApp({
         const stem=p>0?name.slice(0,p):name,ext=p>0?name.slice(p):'';
         for(let i=2;this.taken(name,parent);i++)name=stem+' ('+i+')'+ext;
       }
-      this.form={items,name,parent,version,asNew:!f?.target,tags:f?.tags||'',description:f?.description||'',days:this.s.settings.shareDays,code:'',key:uid()};
+      const same=mode==='saveUpload'?this.s.nodes.find(n=>!n.trash&&!n.folder&&n.parent===f.parent&&n.name===f.name):null;
+      this.form={items,name,parent,version,same,asNew:!f?.target,tags:f?.tags||'',description:f?.description||'',days:this.s.settings.shareDays,code:'',key:uid()};
       if(mode==='purge'||mode==='purgeAll'){
         const form=this.form;
         send({action:'purgePreview',ids:items.map(i=>i.id)}).then(result=>{form.estimate=result}).catch(e=>{
@@ -310,7 +326,7 @@ const app=Vue.createApp({
           await this.run({action:a})
         }else if(a==='saveUpload'){
           await this.saveReady(f,{name:d.name,parent:d.parent,confirm:true,
-            parentRev:this.map[d.parent]?.rev||0,target:d.asNew?0:f.target,discardHistory:!!d.discardHistory});
+            parentRev:this.map[d.asNew?d.parent:f.parent]?.rev||0,target:d.asNew?0:(f.target||d.same?.id),target_rev:d.asNew?0:(f.target_rev||d.same?.rev),discardHistory:!!d.discardHistory});
         }else if(a==='cancelUpload'){
           await this.run({action:a,id:f.id,rev:f.rev});files.delete(f.id);
         }else if(a==='mkdir'){
@@ -363,7 +379,7 @@ const app=Vue.createApp({
     },
     picked(e){
       const batch=[...e.target.files];e.target.value='';
-      this.enqueue(batch,this.uploadTarget)
+      if(batch.length>1)this.$refs.intake.review(batch,'files');else this.enqueue(batch,this.uploadTarget)
     },
     folderPicked(e){
       const batch=[...e.target.files];e.target.value='';
@@ -373,26 +389,29 @@ const app=Vue.createApp({
     },
     dropFiles(e){
       if(this.searching){this.error='搜索结果不能接收文件，请打开目标文件夹后上传';return}
-      if(this.page==='files'&&!this.mode)this.enqueue([...e.dataTransfer.files],null)
+      if(this.page==='files'&&!this.mode&&!document.querySelector('dialog[open]'))this.$refs.intake.drop(e.dataTransfer)
     },
     clearQueue(){
       const count=this.queue.length;
-      this.queue=[];this.feedback('已取消 '+count+' 项排队','已创建的上传任务不受影响')
+      this.queue=[];this.queuePaused=false;this.feedback('已取消 '+count+' 项排队','已创建的上传任务不受影响')
     },
-    async enqueue(items,target,directory){
+    async enqueue(items,target,directory,auto=this.s.settings.autoSave){
       const parent=this.folder;
-      for(const file of items)this.queue.push({file,target,parent:directory?directory(file):parent,auto:this.s.settings.autoSave});
-      if(this.processing)return;
+      for(const file of items)this.queue.push({file,target:typeof target==='function'?target(file):target,parent:directory?directory(file):parent,auto,key:uid()});
+      return this.processQueue()
+    },
+    async processQueue(){
+      if(this.processing||this.queuePaused)return;
       this.processing=true;
       try{
-        while(this.queue.length){
-          const {file,target,parent,auto}=this.queue.shift();
+        while(this.queue.length&&!this.queuePaused){
+          const job=this.queue.shift(),{file,target,parent,auto,key}=job;
           try{
-            const t=await this.run({action:'createUpload',name:file.name,size:file.size,parent,autoSave:auto,target:target?.id||0,target_rev:target?.rev||0});
+            const t=await this.run({action:'createUpload',key,name:file.name,size:file.size,parent,autoSave:auto,target:target?.id||0,target_rev:target?.rev||0});
             files.set(t.id,file);
             if(t.status==='waiting'){this.error='可用配额不足，请到上传空间处理';continue}
             await this.transfer(t.id,auto)
-          }catch(e){this.fail(e)}
+          }catch(e){this.queue.unshift(job);this.queuePaused=true;job.issue=e.message;this.fail(e)}
         }
       }finally{this.processing=false}
     },
@@ -419,14 +438,14 @@ const app=Vue.createApp({
       this.running[id]=true;this.paused[id]=false;delete this.taskErrors[id];
       const t=this.s.uploads.find(x=>x.id===id),file=reselected||files.get(id);
       try{
+        if(!t)throw Error('上传任务已变化，请刷新并核对结果');
         // Verify the complete prefix locally, without sending old bytes again.
         if(reselected&&t.received){
           let verified=0;
           for(const [start,size,hash] of await send({action:'partList',id})){
             if(this.paused[id])return;
-            const bytes=await file.slice(start,start+size).arrayBuffer();
-            const sum=new Uint8Array(await crypto.subtle.digest('SHA-256',bytes));
-            if(start!==verified||Array.from(sum,b=>b.toString(16).padStart(2,'0')).join('')!==hash)
+            const sum=await driveHash(file.slice(start,start+size));
+            if(start!==verified||sum!==hash)
               throw new Error('已上传部分与所选文件不一致，请重新选择原文件');
             verified+=size;
           }
@@ -437,12 +456,15 @@ const app=Vue.createApp({
         let offset=t.received;
         while(offset<t.size){
           if(this.paused[id]){this.feedback('已暂停上传',t.name);return}
-          const part=file.slice(offset,Math.min(offset+partSize,t.size));
+          const size=Math.min(partSize,this.prefs.uploadLimit?Math.max(16384,this.prefs.uploadLimit*512):partSize);
+          const part=file.slice(offset,Math.min(offset+size,t.size));
+          await this.pace(part.size,id);
+          if(this.paused[id]){this.feedback('已暂停上传',t.name);return}
           const result=await request('/api/part?id='+id+'&offset='+offset,part);
           offset+=part.size;
           const row=this.s.uploads.find(x=>x.id===id);
           if(row)row.received=result.received;
-          this.feedback('上传中 '+Math.floor(offset/t.size*100)+'%',t.name)
+          if(this.prefs.progress!==false)this.feedback('上传中 '+Math.floor(offset/t.size*100)+'%',t.name)
         }
         this.feedback('正在校验',t.name);
         const result=await this.run({action:'finishUpload',id});
@@ -479,6 +501,12 @@ const app=Vue.createApp({
     })
   }
 });
+for(const [name,component] of Object.entries({
+  'library-page':window.LibraryPage,'library-panel':window.LibraryPanel,'intake-panel':window.IntakePanel,
+  'space-analysis':window.SpaceAnalysis,'task-tools':window.TaskTools,'drive-options':window.DriveOptions,
+  'access-panel':window.AccessPanel,'operations-panel':window.OperationsPanel,'portable-panel':window.PortablePanel,
+  'collections-panel':window.CollectionsPanel,'shares-page':window.SharesPage,'public-share':window.PublicShare
+}))app.component(name,component);
 app.component('search-filters',window.SearchFilters);
 app.component('mark-hits',window.MarkHits);
 app.component('admin-panel',window.AdminPanel);

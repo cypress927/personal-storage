@@ -4,6 +4,8 @@
 import argparse
 import os
 from pathlib import Path
+import re
+import runpy
 import shutil
 import stat
 import subprocess
@@ -100,7 +102,8 @@ def build_environment():
         CARGO_BUILD_BUILD_DIR=str(TARGET),
         TMPDIR=str(temp), TMP=str(temp), TEMP=str(temp),
         XDG_CACHE_HOME=str(cache), CLANG_MODULE_CACHE_PATH=str(cache / "clang"),
-        PYTHONDONTWRITEBYTECODE="1",
+        PYTHONDONTWRITEBYTECODE="1", NODE_DISABLE_COMPILE_CACHE="1",
+        npm_config_cache=str(cache / "npm"),
     )
     env.pop("CARGO_BUILD_TARGET", None)
     if os.name == "nt":
@@ -111,8 +114,10 @@ def build_environment():
 def publish(profile):
     ensure(DIST)
     binary = TARGET / profile / PROGRAM
-    validate(binary.parent, True)
-    validate(binary, False)
+    if not (validate(TARGET, True) and validate(binary.parent, True) and validate(binary, False)):
+        raise ValueError(f"构建完成但未找到程序 {binary}")
+    ensure(WORK / "tmp")
+    validate(DIST / PROGRAM, False)
     with tempfile.NamedTemporaryFile(dir=WORK / "tmp", delete=False) as out:
         staging = Path(out.name)
     try:
@@ -123,23 +128,95 @@ def publish(profile):
     print(f"已构建 {DIST / PROGRAM}")
 
 
+def docs(check):
+    """Regenerate the self-contained preview without touching runtime data."""
+    directory = ROOT / "docs"
+    validate(directory, True)
+    out = directory / "网盘设计方案.html"
+    manifest = (ROOT / "Cargo.toml").read_text(encoding="utf-8").split("[dependencies]")[0]
+    match = re.search(r'^version\s*=\s*"([^"]+)"', manifest, re.M)
+    if not match:
+        raise ValueError("无法读取 Cargo.toml 的版本号")
+    version = match[1]
+    for path in (ROOT / "README.md", ROOT / "web/index.html", directory / "构建.md"):
+        text = path.read_text(encoding="utf-8")
+        target = text.partition("\n")[0] if path.suffix == ".md" else text
+        label = r"本机版\s+" if path.suffix == ".html" else r"(?<![\w.+-])"
+        if not re.search(label + re.escape(version) + r"(?![\w.+-])", target):
+            raise ValueError(f"请将 {path.name} 中的版本号同步至 {version}")
+    render = runpy.run_path(str(ROOT / "tools/design.py"))["render"]
+    page = render(directory, version)
+    if validate(out, False) and out.read_text(encoding="utf-8") == page:
+        print(f"文档与离线预览已同步 · {version}", flush=True)
+        return
+    if check:
+        raise ValueError("离线文档需要更新，请运行 python3 repo.py docs")
+    ensure(WORK / "tmp")
+    with tempfile.NamedTemporaryFile(dir=WORK / "tmp", delete=False) as file:
+        staging = Path(file.name)
+    try:
+        staging.write_bytes(page.encode("utf-8"))
+        staging.chmod(0o644)
+        os.replace(staging, out)
+    finally:
+        staging.unlink(missing_ok=True)
+    print(f"已更新 {out} · {version}", flush=True)
+
+
+def verify(args):
+    """Build first, then exercise the same executable that will be published."""
+    docs(check=True)
+    clean()
+    env = build_environment()
+    env["PROFILE"] = "release"
+    locked = ["--locked"] + (["--offline"] if args.offline else [])
+    commands = [
+        [sys.executable, "-B", "tests/repo_check.py"],
+        ["cargo", "fmt", "--check"],
+        ["cargo", "build", "--release", *locked],
+        ["cargo", "clippy", "--release", "--all-targets", *locked, "--", "-D", "warnings"],
+        ["cargo", "test", "--release", *locked],
+    ]
+    commands.extend([sys.executable, "-B", f"tests/{name}.py"]
+                    for name in ("smoke", "library", "collections_check", "ops"))
+    if args.ui:
+        commands.append(["node", "tests/ui.cjs"])
+    for cmd in commands:
+        print("→", " ".join(cmd), flush=True)
+        result = subprocess.run(cmd, cwd=ROOT, env=env)
+        if result.returncode:
+            return result.returncode
+    publish("release")
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(description="云盘仓库工具，build 总是先运行 clean")
     actions = parser.add_subparsers(dest="action", required=True)
     actions.add_parser("clean", help="只清理编译产物")
+    document = actions.add_parser("docs", help="从设计文档和插图生成离线 HTML")
+    document.add_argument("--check", action="store_true", help="只核对版本与文档，不更新文件")
     for name, title in (("build", "清理并构建"), ("test", "运行 Rust 测试"),
+                        ("verify", "核对文档，清理、构建、回归测试，通过后再发布"),
                         ("check", "检查全部目标"), ("fetch", "下载锁定的依赖")):
         command = actions.add_parser(name, help=title)
         if name != "fetch":
             command.add_argument("--offline", action="store_true", help="仅使用本地依赖")
         if name == "build":
             command.add_argument("--debug", action="store_true", help="构建调试版")
+        if name == "verify":
+            command.add_argument("--ui", action="store_true", help="同时运行 Playwright 浏览器回归")
     args = parser.parse_args()
     ensure(WORK)
     guard = WORK / "repo.lock"
     validate(guard, False)
     with guard.open("a+b") as handle:
         lock(handle)
+        if args.action == "docs":
+            docs(args.check)
+            return 0
+        if args.action == "verify":
+            return verify(args)
         if args.action in ("clean", "build"):
             clean()
         if args.action == "clean":

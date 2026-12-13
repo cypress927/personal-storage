@@ -1,0 +1,40 @@
+dialog.portable { width:min(740px,94vw); overflow:hidden; }
+dialog.portable[open] {display:flex; flex-direction:column}
+dialog.portable-preview { width:min(1050px,94vw) }
+.portable header, .portable footer { flex:none; padding:16px 22px; background:var(--surface) }
+.portable header { border-bottom:1px solid var(--line) }
+.portable header strong { display:block; margin-top:6px; max-width:min(850px,66vw); overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+.portable footer { display:flex; justify-content:flex-end; align-items:center; gap:8px; flex-wrap:wrap; border-top:1px solid var(--line); margin:0 }
+.portable-content { min-height:0; overflow:auto; padding:20px 22px }
+.portable-content,.portable-view,.portable-stack { display:flex; flex-direction:column; gap:14px; overflow-wrap:anywhere }
+.portable-content > *, .portable-view > *, .portable-stack > * { flex-shrink:0; min-width:0 }
+.portable-content p { margin:0 }
+.portable-content .line-between select { max-width:65% }
+.portable-content .line-between input { max-width:65% }
+.portable-content code { padding:10px 14px; display:block; font-size:.92rem; overflow-wrap:anywhere; background:#f2f6f7; border-radius:9px }
+.portable-content details summary { cursor:pointer; color:var(--deep) }
+.portable-content label { display:flex; gap:9px; align-items:center; margin:0 }
+.portable-content label input[type=number] { width:5.8em }
+.portable-view iframe, .portable-canvas, .portable-text { width:100%; height:56vh; height:56dvh; border:1px solid var(--line); border-radius:10px; background:#f5f8f9; margin:0 }
+.portable-view video { width:100%; max-height:55vh; background:#142d38; border-radius:9px }
+.portable-view audio { width:100%; margin:20px 0 }
+.portable-text { overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.8; font:inherit; padding:16px }
+.portable-canvas { display:flex; overflow:auto; align-items:flex-start; padding:12px }
+.portable-canvas > div { position:relative; flex:none; margin:auto }
+.portable-canvas img { position:absolute; left:50%; top:50%; max-width:none; max-height:none; object-fit:contain; width:0; height:0 }
+.portable-list { max-height:44vh; overflow:auto; border:1px solid var(--line); border-radius:9px; padding:0 12px }
+.portable-list .portable-line { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:11px 4px }
+.portable-list .portable-line + .portable-line { border-top:1px solid var(--line) }
+.portable-line small { flex:none; display:block }
+.portable-import { max-height:26vh; min-height:80px }
+.portable-import label { flex:1; min-width:0 }
+.portable-import input:not([type=checkbox]) { width:42%; flex:none }
+.portable-line.conflict em { color:var(--red); font-style:normal }
+@media(max-width:600px){
+ .portable-content,.portable header,.portable footer{padding:12px 15px}
+ .portable-import .portable-line{flex-wrap:wrap;gap:7px}
+ .portable-import input:not([type=checkbox]){width:100%}
+ .portable-view .actions {gap:6px}
+ .portable-view .actions button{padding-inline:7px}
+ .portable-canvas,.portable-view iframe,.portable-text{height:46dvh}
+}

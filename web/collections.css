@@ -1,0 +1,55 @@
+dialog.collection-dialog { width:min(740px,calc(100% - 24px)) }
+.collection-dialog > form { gap:14px }
+.collection-dialog .badge, .collection-shares .badge { flex:none }
+.collection-dialog .actions { gap:4px 12px }
+.collection-ok { background:var(--mint); color:var(--deep); padding:10px 14px; border-radius:9px }
+.collection-list {
+  display:flex; flex-direction:column; gap:12px; overflow:auto;
+  max-height:36vh; max-height:36dvh; padding:10px;
+  background:var(--bg); border-radius:10px; scrollbar-width:thin;
+}
+.collection-pair { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px }
+.collection-link { display:flex; gap:8px; align-items:center; justify-content:space-between }
+.collection-link button { flex:none }
+.collection-dialog .version-timeline { padding:0; margin:0 0 0 8px; list-style:none }
+.version-timeline li {
+  position:relative; border-left:2px solid var(--edge);
+  padding:0 0 16px 20px;
+}
+.version-timeline li:last-child { padding-bottom:0; border-color:transparent }
+.version-timeline li::before {
+  content:""; position:absolute; top:6px; left:-7px; width:12px; height:12px;
+  border-radius:50%; border:2px solid var(--teal); background:var(--surface);
+}
+.version-timeline li:has(.badge)::before { background:var(--teal) }
+.version-timeline .version-note {
+  background:var(--bg); padding:8px 12px; white-space:pre-wrap; margin-top:6px; border-radius:8px;
+}
+.collection-diff {
+  border:1px solid var(--edge); border-radius:10px; max-height:44vh; overflow:auto;
+  font:normal .9rem/1.65 ui-monospace, Menlo, Consolas, monospace;
+}
+.collection-diff > div { display:grid; grid-template-columns:5ch 5ch 3ch minmax(0,1fr) }
+.collection-diff span { color:var(--muted); border-right:1px solid var(--line); text-align:right; padding-right:4px; user-select:none }
+.collection-diff code { white-space:pre-wrap; padding:1px 8px }
+.collection-diff .added { color:var(--deep); background:var(--mint) }
+.collection-diff .removed { color:var(--red); background:var(--rose) }
+.collection-shares label { display:flex; align-items:center; gap:8px; min-height:var(--touch) }
+.collection-shares label:has(input[readonly]) { flex-direction:column; align-items:stretch }
+.collection-shares > .line-between, .collection-share > .line-between { flex-wrap:wrap }
+.collection-share { padding-top:14px; border-top:1px solid var(--line); display:grid; gap:8px; min-width:0 }
+.collection-share summary { color:var(--deep); padding:6px 0 }
+.collection-share .collection-due { color:var(--amber); padding-left:6px }
+.collection-public.login-card { width:min(100%,550px) }
+.collection-public .collection-list > form { flex-direction:row; align-items:center; justify-content:space-between }
+.collection-public .collection-list button { flex:none }
+@media(max-width:650px) {
+  .collection-pair { grid-template-columns:minmax(0,1fr); gap:10px }
+  .collection-dialog .version-timeline { margin-left:5px }
+  .version-timeline li { padding-left:12px }
+  .collection-dialog .actions { gap:2px 8px }
+  .collection-dialog footer { gap:6px }
+  .collection-dialog .collection-list { padding:8px }
+  .collection-dialog .collection-list select { text-overflow:ellipsis; padding-inline:6px }
+  .collection-share .actions button { padding-inline:8px }
+}

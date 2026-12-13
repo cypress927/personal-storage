@@ -1,3 +1,4 @@
+window.jobLabels={opsScheduledBackup:'计划备份',opsScheduledScan:'定期巡检',opsSchedule:'保存计划',opsRunScan:'增量校验',opsRunBackup:'执行计划备份',opsCompare:'备份差异检查',opsRehearse:'恢复演练',opsUpgradeCheck:'升级检查',opsHealth:'下载健康报告',localAccess:'更改访问范围'};
 // The draft and its revision travel together. A background refresh may update
 // the overview, but must not overwrite edits or give an old draft a new revision.
 window.AdminPanel = {
@@ -5,10 +6,11 @@ window.AdminPanel = {
   props: { state: Object, run: Function, bytes: Function, stamp: Function },
   data() {
     return {
-      sections: ['概览', '系统设置', '账号与配额', '存储维护', '备份与迁移', '管理记录'],
+      sections: ['概览', '系统设置', '账号与配额', '存储维护', '备份与迁移', '维护计划', '管理记录'],
       section: '概览',
       transfer: '备份',
       titles: {
+        ...window.jobLabels,
         addUser: '添加账号', editUser: '编辑账号', adminSettings: '保存系统设置',
         maintenance: '检查与清理', backup: '创建备份', deleteBackup: '删除备份',
         stop: '确认停机', deletePrevious: '删除旧实例副本', deleteUser: '删除账号',
@@ -187,7 +189,7 @@ window.AdminPanel = {
 
       <template v-if="section==='概览'">
         <section class="panel card stack">
-          <div class="line-between"><h2>站点概览</h2><span class="badge">{{stopping?'正在停机':'运行中'}}</span></div>
+          <div class="line-between"><h2>站点概览 · {{admin.ops.version}}</h2><span class="badge">{{stopping?'正在停机':'运行中'}}</span></div>
           <div class="admin-stats">
             <div>账号数<strong>{{admin.users.length}}</strong></div>
             <div>已保存文件<strong>{{bytes(saved)}}</strong></div>
@@ -198,6 +200,7 @@ window.AdminPanel = {
             有 {{over.length}} 个账号超出配额，原文件仍会保留。
             <button class="link" @click="go('账号与配额')">查看账号</button>
           </div>
+          <div><button class="link" @click="go('维护计划')">升级检查、计划备份与恢复演练</button></div>
           <div class="muted">数据目录　<code>{{admin.root}}</code></div>
         </section>
         <section class="panel card stack">
@@ -214,7 +217,8 @@ window.AdminPanel = {
         </section>
       </template>
 
-      <form v-else-if="section==='系统设置'" class="panel card stack" @submit.prevent="open('adminSettings')">
+      <div v-else-if="section==='系统设置'" class="stack"><access-panel :state="state" :run="run"></access-panel>
+      <form class="panel card stack" @submit.prevent="open('adminSettings')">
         <div class="line-between"><h2>系统设置</h2><span class="muted">{{changed?'有未保存的修改':'适用于所有账号'}}</span></div>
         <div v-if="stale" class="notice">其他设备已修改设置。请重新读取后再次核对。</div>
         <label v-for="[key,title,tip] in options" :key="key" class="admin-setting">
@@ -236,7 +240,7 @@ window.AdminPanel = {
           <button type="button" :disabled="!changed && !stale" @click="readSettings">{{stale?'重新读取':'撤销修改'}}</button>
           <button type="button" class="link" @click="draft={...defaults}">恢复默认值</button>
         </div>
-      </form>
+      </form></div>
 
       <section v-else-if="section==='账号与配额'" class="panel card stack">
         <div class="line-between"><h2>账号与配额</h2><button class="btn primary" :disabled="stopping" @click="open('addUser')">添加账号</button></div>
@@ -267,6 +271,8 @@ window.AdminPanel = {
         </div>
         <p class="muted">内容逻辑总量包括当前文件、历史版本、回收站和已上传待保存内容。实际占用仅统计内容文件，不含数据库、备份和未传完的分片。</p>
         <hr>
+        <div class="line-between"><h3>本机磁盘可用</h3><strong>{{admin.diskFree===null?'无法读取':bytes(admin.diskFree)}}</strong></div>
+        <small>上传和打包前单独检查磁盘余量，为数据库和清理预留 8 MiB。其他应用也可能改变可用空间。</small>
         <div class="line-between"><h3>文字索引</h3><button class="link" @click="$emit('refresh')">刷新用量</button></div>
         <p class="muted">关闭搜索后保留已提取的文字，不计入个人配额。如需释放索引占用，可在关闭相应搜索后选择“清除文字索引”。</p>
         <div class="admin-list-row" v-for="[engine,title] in options.filter(o=>o[0]==='documents'||o[0]==='ocr')" :key="engine">
@@ -279,6 +285,8 @@ window.AdminPanel = {
         </div>
         <hr>
         <h3>检查与清理</h3>
+        <p v-if="admin.unused||admin.stages" class="notice">磁盘回收待重试 · {{admin.unused}} 个内容对象（{{bytes(admin.unlinked)}}）和 {{admin.stages}} 个上传暂存项。可点击“检查与清理”立即重试。</p>
+        <small v-else>磁盘回收完成 · 没有待释放的内容对象或分片</small>
         <p class="muted">检查数据库及内容文件大小，清理过期的未完成上传。已上传待保存的内容会保留。</p>
         <div class="actions"><button class="btn primary" :disabled="stopping" @click="open('maintenance')">检查与清理</button>
           <button class="btn" :disabled="stopping" @click="open('verifyObjects')">校验文件内容</button>
@@ -305,11 +313,12 @@ window.AdminPanel = {
               <h2>本机备份</h2><button class="btn primary" @click="open('backup')" :disabled="stopping">创建备份</button>
             </div>
             <p class="muted">ZIP 备份保存在 <code>data/backups/</code>。包含站点设置、所有账号、当前文件、历史版本、回收站及已上传待保存内容。未传完的分片、分享链接、登录会话和操作记录不进入备份。</p>
+            <p>本机磁盘可用 {{admin.diskFree===null?'未知':bytes(admin.diskFree)}}，当前内容文件 {{bytes(admin.objects)}}。生成备份还需要数据库副本和打包空间。</p>
             <p>文档正文和图片文字索引随文件一起备份，包括关闭搜索后保留的索引。备份只保存当时已有的结果，不会触发重新识别。</p>
             <p class="notice">备份包含所有账号的私有数据。可手动下载至其他磁盘，妥善保存，以免原磁盘损坏时一并丢失。</p>
           </section>
           <section class="panel card stack">
-            <h2>备份文件 · {{backups.length}}</h2>
+            <div class="line-between"><h2>备份文件 · {{backups.length}}</h2><button class="link" @click="go('维护计划')">备份差异检查与恢复演练</button></div>
             <div class="empty" v-if="!backups.length">还没有本机备份</div>
             <div class="admin-list-row" v-for="b in backups" :key="b.name">
               <div><strong>{{b.name}}</strong><small>{{stamp(b.created)}} · {{bytes(b.size)}}</small></div>
@@ -367,6 +376,7 @@ window.AdminPanel = {
         </div>
       </section>
 
+      <operations-panel v-else-if="section==='维护计划'" :state="state" :run="run" :bytes="bytes" :stamp="stamp" @refresh="$emit('refresh')" @stop="open('stop')"></operations-panel>
       <section v-else class="panel card stack">
         <div class="line-between"><h2>管理记录</h2><small>最近 50 条</small></div>
         <div class="empty" v-if="!admin.logs.length">暂无管理记录</div>

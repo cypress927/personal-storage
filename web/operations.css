@@ -1,0 +1,16 @@
+.ops .ops-top { flex-wrap: wrap; gap: 10px }
+.ops .ops-cards .actions { margin-top: auto }
+.ops .badge.inactive { color: var(--muted); background: var(--bg) }
+.ops .ops-facts {
+  display: grid; grid-template-columns: max-content 1fr;
+  gap: 8px 24px; padding-block: 16px;
+  border-block: 1px solid var(--line); font-size: .94rem;
+}
+.ops .ops-facts dt { color: var(--muted) }
+.ops .ops-facts dd { text-align: right; font-weight: 550 }
+.ops label:has(select) { display: grid; gap: 6px; min-width: 0 }
+.ops select { width: 100%; text-overflow: ellipsis }
+.ops details summary { color: var(--deep); font-weight: 550; padding-block: 8px }
+@container admin (max-width: 760px) {
+  .ops .admin-split { grid-template-columns: minmax(0,1fr) }
+}

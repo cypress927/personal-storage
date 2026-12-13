@@ -3,7 +3,7 @@ use crate::*;
 use std::fs::File;
 use std::io::{Read, Seek};
 
-fn check_references(c: &Connection) -> Result<()> {
+pub(crate) fn check_references(c: &Connection) -> Result<()> {
     let invalid: bool = c.query_row(
         "SELECT EXISTS(
             SELECT 1 FROM versions v LEFT JOIN objects o ON o.id=v.object
@@ -25,7 +25,13 @@ fn check_references(c: &Connection) -> Result<()> {
     Ok(())
 }
 
-fn checked_file(root: &Path, key: &str, size: i64, hash: &str, buf: &mut [u8]) -> Result<File> {
+pub(crate) fn checked_file(
+    root: &Path,
+    key: &str,
+    size: i64,
+    hash: &str,
+    buf: &mut [u8],
+) -> Result<File> {
     let path = upload::object_path(root, key)?;
     if !fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
         return err(&format!("内容对象 {key} 不存在或路径异常，请核对备份"));
@@ -113,6 +119,17 @@ pub fn consolidate(c: &Connection, root: &Path) -> Result<Value> {
                     "UPDATE uploads SET object=? WHERE object=?",
                     params![&*id, key],
                 )?;
+                // The losing object will be garbage-collected with ON DELETE
+                // CASCADE. Transfer index rows for each owner first, including
+                // disabled categories, preferring a successful extraction.
+                c.execute(
+                    "INSERT INTO content_index(uid,object,kind,body,error)
+                     SELECT uid,?1,kind,body,error FROM content_index WHERE object=?2
+                     ON CONFLICT(uid,object,kind) DO UPDATE SET body=excluded.body,error=''
+                     WHERE excluded.error='' AND content_index.error<>''",
+                    params![&*id, key],
+                )?;
+                c.execute("DELETE FROM content_index WHERE object=?", [&key])?;
                 merged += 1;
                 bytes += size as u128;
                 continue;

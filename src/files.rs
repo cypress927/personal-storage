@@ -37,7 +37,7 @@ pub fn state(c: &Connection, uid: i64) -> Result<Value> {
                  WHERE h.node=n.id AND h.id<>n.current),
                 coalesce(links.count,0),coalesce((SELECT body FROM descriptions WHERE node=n.id),'')
          FROM nodes n LEFT JOIN versions v ON v.id=n.current AND v.node=n.id
-         LEFT JOIN (SELECT sv.node,count(*) AS count FROM shares s JOIN versions sv ON sv.id=s.version
+         LEFT JOIN (SELECT sv.node,count(*) AS count FROM shares s JOIN share_versions x ON x.share=s.id JOIN versions sv ON sv.id=x.version
                     WHERE s.uid=?1 AND s.expires>?2 GROUP BY sv.node) links ON links.node=n.id
          WHERE n.uid=?1 ORDER BY n.id"
     )?.query_map(params![uid, at], |r| Ok(json!({
@@ -50,13 +50,15 @@ pub fn state(c: &Connection, uid: i64) -> Result<Value> {
     })))?.collect::<rusqlite::Result<Vec<_>>>()?;
     let versions = c
         .prepare(
-            "SELECT v.id,v.node,v.size,v.created FROM versions v JOIN nodes n ON n.id=v.node
+            "SELECT v.id,v.node,v.size,v.created,coalesce(m.note,''),coalesce(m.keep,0)
+         FROM versions v JOIN nodes n ON n.id=v.node LEFT JOIN version_notes m ON m.version=v.id
          WHERE n.uid=?1 ORDER BY v.id DESC",
         )?
         .query_map([uid], |r| {
             Ok(json!({
                 "id":r.get::<_,i64>(0)?, "node":r.get::<_,i64>(1)?,
-                "size":r.get::<_,i64>(2)?, "created":r.get::<_,i64>(3)?
+                "size":r.get::<_,i64>(2)?, "created":r.get::<_,i64>(3)?,
+                "note":r.get::<_,String>(4)?, "keep":r.get::<_,bool>(5)?
             }))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -368,10 +370,7 @@ fn update_share(c: &Connection, uid: i64, a: &str, v: &Value) -> Result<Value> {
         return err("分享状态已变化，请刷新后重新确认");
     }
     if a == "revokeShare" {
-        c.execute(
-            "DELETE FROM shares WHERE uid=?1 AND id=?2",
-            params![uid, id],
-        )?;
+        collections::revoke(c, uid, id)?;
     } else {
         let Some(value) = v["value"].as_bool() else {
             return err("请选择暂停或恢复分享");
@@ -386,8 +385,9 @@ fn update_share(c: &Connection, uid: i64, a: &str, v: &Value) -> Result<Value> {
             "UPDATE shares SET paused=?1 WHERE uid=?2 AND id=?3",
             params![value, uid, id],
         )?;
+        collections::touch_members(c, uid, id)?;
+        touch_parents(c, uid, node)?;
     }
-    touch_parents(c, uid, node)?;
     Ok(json!({"id":id}))
 }
 
@@ -452,14 +452,7 @@ fn version_action(c: &Connection, uid: i64, a: &str, v: &Value, n: &Node) -> Res
             if version == current {
                 return err("不能单独删除当前版本，请先恢复其他版本");
             }
-            let linked: bool = c.query_row(
-                "SELECT EXISTS(SELECT 1 FROM shares WHERE version=?1 AND expires>?2)",
-                params![version, now()],
-                |r| r.get(0),
-            )?;
-            if linked {
-                return err("该版本仍关联有效或已暂停的分享，请先撤销链接");
-            }
+            collections::guard_delete(c, version)?;
             c.execute(
                 "DELETE FROM versions WHERE node=?1 AND id=?2",
                 params![n.id, version],
@@ -543,8 +536,8 @@ pub fn command(c: &Connection, uid: i64, a: &str, v: &Value) -> Result<Value> {
                 params![uid, id, now()],
             )?;
             c.execute(
-                "DELETE FROM shares WHERE uid=?1 AND version IN
-                 (SELECT v.id FROM versions v JOIN nodes n ON n.id=v.node
+                "DELETE FROM shares WHERE uid=?1 AND id IN
+                 (SELECT x.share FROM share_versions x JOIN versions v ON x.version=v.id JOIN nodes n ON n.id=v.node
                   WHERE n.uid=?1 AND n.trash=?2)",
                 params![uid, id],
             )?;

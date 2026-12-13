@@ -102,7 +102,13 @@ fn validate(c: &Connection) -> Result<()> {
     upload::init(&reference)?;
     let actual = schema(c)?;
     if actual != schema(&reference)? {
+        let (search, extensions) = search
+            .split_once("-- Extensions v3")
+            .unwrap_or((search, ""));
         reference.execute_batch(search)?;
+        if actual != schema(&reference)? {
+            reference.execute_batch(extensions)?;
+        }
         if actual != schema(&reference)? {
             return err("备份的数据库结构与本程序不一致，请使用创建备份时的版本");
         }
@@ -139,6 +145,38 @@ fn validate(c: &Connection) -> Result<()> {
     Ok(())
 }
 
+// Settings and completed search indexes belong to the snapshot. Timers,
+// verification receipts and authorization to rotate archives belong only
+// to the machine that produced them. Never trust these on import either.
+fn detach_runtime(c: &Connection) -> Result<()> {
+    let present = |name: &str| {
+        c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?)",
+            [name],
+            |r| r.get::<_, bool>(0),
+        )
+    };
+    if present("action_failures")? {
+        c.execute("DELETE FROM action_failures", [])?;
+    }
+    if present("local_access")? {
+        c.execute("DELETE FROM local_access", [])?;
+    }
+    if present("recycle_rules")? {
+        c.execute("UPDATE recycle_rules SET enabled=0", [])?;
+    }
+    if present("ops_jobs")? {
+        c.execute_batch(
+            "DELETE FROM ops_verified;
+             DELETE FROM ops_archives;
+             DELETE FROM ops_reports;
+             UPDATE ops_jobs SET mode=CASE WHEN mode='on' THEN 'paused' ELSE mode END,
+                 next_run=0,last_run=0,last_ok=1,message='',cursor='',inspected=0,hashed=0;",
+        )?;
+    }
+    Ok(())
+}
+
 fn objects(c: &Connection, mut process: impl FnMut(&str, u64, &str) -> Result<()>) -> Result<()> {
     let mut stmt = c.prepare("SELECT id,size,hash FROM objects ORDER BY id")?;
     let mut rows = stmt.query([])?;
@@ -166,6 +204,9 @@ fn start(z: &mut ZipWriter<File>, name: &str, size: u64) -> Result<()> {
 }
 
 fn build(c: &Connection, root: &Path, work: &Path, target: &Path) -> Result<()> {
+    let bytes:i64=c.query_row("SELECT coalesce(sum(size),0) FROM objects WHERE EXISTS(SELECT 1 FROM versions WHERE object=objects.id)
+                                  OR EXISTS(SELECT 1 FROM uploads WHERE object=objects.id AND status='ready')",[],|r|r.get(0))?;
+    room(root, bytes as u64)?;
     let db = work.join("drive.sqlite3");
     c.backup(rusqlite::MAIN_DB, &db, rusqlite::backup::NO_PROGRESS)?;
     let snapshot = Connection::open(&db)?;
@@ -174,12 +215,14 @@ fn build(c: &Connection, root: &Path, work: &Path, target: &Path) -> Result<()> 
     // Only unverified transfers and transient session data are excluded.
     snapshot.execute_batch(
         "PRAGMA temp_store=MEMORY; PRAGMA journal_mode=DELETE; PRAGMA secure_delete=ON;
+         PRAGMA foreign_keys=ON;
          DELETE FROM sessions; DELETE FROM shares; DELETE FROM actions;
          DELETE FROM upload_stages; DELETE FROM upload_parts;
          DELETE FROM uploads WHERE status<>'ready';
          DELETE FROM objects WHERE NOT EXISTS(SELECT 1 FROM versions WHERE object=objects.id)
                              AND NOT EXISTS(SELECT 1 FROM uploads WHERE object=objects.id);",
     )?;
+    detach_runtime(&snapshot)?;
     // Compact directly into our private work directory. With temp_store set to
     // MEMORY a plain VACUUM can stage a database-sized copy in RAM.
     let compact = work.join("packed.sqlite3");
@@ -312,6 +355,47 @@ fn unpack(archive: &Path, next: &Path, write_objects: bool) -> Result<()> {
     Ok(())
 }
 
+// The recovered database is upgraded in an isolated directory. Both a
+// rehearsal and a real restore use this exact migration and validation path.
+fn prepare_snapshot(next: &Path) -> Result<Connection> {
+    let db = Connection::open(next.join(DB))?;
+    db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY;")?;
+    db.execute_batch(include_str!("schema.sql"))?;
+    upload::init(&db)?;
+    detach_runtime(&db)?;
+    db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+    validate(&db)?;
+    Ok(db)
+}
+
+pub(crate) fn inspect<T>(
+    root: &Path,
+    name: &str,
+    rehearse: bool,
+    inspect: impl FnOnce(&Connection) -> Result<T>,
+) -> Result<T> {
+    let archive = archive_path(root, name)?;
+    let work = root.join("maintenance/inspecting-backup");
+    if is_dir(&work)? {
+        fs::remove_dir_all(&work)?;
+    }
+    fs::create_dir(&work)?;
+    let result = (|| {
+        for key in PARTS {
+            fs::create_dir(work.join(key))?;
+        }
+        unpack(&archive, &work, rehearse)?;
+        let db = prepare_snapshot(&work)?;
+        if rehearse {
+            maintenance::verify(&db, &work)?;
+        }
+        inspect(&db)
+    })();
+    // All SQLite, ZIP and object handles have dropped before removal.
+    fs::remove_dir_all(work)?;
+    result
+}
+
 fn relocate(from: &Path, to: &Path, key: &str) -> Result<()> {
     if is_dir(&to.join(key))? {
         return err("恢复目标已存在，已停止以保留原有数据");
@@ -326,9 +410,11 @@ fn relocate(from: &Path, to: &Path, key: &str) -> Result<()> {
 pub fn recover(root: &Path) -> Result<()> {
     let maintenance = root.join("maintenance");
     ensure_dir(&maintenance)?;
-    let scratch = maintenance.join("creating-backup");
-    if is_dir(&scratch)? {
-        fs::remove_dir_all(scratch)?;
+    for name in ["creating-backup", "inspecting-backup"] {
+        let scratch = maintenance.join(name);
+        if is_dir(&scratch)? {
+            fs::remove_dir_all(scratch)?;
+        }
     }
     let work = maintenance.join("restoring");
     if !is_dir(&work)? {
@@ -367,6 +453,7 @@ fn switch(root: &Path, archive: &Path, work: &Path) -> Result<()> {
         fs::create_dir(next.join(key))?;
     }
     unpack(archive, &next, true)?;
+    drop(prepare_snapshot(&next)?);
     for key in PARTS {
         sync_dir(&next.join(key))?;
     }

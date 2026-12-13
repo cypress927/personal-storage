@@ -3,10 +3,11 @@
   'use strict';
   const fields = {
     any:'任意文本', name:'名称', description:'描述', tags:'标签', content:'文件内容',
-    type:'文件类别', size:'文件大小', modified:'修改日期', favorite:'收藏状态'
+    type:'文件类别', size:'文件大小', modified:'修改日期', favorite:'收藏状态', path:'所在路径', shared:'分享状态'
   };
   const choices = {
     type:{folder:'文件夹', document:'文档', image:'图片', audio:'音频', video:'视频', archive:'压缩包', other:'其他'},
+    shared:{true:'有未过期链接',false:'无未过期链接'},
     favorite:{true:'已收藏', false:'未收藏'}
   };
   const textMatches = {contains:'包含', exact:'完全匹配', prefix:'开头是', suffix:'结尾是'};

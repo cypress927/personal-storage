@@ -1,0 +1,39 @@
+.toolbar .actions{flex-wrap:wrap;overflow:visible;row-gap:2px}
+.toolbar .actions>button{min-height:33px}
+.toolbar:has(.selection){align-items:flex-start}
+.toolbar .selection{margin-top:8px}
+@container browser (max-width:710px){
+ .toolbar{flex-wrap:wrap;gap:5px 8px;max-height:31%;overflow:auto}
+ .toolbar .actions{display:contents}
+ .toolbar .selection{margin-top:0}
+ .toolbar .actions button:not(.primary,.danger){padding:4px 6px}
+ .toolbar .actions button>.icon{display:none}
+ .toolbar .view-toggle{position:static;order:-1;margin-left:0}
+}
+.lib-dialog>form{padding:0}
+.lib-dialog{width:min(710px,94vw);max-height:88dvh;overflow:auto;padding:24px}
+.lib-dialog .stack{overflow-wrap:anywhere}
+.lib-dialog input[type=month]{width:auto;max-width:50%}
+.lib-row{display:flex;align-items:center;gap:12px;border-top:1px solid var(--line);padding:12px 0;overflow-wrap:anywhere}
+.lib-row small,.lib-block small{display:block;color:var(--muted);margin-top:4px}
+.lib-row img{width:55px;height:55px;object-fit:contain;border-radius:6px;background:#f5f8f8}
+.lib-list{min-height:0;max-height:39dvh;overflow:auto}
+.lib-dialog .actions{justify-content:flex-end}
+.lib-dialog label:has(input[type=checkbox]),.lib-block label:has(input[type=checkbox]){display:flex;align-items:center;gap:10px}
+.lib-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(210px,100%),1fr));gap:14px}
+.lib-block .lib-number{font-size:1.7rem;font-weight:600;color:var(--deep);font-variant-numeric:tabular-nums}
+.lib-bars{display:flex;align-items:flex-end;height:112px;gap:4px;overflow:auto;padding:8px 0;border-bottom:1px solid var(--line)}
+.lib-bars button{flex:1;border:none;background:var(--teal);min-height:3px;max-width:52px;min-width:6px;border-radius:4px;padding:0}
+.lib-bars button[aria-current=true]{background:#dc9733}
+.scope select,.toolbar select.sort-choice{width:auto;max-width:200px;min-height:31px;height:34px;padding:4px 10px;background:transparent;font-size:.94em}
+.lib-row .lib-old{width:38%}
+.lib-row .lib-new{flex:1;min-width:0}
+.lib-block .line-between{flex-wrap:wrap;gap:8px}
+.lib-block .meter{min-width:80px;max-width:260px;flex:1}
+.lib-block select{width:auto;max-width:100%}
+.lib-block .lib-setting{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.lib-block .lib-setting input[type=number]{max-width:120px}
+.lib-block details>summary{cursor:pointer;color:var(--deep)}
+.lib-block summary{padding:7px 0}
+.lib-block label,.lib-dialog label{overflow-wrap:anywhere}
+@media(max-width:760px){.lib-dialog{padding:16px}.lib-row{flex-wrap:wrap;gap:6px}.lib-row .flex1{min-width:110px}.lib-dialog .lib-old{width:100%}.lib-block .lib-number{font-size:1.35rem}.scope select{max-width:150px}}

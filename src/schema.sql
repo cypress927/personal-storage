@@ -61,3 +61,76 @@ CREATE TABLE IF NOT EXISTS content_index(
  PRIMARY KEY(uid,object,kind)
 );
 CREATE INDEX IF NOT EXISTS indexed_object ON content_index(object);
+
+-- Extensions v3
+CREATE TABLE IF NOT EXISTS version_notes(
+ version INTEGER PRIMARY KEY REFERENCES versions(id) ON DELETE CASCADE,
+ note TEXT NOT NULL, keep INTEGER NOT NULL
+);
+-- The first entry remains in shares so that old links keep their token.
+CREATE TABLE IF NOT EXISTS share_files(
+ share INTEGER NOT NULL REFERENCES shares(id) ON DELETE CASCADE,
+ version INTEGER NOT NULL REFERENCES versions(id) ON DELETE CASCADE,
+ name TEXT NOT NULL, PRIMARY KEY(share,version)
+);
+CREATE INDEX IF NOT EXISTS shared_versions ON share_files(version);
+CREATE INDEX IF NOT EXISTS shares_by_version ON shares(version);
+CREATE VIEW IF NOT EXISTS share_versions AS
+ SELECT id AS share,version,name FROM shares
+ UNION ALL SELECT share,version,name FROM share_files;
+
+CREATE TABLE IF NOT EXISTS ops_jobs(
+ kind TEXT PRIMARY KEY CHECK(kind IN ('scan','backup')),
+ mode TEXT NOT NULL DEFAULT 'off' CHECK(mode IN ('off','paused','on')),
+ hours INTEGER NOT NULL DEFAULT 24 CHECK(hours BETWEEN 1 AND 8760),
+ keep INTEGER NOT NULL DEFAULT 7 CHECK(keep BETWEEN 1 AND 100),
+ rev INTEGER NOT NULL DEFAULT 1, next_run INTEGER NOT NULL DEFAULT 0,
+ last_run INTEGER NOT NULL DEFAULT 0, last_ok INTEGER NOT NULL DEFAULT 1,
+ message TEXT NOT NULL DEFAULT '', cursor TEXT NOT NULL DEFAULT '',
+ inspected INTEGER NOT NULL DEFAULT 0, hashed INTEGER NOT NULL DEFAULT 0
+);
+INSERT OR IGNORE INTO ops_jobs(kind) VALUES ('backup'),('scan');
+CREATE TABLE IF NOT EXISTS ops_verified(
+ object TEXT PRIMARY KEY REFERENCES objects(id) ON DELETE CASCADE,
+ hash TEXT NOT NULL, modified INTEGER NOT NULL, checked INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS ops_archives(
+ seq INTEGER PRIMARY KEY AUTOINCREMENT, request TEXT UNIQUE NOT NULL,
+ name TEXT UNIQUE NOT NULL, digest TEXT NOT NULL, created INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS ops_reports(
+ kind TEXT PRIMARY KEY, created INTEGER NOT NULL, result TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS recycle_rules(
+ uid INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, enabled INTEGER NOT NULL,
+ days INTEGER NOT NULL, rev INTEGER NOT NULL, last_run INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS recycle_items(
+ node INTEGER PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS capacity(
+ uid INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ day INTEGER NOT NULL, used INTEGER NOT NULL, reserved INTEGER NOT NULL, quota INTEGER NOT NULL,
+ PRIMARY KEY(uid, day)
+);
+CREATE TABLE IF NOT EXISTS local_access(
+ address TEXT PRIMARY KEY, generation TEXT NOT NULL UNIQUE
+);
+CREATE TABLE IF NOT EXISTS lan_sessions(
+ token TEXT PRIMARY KEY REFERENCES sessions(token) ON DELETE CASCADE,
+ generation TEXT NOT NULL REFERENCES local_access(generation) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS lan_shares(
+ share INTEGER PRIMARY KEY REFERENCES shares(id) ON DELETE CASCADE,
+ generation TEXT NOT NULL REFERENCES local_access(generation) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS action_failures(
+ uid INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, key TEXT NOT NULL,
+ action TEXT NOT NULL, node INTEGER, message TEXT NOT NULL, created INTEGER NOT NULL,
+ PRIMARY KEY(uid,key)
+);
+CREATE TABLE IF NOT EXISTS action_nodes(
+ uid INTEGER NOT NULL, key TEXT NOT NULL, node INTEGER NOT NULL, name TEXT NOT NULL,
+ PRIMARY KEY(uid,key), FOREIGN KEY(uid,key) REFERENCES actions(uid,key) ON DELETE CASCADE
+);

@@ -35,6 +35,7 @@
       } else {
         const field=r.field,match=r.match,value=r.value.toLowerCase();
         if(field==='type')test=f=>category(f)===value;
+        else if(field==='shared')test=f=>!f.folder&&String(f.shares>0)===value;
         else if(field==='favorite')test=f=>String(f.fav)===value;
         else if(field==='size')test=f=>!f.folder&&(match==='gte'?f.size>=Number(value):f.size<=Number(value));
         else if(field==='modified'){
@@ -130,7 +131,7 @@
       matches:{},words:[],indexBusy:0,indexPaused:'',indexTimer:null,indexChanged:false}),
     computed:{
       searching(){return !!this.query.trim()||!!this.filter},
-      criteria(){return this.searching?JSON.stringify([this.query.trim(),this.filter]):''},
+      criteria(){return this.searching?JSON.stringify([this.query.trim(),this.filter,this.scopeId]):''},
       summary(){return this.filter?window.describeFilters(this.filter):''},
       toIndex(){return (this.s.nodes||[]).filter(f=>f.index==='pending')},
       indexFailed(){return (this.s.nodes||[]).filter(f=>f.index==='failed')},
@@ -143,7 +144,7 @@
       startFilter(){this.editingFilters=true;this.$nextTick(()=>this.$refs.filterBox.showModal())},
       closeFilter(){this.$refs.filterBox?.close();this.editingFilters=false},
       applyFilter(tree){this.closeFilter();this.filter=tree;this.searchChange()},
-      resetSearch(){this.query='';this.filter=null;this.unselect();this.scheduleSearch(0)},
+      resetSearch(){this.scopeId=0;this.query='';this.filter=null;this.unselect();this.scheduleSearch(0)},
       scheduleSearch(delay=0){
         clearTimeout(this.searchDelay);
         const seq=++this.searchSeq;
@@ -159,9 +160,9 @@
           if(seq!==this.searchSeq)return;
           const content=new Map(data.map(x=>[x.id,x])),result={};
           for(const f of this.s.nodes){
-            if(f.trash)continue;
+            if(f.trash||this.scopeId&&!this.ancestors(f.parent).some(p=>p.id===this.scopeId))continue;
             const c=content.get(f.id),out={};
-            if(matches(f,c?.version===f.current?c:null,out)===true)result[f.id]=out;
+            if(matches({...f,path:this.pathOf(f.parent)},c?.version===f.current?c:null,out)===true)result[f.id]=out;
           }
           this.matches=result;this.words=words;
           this.selection=this.selection.filter(id=>result[id]);
@@ -169,7 +170,7 @@
         finally{if(seq===this.searchSeq)this.searchBusy=false}
       },
       showLocation(f){
-        const state={query:this.query,filter:this.filter&&JSON.parse(JSON.stringify(this.filter)),folder:this.folder};
+        const state={scopeId:this.scopeId,query:this.query,filter:this.filter&&JSON.parse(JSON.stringify(this.filter)),folder:this.folder};
         history.replaceState({...history.state,driveSearch:state},'');
         this.go('files',f.parent);
         this.$nextTick(()=>{

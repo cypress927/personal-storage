@@ -46,11 +46,20 @@ pub fn state(c: &Connection, root: &Path) -> Result<Value> {
         let m = item.metadata()?;
         backups.push(json!({"name":item.file_name().to_string_lossy(),"size":m.len(),"created":m.modified()?.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs()}));
     }
-    let logs=c.prepare("SELECT action,name,created FROM actions a JOIN users u ON a.uid=u.id WHERE action IN ('adminSettings','editUser','addUser','deleteUser','backup','deleteBackup','deletePrevious','maintenance','consolidate','verifyObjects','clearIndex','rebuildIndex') ORDER BY a.rowid DESC LIMIT 50")?.query_map([],|r|Ok(json!({"action":r.get::<_,String>(0)?,"name":r.get::<_,String>(1)?,"created":r.get::<_,i64>(2)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let logs=c.prepare("SELECT action,name,created FROM actions a JOIN users u ON a.uid=u.id WHERE action LIKE 'ops%' OR action IN ('localAccess','adminSettings','editUser','addUser','deleteUser','backup','deleteBackup','deletePrevious','maintenance','consolidate','verifyObjects','clearIndex','rebuildIndex') ORDER BY a.rowid DESC LIMIT 50")?.query_map([],|r|Ok(json!({"action":r.get::<_,String>(0)?,"name":r.get::<_,String>(1)?,"created":r.get::<_,i64>(2)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
     let objects: i64 = c.query_row("SELECT coalesce(sum(size),0) FROM objects", [], |r| {
         r.get(0)
     })?;
     let logical:i64=c.query_row("SELECT (SELECT coalesce(sum(size),0) FROM versions)+(SELECT coalesce(sum(size),0) FROM uploads WHERE status='ready')",[],|r|r.get(0))?;
+    let (unused,unlinked):(i64,i64)=c.query_row("SELECT count(*),coalesce(sum(size),0) FROM objects o
+       WHERE NOT EXISTS(SELECT 1 FROM versions v WHERE v.object=o.id)
+       AND NOT EXISTS(SELECT 1 FROM uploads u WHERE u.object=o.id AND u.status IN ('ready','importing'))",[],|r|Ok((r.get(0)?,r.get(1)?)))?;
+    let stages: i64 = c.query_row(
+        "SELECT count(*) FROM upload_stages s LEFT JOIN uploads u ON s.upload=u.id
+        WHERE u.id IS NULL OR u.status NOT IN ('uploading','importing')",
+        [],
+        |r| r.get(0),
+    )?;
     let mut stats = json!({});
     let mut indexed = 0_i64;
     for engine in ["documents", "ocr"] {
@@ -64,7 +73,7 @@ pub fn state(c: &Connection, root: &Path) -> Result<Value> {
         indexed += count;
     }
     Ok(
-        json!({"users":list,"root":root,"previous":previous,"backups":backups,"objects":objects,"logical":logical,"logs":logs,"indexed":indexed,"indexStats":stats,
+        json!({"diskFree":fs2::available_space(root).ok(),"unused":unused,"unlinked":unlinked,"stages":stages,"users":list,"root":root,"previous":previous,"backups":backups,"objects":objects,"logical":logical,"logs":logs,"indexed":indexed,"indexStats":stats,
         "settings":settings(c)?,"settingsRev":setting(c,"rev","0")?.parse::<i64>().unwrap_or_default()}),
     )
 }
@@ -214,6 +223,7 @@ pub fn command(c: &Connection, root: &Path, uid: i64, a: &str, v: &Value) -> Res
             if file.exists() {
                 fs::remove_file(file)?;
             }
+            c.execute("DELETE FROM ops_archives WHERE name=?", [name])?;
         }
         "backup" => return Ok(json!({"name":format!("{}.zip",txt(v,"key"))})),
         "maintenance" => {

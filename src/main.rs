@@ -1,11 +1,16 @@
+mod access;
 mod admin;
 mod backup;
+mod collections;
 mod core;
 mod documents;
 mod download;
 mod export;
 mod files;
+mod library;
 mod maintenance;
+mod operations;
+mod portable;
 mod search;
 mod upload;
 use crate::core::*;
@@ -29,6 +34,7 @@ use std::{
 #[derive(Clone)]
 struct App {
     db: Db,
+    lan: tokio::sync::mpsc::UnboundedSender<access::Change>,
     root: PathBuf,
     stop: tokio::sync::watch::Sender<bool>,
     workers: Arc<tokio::sync::Semaphore>,
@@ -64,10 +70,13 @@ fn action(app: &App, h: HeaderMap, v: Value) -> Result<Response> {
     let mut c = app.db.lock().unwrap();
     let a = txt(&v, "action");
     if matches!(a, "setup" | "login") {
-        let (data, cookie) = login(&mut c, &v)?;
+        let (data, cookie) = login(&mut c, &v, &h)?;
         return Ok(([(header::SET_COOKIE, cookie)], Json(data)).into_response());
     }
     let uid = user(&c, &h)?;
+    if a == "collPreview" {
+        return Ok(Json(collections::command(&c, &app.root, uid, a, &v)?).into_response());
+    }
     if a == "purgePreview" {
         return Ok(Json(files::purge_preview(&c, uid, &v)?).into_response());
     }
@@ -146,10 +155,24 @@ fn action(app: &App, h: HeaderMap, v: Value) -> Result<Response> {
             cleanup(&c, &app.root)?;
         }
     }
+    if a == "opsRunBackup" {
+        operations::prepare_backup(&c, &app.root, uid, &v)?;
+    }
     let tx = c.transaction()?;
+    let mut lan_change = None;
     let result = match a {
+        "lanShare" => access::grant(&tx, uid, &v)?,
+        "localAccess" => {
+            lan_change = Some(access::configure(&tx, &h, uid, &v)?);
+            json!({"ok":true})
+        }
+        op if op.starts_with("ops") => operations::command(&tx, &app.root, uid, a, &v)?,
+        op if op.starts_with("coll") => collections::command(&tx, &app.root, uid, a, &v)?,
+        "batchRename" | "recycleRule" | "ensurePaths" | "clearTrend" => {
+            library::command(&tx, uid, a, &v)?
+        }
         "prefs" => {
-            if !v["prefs"].is_object() || v["prefs"].to_string().len() > 16384 {
+            if !v["prefs"].is_object() || v["prefs"].to_string().len() > 131072 {
                 return err("偏好格式无效");
             }
             if let Some(expected) = v.get("previous") {
@@ -182,7 +205,9 @@ fn action(app: &App, h: HeaderMap, v: Value) -> Result<Response> {
             json!({"ok":true})
         }
         "clearRecords" => {
-            tx.execute("UPDATE actions SET action='',result=CASE WHEN action IN ('move','rename') THEN '{}' ELSE result END WHERE uid=? AND action NOT IN ('adminSettings','editUser','addUser','deleteUser','backup','deleteBackup','deletePrevious','maintenance','consolidate','verifyObjects','clearIndex','rebuildIndex')",[uid])?;
+            tx.execute("DELETE FROM action_nodes WHERE uid=?", [uid])?;
+            tx.execute("DELETE FROM action_failures WHERE uid=?", [uid])?;
+            tx.execute("UPDATE actions SET action='',result=CASE WHEN action IN ('move','rename','batchRename') THEN '{}' ELSE result END WHERE uid=? AND action NOT LIKE 'ops%' AND action NOT IN ('localAccess','adminSettings','editUser','addUser','deleteUser','backup','deleteBackup','deletePrevious','maintenance','consolidate','verifyObjects','clearIndex','rebuildIndex')",[uid])?;
             tx.execute(
                 "DELETE FROM uploads WHERE uid=? AND status IN ('cancelled','expired','saved')",
                 [uid],
@@ -210,7 +235,18 @@ fn action(app: &App, h: HeaderMap, v: Value) -> Result<Response> {
             result
         }
     };
-    if matches!(a, "trash" | "purge" | "rename" | "move" | "restoreVersion") {
+    if matches!(
+        a,
+        "trash"
+            | "purge"
+            | "rename"
+            | "move"
+            | "restoreVersion"
+            | "collClean"
+            | "batchRename"
+            | "deleteVersion"
+            | "saveUpload"
+    ) {
         search::prune(&tx, uid)?;
     }
     tx.execute(
@@ -224,10 +260,27 @@ fn action(app: &App, h: HeaderMap, v: Value) -> Result<Response> {
             now()
         ],
     )?;
+    tx.execute(
+        "DELETE FROM action_failures WHERE uid=? AND key=?",
+        params![uid, key],
+    )?;
+    library::after(&tx, uid, a, &v, &result)?;
     tx.commit()?;
+    if let Some(change) = lan_change {
+        if app.lan.send(change).is_err() {
+            access::close(&c)?;
+            return err("局域网监听已停止，请重启程序");
+        }
+    }
     if matches!(
         a,
-        "purge" | "deleteVersion" | "cancelUpload" | "saveUpload" | "deleteUser" | "consolidate"
+        "purge"
+            | "collClean"
+            | "deleteVersion"
+            | "cancelUpload"
+            | "saveUpload"
+            | "deleteUser"
+            | "consolidate"
     ) {
         if let Err(e) = upload::gc(&c, &app.root) {
             eprintln!("回收待重试 {e:?}");
@@ -238,6 +291,10 @@ fn action(app: &App, h: HeaderMap, v: Value) -> Result<Response> {
 fn cleanup(c: &Connection, root: &Path) -> Result<()> {
     upload::expire(c, root)?;
     c.execute("DELETE FROM sessions WHERE expires<=?", [now()])?;
+    c.execute(
+        "DELETE FROM action_failures WHERE created<?",
+        [now() - 30 * 86400],
+    )?;
     c.execute("DELETE FROM actions WHERE created<?", [now() - 30 * 86400])?;
     c.execute(
         "DELETE FROM uploads WHERE status IN ('cancelled','expired','saved') AND updated<?",
@@ -248,7 +305,20 @@ fn cleanup(c: &Connection, root: &Path) -> Result<()> {
 
 async fn api(State(app): State<App>, h: HeaderMap, Json(v): Json<Value>) -> Result<Response> {
     writable(&h)?;
-    blocking(app, move |s| action(s, h, v)).await
+    blocking(app, move |s| {
+        let action_name = txt(&v, "action").to_owned();
+        let key = txt(&v, "key").to_owned();
+        let node = num(&v, "id");
+        let result = action(s, h.clone(), v);
+        if let Err(problem) = &result {
+            let c = s.db.lock().unwrap();
+            if let Ok(uid) = user(&c, &h) {
+                let _ = library::record_failure(&c, uid, &action_name, &key, node, &problem.1);
+            }
+        }
+        result
+    })
+    .await
 }
 async fn state(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>> {
     blocking(app, move |s| {
@@ -294,7 +364,7 @@ async fn stop(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>> {
     .await
 }
 
-fn web() -> Router<App> {
+fn web(lan: Option<(std::net::SocketAddr, String)>) -> Router<App> {
     let page = concat!(
         include_str!("../web/index.html"),
         "\n<script src=\"/vue.js\"></script>",
@@ -314,6 +384,8 @@ fn web() -> Router<App> {
         };
     }
     Router::new()
+        .merge(portable::routes())
+        .merge(collections::routes())
         .route("/filters.js", asset!("filters.js", script))
         .route("/search.js", asset!("search.js", script))
         .route(
@@ -364,7 +436,15 @@ fn web() -> Router<App> {
                         "\n",
                         include_str!("../web/filters.css"),
                         "\n",
-                        include_str!("../web/search.css")
+                        include_str!("../web/search.css"),
+                        "\n",
+                        include_str!("../web/library.css"),
+                        "\n",
+                        include_str!("../web/portable.css"),
+                        "\n",
+                        include_str!("../web/collections.css"),
+                        "\n",
+                        include_str!("../web/operations.css")
                     ),
                 )
             }),
@@ -401,7 +481,21 @@ fn web() -> Router<App> {
             get(move || async move {
                 (
                     [(header::CONTENT_TYPE, script)],
-                    include_str!("../web/app.js"),
+                    concat!(
+                        include_str!("../web/hash.js"),
+                        "\n;\n",
+                        include_str!("../web/intake.js"),
+                        "\n;\n",
+                        include_str!("../web/library.js"),
+                        "\n;\n",
+                        include_str!("../web/operations.js"),
+                        "\n;\n",
+                        include_str!("../web/portable.js"),
+                        "\n;\n",
+                        include_str!("../web/collections.js"),
+                        "\n;\n",
+                        include_str!("../web/app.js")
+                    ),
                 )
             }),
         )
@@ -417,25 +511,20 @@ fn web() -> Router<App> {
         .route("/api/export", post(export::bundle))
         .route("/api/stop", post(stop))
         .layer(axum::middleware::from_fn(
-            |req: axum::extract::Request, next: axum::middleware::Next| async move {
-                let host = req
-                    .headers()
-                    .get("host")
-                    .and_then(|x| x.to_str().ok())
-                    .unwrap_or("")
-                    .split(':')
-                    .next()
-                    .unwrap_or("");
-                if !matches!(host, "localhost" | "127.0.0.1") {
-                    return StatusCode::FORBIDDEN.into_response();
+            move |mut req: axum::extract::Request, next: axum::middleware::Next| {
+                let allowed = access::admit(&mut req, lan.as_ref());
+                async move {
+                    if !allowed {
+                        return StatusCode::FORBIDDEN.into_response();
+                    }
+                    let mut r = next.run(req).await;
+                    let h = r.headers_mut();
+                    h.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+                    h.insert("x-content-type-options", "nosniff".parse().unwrap());
+                    h.insert("referrer-policy", "no-referrer".parse().unwrap());
+                    h.insert("x-frame-options", "SAMEORIGIN".parse().unwrap());
+                    r
                 }
-                let mut r = next.run(req).await;
-                let h = r.headers_mut();
-                h.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
-                h.insert("x-content-type-options", "nosniff".parse().unwrap());
-                h.insert("referrer-policy", "no-referrer".parse().unwrap());
-                h.insert("x-frame-options", "SAMEORIGIN".parse().unwrap());
-                r
             },
         ))
 }
@@ -519,13 +608,16 @@ async fn start() -> Result<()> {
     };
     let c = Connection::open(root.join("state/drive.sqlite3"))?;
     c.execute_batch(include_str!("schema.sql"))?;
+    access::close(&c)?;
     upload::init(&c)?;
     upload::recover(&c, &root)?;
     if let Err(e) = cleanup(&c, &root) {
         eprintln!("自动清理将在稍后重试 {e:?}");
     }
     let (stop, mut rx) = tokio::sync::watch::channel(false);
+    let (lan, changes) = tokio::sync::mpsc::unbounded_channel();
     let app = App {
+        lan,
         root,
         db: Arc::new(Mutex::new(c)),
         stop,
@@ -540,12 +632,21 @@ async fn start() -> Result<()> {
         listener.local_addr()?,
         app.root.display()
     );
+    let lan_worker = tokio::spawn(access::supervise(app.clone(), changes));
     let worker = app.clone();
     let cleaner = tokio::spawn(async move {
+        let mut minutes = 0;
         loop {
-            tokio::time::sleep(std::time::Duration::from_secs(600)).await;
-            if let Err(e) = blocking(worker.clone(), |app| {
-                cleanup(&app.db.lock().unwrap(), &app.root)
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            minutes = (minutes + 1) % 10;
+            if let Err(e) = blocking(worker.clone(), move |app| {
+                let db = app.db.lock().unwrap();
+                if minutes == 0 {
+                    cleanup(&db, &app.root)?;
+                }
+                let auto = library::tick(&db, &app.root);
+                operations::tick(&db, &app.root)?;
+                auto
             })
             .await
             {
@@ -553,11 +654,13 @@ async fn start() -> Result<()> {
             }
         }
     });
-    axum::serve(listener, web().with_state(app.clone()))
+    axum::serve(listener, web(None).with_state(app.clone()))
         .with_graceful_shutdown(async move {
             tokio::select! { _=tokio::signal::ctrl_c()=>{}, _=rx.changed()=>{} }
         })
         .await?;
+    lan_worker.abort();
+    let _ = lan_worker.await;
     cleaner.abort();
     let _ = cleaner.await;
     // A disconnected client can leave a checksum worker running outside

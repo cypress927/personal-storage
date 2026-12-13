@@ -261,13 +261,7 @@ fn save(c: &Connection, uid: i64, task: &Task, v: &Value) -> Result<()> {
             let old: i64 = c.query_row("SELECT current FROM nodes WHERE id=?", [target], |r| {
                 r.get(0)
             })?;
-            if c.query_row(
-                "SELECT EXISTS(SELECT 1 FROM shares WHERE version=?)",
-                [old],
-                |r| r.get::<_, bool>(0),
-            )? {
-                return err("旧版本仍有分享链接。请另存为新文件，或撤销相关链接后再试");
-            }
+            collections::guard_delete(c, old)?;
             if v["discardHistory"] != true {
                 return err("已关闭新增历史版本。请确认永久删除当前版本，或另存为新文件");
             }
@@ -389,6 +383,7 @@ pub fn part(
         }
         return Ok(json!({"received":task.received}));
     }
+    room(root, data.len() as u64)?;
     let path = stage(root, id);
     let exists = has_stage(c, &path, id)?;
     c.execute(

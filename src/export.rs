@@ -9,7 +9,7 @@ use tokio::io::{AsyncRead, ReadBuf};
 use tokio::sync::{oneshot, Semaphore};
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipWriter};
 
-static DOWNLOADS: Semaphore = Semaphore::const_new(2);
+pub(crate) static DOWNLOADS: Semaphore = Semaphore::const_new(2);
 const CHANGED: &str = "所选项目已变化或无权访问，请刷新列表后重新选择";
 
 #[derive(serde::Deserialize)]
@@ -23,10 +23,10 @@ struct Item {
     rev: i64,
 }
 
-struct Object {
-    key: String,
-    size: i64,
-    hash: String,
+pub(crate) struct Object {
+    pub key: String,
+    pub size: i64,
+    pub hash: String,
 }
 
 struct Node {
@@ -102,7 +102,7 @@ fn snapshot(c: &Connection, uid: i64, items: &str) -> Result<HashMap<i64, Node>>
     Ok(nodes)
 }
 
-fn component(s: &str) -> Result<()> {
+pub(crate) fn component(s: &str) -> Result<()> {
     check_name(s)?;
     if s.contains(':') || s.ends_with('.') {
         return err("名称包含冒号或以点结尾，无法安全打包，请先改名");
@@ -152,12 +152,59 @@ fn paths(nodes: &HashMap<i64, Node>) -> Result<Vec<(String, i64)>> {
     Ok(names)
 }
 
-fn zip_error(e: zip::result::ZipError) -> Error {
+pub(crate) fn selected_paths(c: &Connection, uid: i64, items: &str) -> Result<Vec<(String, i64)>> {
+    let Ok(parsed) = serde_json::from_str::<Vec<Item>>(items) else {
+        return err("请选择有效的文件或文件夹");
+    };
+    if parsed.is_empty() || parsed.iter().any(|i| i.id <= 0 || i.rev <= 0) {
+        return err("请选择有效的文件或文件夹");
+    }
+    paths(&snapshot(c, uid, items)?)
+}
+
+pub(crate) fn zip_error(e: zip::result::ZipError) -> Error {
     eprintln!("ZIP: {e}");
     Error(
         StatusCode::CONFLICT,
         "打包失败，请核对文件状态和可用空间后重试".into(),
     )
+}
+
+/// Verify the complete object against its immutable digest while writing.
+pub(crate) fn write_object<W: Write + Seek>(
+    zip: &mut ZipWriter<W>,
+    root: &Path,
+    name: &str,
+    obj: &Object,
+    cancel: &oneshot::Sender<()>,
+    buf: &mut [u8],
+) -> Result<()> {
+    room(root, obj.size as u64)?;
+    let source = upload::object_path(root, &obj.key)?;
+    if !fs::symlink_metadata(&source).is_ok_and(|m| m.is_file() && m.len() == obj.size as u64) {
+        return err("所选文件已变化或内容缺失，请刷新后重试");
+    }
+    let mut src =
+        fs::File::open(source).map_err(|_| Error(StatusCode::CONFLICT, CHANGED.into()))?;
+    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    zip.start_file(name, options.large_file(obj.size >= u32::MAX as i64))
+        .map_err(zip_error)?;
+    let mut hash = Sha256::new();
+    let mut left = obj.size;
+    while left > 0 {
+        if cancel.is_closed() {
+            return err("打包已取消");
+        }
+        let n = left.min(buf.len() as i64) as usize;
+        src.read_exact(&mut buf[..n])?;
+        hash.update(&buf[..n]);
+        zip.write_all(&buf[..n])?;
+        left -= n as i64;
+    }
+    if hex::encode(hash.finalize()) != obj.hash || src.metadata()?.len() != obj.size as u64 {
+        return err("有文件未通过内容校验，未生成下载包，请检查存储");
+    }
+    Ok(())
 }
 
 fn write_archive(
@@ -181,37 +228,7 @@ fn write_archive(
             zip.add_directory(name, options).map_err(zip_error)?;
             continue;
         };
-        if obj.key.is_empty()
-            || !obj
-                .key
-                .bytes()
-                .all(|x| x.is_ascii_alphanumeric() || x == b'-' || x == b'_')
-        {
-            return err("内容编号异常，打包已停止");
-        }
-        let source = objects.join(&obj.key);
-        if !fs::symlink_metadata(&source).is_ok_and(|m| m.is_file() && m.len() == obj.size as u64) {
-            return err("所选文件已变化或内容缺失，请刷新后重试");
-        }
-        let mut src =
-            fs::File::open(source).map_err(|_| Error(StatusCode::CONFLICT, CHANGED.into()))?;
-        zip.start_file(name, options.large_file(obj.size >= u32::MAX as i64))
-            .map_err(zip_error)?;
-        let mut hash = Sha256::new();
-        loop {
-            if cancel.is_closed() {
-                return err("打包已取消");
-            }
-            let n = src.read(&mut buf)?;
-            if n == 0 {
-                break;
-            }
-            hash.update(&buf[..n]);
-            zip.write_all(&buf[..n])?;
-        }
-        if hex::encode(hash.finalize()) != obj.hash {
-            return err("有文件未通过内容校验，未生成下载包，请检查存储");
-        }
+        write_object(&mut zip, root, &name, obj, cancel, &mut buf)?;
     }
     zip.finish().map_err(zip_error)?;
     Ok(())
@@ -219,7 +236,7 @@ fn write_archive(
 
 // Keep the guard alive until the HTTP body is dropped, including a client
 // disconnect. The file handle drops first, which also permits deletion on Windows.
-struct Temporary(PathBuf);
+pub(crate) struct Temporary(pub PathBuf);
 impl Drop for Temporary {
     fn drop(&mut self) {
         if let Err(e) = fs::remove_file(&self.0) {

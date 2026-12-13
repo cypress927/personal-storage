@@ -1,0 +1,307 @@
+"""Exercise a private copy of repo.py. Never invokes Cargo or the real clean."""
+import base64
+from contextlib import redirect_stdout
+import importlib.util
+import io
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+
+REPO = Path(__file__).resolve().parents[1]
+WORK = REPO / ".work"
+
+
+def write(path, content=b"keep"):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(content)
+    return path
+
+
+class RepositoryTests(unittest.TestCase):
+    def setUp(self):
+        WORK.mkdir(exist_ok=True)
+        info = WORK.lstat()
+        if (not stat.S_ISDIR(info.st_mode) or os.path.ismount(WORK)
+                or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+            self.fail("测试目录必须是项目内的普通目录")
+        scratch = tempfile.TemporaryDirectory(prefix="repo-check-", dir=WORK)
+        self.addCleanup(scratch.cleanup)
+        self.scratch = Path(scratch.name)
+        self.root = self.scratch / "云盘 build"
+        self.root.mkdir()
+        self.script = self.root / "repo.py"
+        shutil.copyfile(REPO / "repo.py", self.script)
+        # The script must derive all paths from its copy, even from another cwd.
+        self.addCleanup(os.chdir, Path.cwd())
+        os.chdir(self.scratch)
+        spec = importlib.util.spec_from_file_location("isolated_repo", self.script)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        self.repo = module
+        self.assertEqual(module.ROOT, self.root)
+        self.assertEqual(module.WORK, self.root / ".work")
+        self.assertEqual(module.TARGET, module.WORK / "target")
+        self.assertEqual(module.DIST, self.root / "dist")
+        self.assertIn(module.PROGRAM, ("cloud-drive", "cloud-drive.exe"))
+        self.output = module.DIST / module.PROGRAM
+        self.stale = module.TARGET / "debug" / "old-artifact"
+        self.protected = [
+            write(self.root / module.PROGRAM, b"running"),
+            write(self.root / "data/state/drive.sqlite3"),
+            write(module.WORK / "cargo/registry/cache/fixture"),
+            write(module.DIST / "data/state/drive.sqlite3"),
+            write(module.DIST / "data/objects/object"),
+            write(module.DIST / "other.txt"),
+            write(self.scratch / "data/private"),
+        ]
+
+    def tearDown(self):
+        for path in self.protected:
+            self.assertEqual(path.read_bytes(), b"running" if path == self.protected[0] else b"keep")
+
+    def invoke(self, *args, compiler=None):
+        with patch.object(sys, "argv", [str(self.script), *args]), redirect_stdout(io.StringIO()), \
+                patch.object(self.repo.subprocess, "run", side_effect=compiler) as run:
+            try:
+                return self.repo.main()
+            finally:
+                if compiler is None:
+                    run.assert_not_called()
+                elif args[0] == "verify":
+                    run.assert_called()
+                else:
+                    run.assert_called_once()
+
+    def fake_compiler(self, exit_code=0):
+        def compile_local(cmd, *, cwd, env, **kwargs):
+            self.assertEqual(Path(cwd), self.root)
+            self.assertIn("build", cmd)
+            self.assertIn("--locked", cmd)
+            self.assertIn("--offline", cmd)
+            self.assertFalse(self.stale.exists(), "旧编译结果必须在开始编译前清除")
+            self.assertFalse(self.output.exists(), "旧发布程序必须在开始编译前清除")
+            self.assertEqual(Path(env["CARGO_HOME"]), self.repo.WORK / "cargo")
+            self.assertEqual(Path(env["CARGO_TARGET_DIR"]), self.repo.TARGET)
+            for key in ("TMP", "TEMP", "TMPDIR", "HOME", "XDG_CACHE_HOME"):
+                self.assertTrue(Path(env[key]).resolve().is_relative_to(self.repo.WORK))
+            profile = "release" if "--release" in cmd else "debug"
+            # Leave a partial output even when compilation fails. It must
+            # never be copied to dist, even if the file looks executable.
+            binary = self.repo.TARGET / profile / self.repo.PROGRAM
+            write(binary, b"partial" if exit_code else profile.encode())
+            return subprocess.CompletedProcess(cmd, exit_code)
+        return compile_local
+
+    def test_clean_is_repeatable(self):
+        write(self.stale)
+        write(self.output)
+        for _ in range(2):
+            self.assertEqual(self.invoke("clean"), 0)
+            self.assertFalse(self.repo.TARGET.exists())
+            self.assertFalse(self.output.exists())
+
+    def test_busy_repository_refuses_to_clean_or_build(self):
+        write(self.stale)
+        write(self.output)
+        with (self.repo.WORK / "repo.lock").open("a+b") as guard:
+            self.repo.lock(guard)
+            for action in ("clean", "build"):
+                with self.assertRaises(ValueError):
+                    self.invoke(action)
+                self.assertEqual(self.stale.read_bytes(), b"keep")
+                self.assertEqual(self.output.read_bytes(), b"keep")
+        self.assertEqual(self.invoke("clean"), 0)
+
+    def test_build_always_cleans_before_compilation(self):
+        write(self.output, b"old")
+        for options, result in (([], b"release"), (["--debug"], b"debug"), ([], b"release")):
+            write(self.stale)
+            status = self.invoke("build", "--offline", *options, compiler=self.fake_compiler())
+            self.assertEqual(status, 0)
+            self.assertEqual(self.output.read_bytes(), result)
+
+    def test_failed_compile_never_publishes_and_retry_succeeds(self):
+        write(self.stale)
+        write(self.output, b"old")
+        status = self.invoke("build", "--offline", compiler=self.fake_compiler(42))
+        self.assertEqual(status, 42)
+        self.assertFalse(self.output.exists())
+        self.assertEqual(self.invoke("build", "--offline", compiler=self.fake_compiler()), 0)
+        self.assertEqual(self.output.read_bytes(), b"release")
+
+    def test_failed_publication_removes_staging_file(self):
+        with patch.object(self.repo.os, "replace", side_effect=PermissionError("模拟发布失败")):
+            with self.assertRaises(PermissionError):
+                self.invoke("build", "--offline", compiler=self.fake_compiler())
+        self.assertFalse(self.output.exists())
+        self.assertEqual(list((self.repo.WORK / "tmp").iterdir()), [])
+
+    def test_missing_binary_cannot_be_published(self):
+        def no_binary(cmd, **kwargs):
+            return subprocess.CompletedProcess(cmd, 0)
+
+        write(self.output, b"old")
+        with self.assertRaises((FileNotFoundError, ValueError)):
+            self.invoke("build", "--offline", compiler=no_binary)
+        self.assertFalse(self.output.exists())
+        self.assertEqual(list((self.repo.WORK / "tmp").iterdir()), [])
+
+    def copy_docs(self):
+        files = ["Cargo.toml", "README.md", "web/index.html", "tools/design.py",
+                 "docs/网盘设计方案.md", "docs/构建.md", "docs/design.css"]
+        files.extend(path.relative_to(REPO) for path in (REPO / "docs").glob("*.svg"))
+        for name in files:
+            write(self.root / name, (REPO / name).read_bytes())
+        manifest = (self.root / "Cargo.toml").read_text(encoding="utf-8")
+        self.version = re.search(r'^version\s*=\s*"([^"]+)"', manifest, re.M)[1]
+        return self.root / "docs/网盘设计方案.html"
+
+    def test_docs_are_repeatable_and_self_contained(self):
+        output = self.copy_docs()
+        with self.assertRaises(ValueError):
+            self.invoke("docs", "--check")
+        self.assertFalse(output.exists())
+        self.assertEqual(self.invoke("docs"), 0)
+        html = output.read_text(encoding="utf-8")
+        self.assertTrue(f"本机版 {self.version}" in html)
+        images = re.findall(r'<img\b[^>]*\bsrc="([^"]+)"', html)
+        expected = {path.read_text(encoding="utf-8") for path in output.parent.glob("*.svg")}
+        self.assertGreater(len(expected), 0)
+        self.assertEqual(len(images), len(expected))
+        for image in images:
+            prefix, encoded = image.split(",", 1)
+            self.assertEqual(prefix, "data:image/svg+xml;base64")
+            svg = base64.b64decode(encoded, validate=True).decode("utf-8")
+            self.assertTrue(svg in expected, "内嵌插图与原图不一致")
+            expected.remove(svg)
+        with patch.object(self.repo.os, "replace") as replace:
+            self.assertEqual(self.invoke("docs"), 0)
+            self.assertEqual(self.invoke("docs", "--check"), 0)
+            replace.assert_not_called()
+        write(output, b"stale")
+        with self.assertRaises(ValueError):
+            self.invoke("docs", "--check")
+        self.assertEqual(output.read_bytes(), b"stale")
+        self.assertEqual(self.invoke("docs"), 0)
+        self.assertTrue(output.read_text(encoding="utf-8") == html)
+
+    def test_docs_reject_version_mismatch(self):
+        output = self.copy_docs()
+        self.assertEqual(self.invoke("docs"), 0)
+        original = output.read_bytes()
+        for name in ("README.md", "web/index.html", "docs/网盘设计方案.md", "docs/构建.md"):
+            with self.subTest(name=name):
+                path = self.root / name
+                text = path.read_text(encoding="utf-8")
+                try:
+                    changed = text.replace(self.version, self.version + "-rc.1")
+                    path.write_text(changed, encoding="utf-8")
+                    with self.assertRaises(ValueError):
+                        self.invoke("docs")
+                    self.assertTrue(output.read_bytes() == original)
+                finally:
+                    path.write_text(text, encoding="utf-8")
+
+    def test_verify_publishes_only_after_tests_pass(self):
+        output = self.copy_docs()
+        write(self.stale)
+        write(self.output, b"old")
+        write(output, b"stale")
+        with self.assertRaises(ValueError):
+            self.invoke("verify", "--offline")
+        self.assertTrue(self.stale.exists())
+        self.assertEqual(self.output.read_bytes(), b"old")
+        self.assertEqual(self.invoke("docs"), 0)
+        for failure in (32, 0):
+            commands = []
+
+            def process(cmd, *, cwd, env):
+                self.assertEqual(Path(cwd), self.root)
+                self.assertEqual(env["PROFILE"], "release")
+                self.assertFalse(self.output.exists())
+                commands.append(cmd)
+                if cmd[:2] == ["cargo", "build"]:
+                    return self.fake_compiler()(cmd, cwd=cwd, env=env)
+                return subprocess.CompletedProcess(cmd, failure if "tests/ops.py" in cmd else 0)
+
+            self.assertEqual(self.invoke("verify", "--offline", "--ui", compiler=process), failure)
+            self.assertTrue(any(cmd[:2] == ["cargo", "build"] for cmd in commands))
+            if failure:
+                self.assertIn("tests/ops.py", commands[-1])
+                self.assertFalse(self.output.exists())
+            else:
+                self.assertIn("tests/ui.cjs", commands[-1])
+                self.assertEqual(self.output.read_bytes(), b"release")
+
+    def test_nested_data_aborts_before_any_removal(self):
+        write(self.stale)
+        write(self.output)
+        database = write(self.repo.TARGET / "debug/nested/data/state/drive.sqlite3")
+        for action in ("clean", "build"):
+            with self.assertRaises(ValueError):
+                self.invoke(action)
+            for path in (self.output, self.stale, database):
+                self.assertEqual(path.read_bytes(), b"keep")
+
+    def symlink_if_allowed(self, path, destination):
+        try:
+            path.symlink_to(destination, target_is_directory=destination.is_dir())
+        except OSError as error:
+            if os.name == "nt" and getattr(error, "winerror", 0) == 1314:
+                self.skipTest("此 Windows 账号无创建符号链接权限")
+            raise
+
+    def test_linked_binary_cannot_be_published(self):
+        def linked_binary(cmd, **kwargs):
+            binary = self.repo.TARGET / "release" / self.repo.PROGRAM
+            binary.parent.mkdir(parents=True, exist_ok=True)
+            self.symlink_if_allowed(binary, self.protected[0])
+            return subprocess.CompletedProcess(cmd, 0)
+
+        with self.assertRaises(ValueError):
+            self.invoke("build", "--offline", compiler=linked_binary)
+        self.assertFalse(self.output.exists())
+
+    def test_links_cannot_redirect_clean(self):
+        write(self.stale)
+        write(self.output)
+        redirect = self.scratch / "external"
+        sentinel = write(redirect / self.repo.PROGRAM)
+        targets = [
+            (self.repo.TARGET / "nested", redirect),
+            (self.repo.TARGET / "file", sentinel),
+            (self.output, sentinel),
+            (self.repo.DIST, redirect),
+            (self.repo.TARGET, redirect),
+            (self.repo.WORK, redirect),
+        ]
+        for path, destination in targets:
+            with self.subTest(path=path):
+                old = path.with_name(path.name + "-safe")
+                if path.exists():
+                    path.rename(old)
+                try:
+                    self.symlink_if_allowed(path, destination)
+                    with self.assertRaises(ValueError):
+                        self.invoke("clean")
+                    self.assertTrue(path.is_symlink())
+                    self.assertEqual(sentinel.read_bytes(), b"keep")
+                finally:
+                    if path.is_symlink():
+                        path.unlink()
+                    if old.exists():
+                        old.rename(path)
+                self.assertEqual(self.stale.read_bytes(), b"keep")
+                self.assertEqual(self.output.read_bytes(), b"keep")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

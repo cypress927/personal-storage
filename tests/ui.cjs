@@ -32,6 +32,7 @@ const shot = name=>page.screenshot({path:path.join(work,name+".png")});
   await page.locator('input[type=password]').fill(randomUUID());
   await shot("setup");
   await btn("创建管理员账号").click();
+  await btn("新建文件夹").waitFor();
   await btn("新建文件夹").click();
   await dialog.locator("input").fill("设计资料");
   await dialog.locator("button[type=submit],footer .primary").last().click();
@@ -139,6 +140,10 @@ const shot = name=>page.screenshot({path:path.join(work,name+".png")});
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),390);
   await page.setViewportSize({width:1440,height:900});
   await require("./search.cjs")({page,btn,nav,shot,dialog,url});
+  await require("./collections_ui.cjs")({page,btn,nav,dialog,url});
+  await require("./portable.cjs")({page,url});
+  await require("./library_ui.cjs")({page,btn,nav,dialog,url,shot});
+  await require("./docs_ui.cjs")(browser);
   assert.deepEqual(errors,[]);
   console.log("浏览器验证通过：首次启动、目录、上传、重名重试、空间、回收恢复、管理员和手机布局");
 })().catch(async e=>{

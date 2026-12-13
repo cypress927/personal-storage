@@ -1,6 +1,6 @@
 [package]
 name = "cloud-drive"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2021"
 
 [dependencies]
@@ -17,6 +17,7 @@ argon2 = "0.5"
 zip = { version = "4", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 quick-xml = "0.38"
 encoding_rs = "0.8"
+fs2 = "0.4"
 pdf-extract = "0.10"
 
 [profile.release]

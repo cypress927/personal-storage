@@ -1,0 +1,523 @@
+(() => {
+  'use strict';
+  const MiB = 1024 * 1024;
+  const pathLimit = 65535;
+  const formatError = '请使用本云盘生成的导出 ZIP 或完整分卷。文件损坏、缺卷或重新压缩后无法导入。';
+  const guard = condition => { if (!condition) throw new Error(formatError) };
+  const utf8 = new TextDecoder('utf-8', {fatal:true});
+  const validName = s => typeof s === 'string' && s && s.trim() === s && s !== '.' && s !== '..'
+    && !/[/\\\x00-\x1f\x7f-\x9f]/.test(s) && new TextEncoder().encode(s).length <= 255;
+  const ext = name => name.split('.').at(-1).toLowerCase();
+
+  // Read local headers only for our uncompressed ZIP format. A file in the
+  // package never becomes a server path. Slices are fed into normal uploads.
+  async function inspect(files, stop) {
+    const list = [...files].sort((a,b)=>a.name.localeCompare(b.name));
+    if (list.length>1 || /\.zip\.\d+$/i.test(list[0].name)) {
+      const stem = list[0].name.replace(/\.00001$/, '');
+      for (const [i, file] of list.entries()) {
+        guard(file.name === stem+'.'+String(i+1).padStart(5,'0'));
+        if (i < list.length-1) guard(file.size===list[0].size);
+      }
+    }
+    const zip = list.length===1 ? list[0] : new Blob(list);
+    guard(zip.size>=22 && Number.isSafeInteger(zip.size));
+    const end = new DataView(await zip.slice(-22).arrayBuffer());
+    guard(end.getUint32(0,true)===0x06054b50 && end.getUint16(20,true)===0);
+    let pos = 0, buffer, base = -1;
+    async function take(n) {
+      guard(n>=0 && pos+n <= zip.size-22);
+      if (!buffer || pos+n > base+buffer.byteLength) {
+        base=pos;
+        buffer=await zip.slice(base,base+Math.max(n,65536)).arrayBuffer();
+      }
+      const bytes=new DataView(buffer,pos-base,n);
+      pos+=n;
+      return bytes;
+    }
+    async function entry(path) {
+      if (stop()) throw new Error('已取消读取');
+      const head=await take(30);
+      guard(head.getUint32(0,true)===0x04034b50 && !(head.getUint16(6,true)&9)
+        && head.getUint16(8,true)===0);
+      const name=await take(head.getUint16(26,true));
+      guard(utf8.decode(name)===path);
+      const extra=await take(head.getUint16(28,true));
+      let size=head.getUint32(22,true);
+      if (size===0xffffffff) {
+        let found=false;
+        for(let i=0; i+4<=extra.byteLength; ) {
+          const length=extra.getUint16(i+2,true);
+          if (extra.getUint16(i,true)===1 && length>=8 && i+4+length<=extra.byteLength) {
+            size=Number(extra.getBigUint64(i+4,true));found=true;break;
+          }
+          i+=length+4;
+        }
+        guard(found);
+      }
+      guard(Number.isSafeInteger(size) && pos+size <= zip.size-22);
+      const data=zip.slice(pos,pos+size);
+      pos+=size;
+      return data;
+    }
+    const meta=await entry('manifest.json');
+    const sum=await entry('manifest.sha256');
+    guard(meta.size<=32*MiB && sum.size<=128);
+    const digest=await window.driveHash(meta,stop);
+    guard((await sum.text()).trim()===digest+'  manifest.json');
+    const manifest=JSON.parse(await meta.text());
+    guard(manifest.format==='cloud-drive-export-1' && Array.isArray(manifest.entries)
+      && manifest.entries.length<=100000);
+    const seen=new Set(), result=[];
+    for(const rec of manifest.entries) {
+      const path=rec.path;
+      guard(typeof path==='string' && path.length<=pathLimit && !seen.has(path));
+      seen.add(path);
+      const folder=path.endsWith('/');
+      const parts=(folder ? path.slice(0,-1) : path).split('/');
+      guard(parts.length>=2 && ['files','pending','trash','history'].includes(parts[0])
+        && parts.every(validName));
+      const name=parts.pop();
+      const data=await entry(path);
+      guard(folder ? data.size===0 : data.size===rec.size && /^[0-9a-f]{64}$/.test(rec.sha256));
+      result.push({path,name,folder,dir:parts.join('/'),data,hash:rec.sha256,
+        selected:parts[0]==='files',version:rec.version});
+    }
+    guard((await take(4)).getUint32(0,true)===0x02014b50);
+    guard(end.getUint16(10,true)===Math.min(result.length+2,65535));
+    guard(end.getUint32(16,true)===Math.min(pos-4,0xffffffff));
+    return {result,digest};
+  }
+
+  window.PortableMixin = {
+    methods:{
+      portablePreview(f) { this.close(); this.$refs.portable.open('preview',f) },
+      portableExport(personal=false) { this.close(); this.$refs.portable.open('export',!!personal) },
+      portableImport() {
+        if(this.page!=='files'||this.searching){this.fail(new Error('请先打开要导入的文件夹'));return}
+        this.close(); this.$refs.portable.open('import')
+      },
+      portablePlayback(value){return this.savePrefs({playback:!!value})},
+      portableClearPlayback(){return this.savePrefs({positions:{}})}
+    }
+  };
+
+  const initial = () => ({
+    mode:'',file:null,kind:'',text:'',error:'',note:'',busy:false,filter:'',
+    rotation:0, zoom:1, natural:null, viewport:null,page:1,pages:0,
+    subtitle:'',subtitleName:'',entries:[],entryCount:0,
+    personal:false,extras:false,versions:'current',split:0,items:[],archive:null,
+    records:[],digest:'',target:0,tree:false,folderName:'导入的文件',mkKey:'',
+    committing:false, inspectPage:0, expires:false
+  });
+
+  window.PortablePanel = {
+    props:{drive:{type:Object,required:true}},
+    data:()=>({...initial(),generation:0,observer:null,timer:null}),
+    computed:{
+      title(){return this.mode==='preview'?'预览':this.mode==='export'?(this.personal?'个人数据导出':'导出文件'):'从导出包导入'},
+      src(){return this.file?this.drive.url(this.file.current,true):''},
+      imageLayout(){
+        if(!this.natural||!this.viewport)return null;
+        const swap=this.rotation%180!==0;
+        const [w,h]=this.natural;
+        const fit=Math.min(this.viewport[0]/(swap?h:w), this.viewport[1]/(swap?w:h), 1);
+        const width=w*fit*this.zoom, height=h*fit*this.zoom;
+        return {
+          frame:{width:(swap?height:width)+'px',height:(swap?width:height)+'px'},
+          img:{width:width+'px',height:height+'px',transform:'translate(-50%,-50%) rotate('+this.rotation+'deg)'}
+        };
+      },
+      filteredEntries(){return this.entries.filter(e=>e.path.toLowerCase().includes(this.filter.trim().toLowerCase()))},
+      rows(){return this.records.filter(r=>!r.folder||this.tree)},
+      picked(){return this.rows.filter(r=>r.selected)},
+      filtered(){return this.rows.filter(r=>r.path.toLowerCase().includes(this.filter.trim().toLowerCase()))},
+      visible(){return this.filtered.slice(this.inspectPage*80,this.inspectPage*80+80)},
+      total(){return this.picked.reduce((sum,r)=>sum+r.data.size,0)},
+      targetPath(){return this.drive.pathOf(this.target)},
+      folders(){
+        const set=new Set(['']);
+        if(this.tree) for(const r of this.picked){
+          let path=r.folder?r.path.slice(0,-1):r.dir;
+          while(path && !set.has(path)){
+            set.add(path);path=path.split('/').slice(0,-1).join('/');
+          }
+        }
+        return set;
+      },
+      conflicts(){
+        const used = new Set(this.tree?this.folders:this.drive.s.nodes
+          .filter(n=>!n.trash && n.parent===this.target).map(n=>n.name));
+        const issues = new Map();
+        for(const r of this.picked) {
+          if(r.folder) continue;
+          const path=(this.tree?r.dir+'/':'')+r.name;
+          if(!validName(r.name))issues.set(r.path,'名称无效');
+          else if(used.has(path))issues.set(r.path,'同名冲突');
+          used.add(path);
+        }
+        return issues;
+      },
+      problem(){
+        if(this.target && (!this.drive.map[this.target]?.folder||this.drive.map[this.target]?.trash))return '原目标文件夹已不可用，请重新选择。';
+        if(this.tree&&!validName(this.folderName))return '请填写有效的新文件夹名称。';
+        if(this.tree&&this.drive.taken(this.folderName,this.target))return '目标位置已有同名项目，请更换新文件夹名称。';
+        if(this.conflicts.size)return this.conflicts.size+' 个名称需要处理。可改名、取消勾选，或更换目标文件夹。';
+        return '';
+      }
+    },
+    methods:{
+      open(mode, arg) {
+        const gen=++this.generation;
+        Object.assign(this,initial(),{mode});
+        if(mode==='preview') {
+          this.file=arg;
+          const type=this.drive.kind(arg);
+          if(['image','video','audio'].includes(type))this.kind=type;
+          else this.loadPreview(gen);
+        } else if(mode==='export') {
+          this.personal=arg; this.versions=arg?'all':'current';
+          this.mkKey=uid();
+          this.items=arg?[]:this.drive.selection.map(id=>({id,rev:this.drive.map[id].rev}));
+        } else {
+          this.target=this.drive.folder;
+          this.mkKey=uid();
+        }
+        this.$nextTick(()=>{if(gen===this.generation)this.$refs.dialog.showModal()});
+      },
+      close(){
+        if(this.committing)return;
+        if(this.mode==='preview')this.savePosition();
+        ++this.generation;
+        this.observer?.disconnect();this.observer=null;
+        clearTimeout(this.timer);this.timer=null;
+        this.clearSubtitle();
+        if(this.archive)this.release(this.archive.ticket);
+        this.$refs.dialog?.close();
+        Object.assign(this,initial());
+      },
+      release(ticket){
+        return request('/api/portable/release',{ticket}).catch(()=>{
+          this.drive.fail(new Error('暂存包未能立即释放，15 分钟内将自动清理'))
+        })
+      },
+      pageLeaving(){
+        if(!this.archive||this.expires)return;
+        this.expires=true;
+        fetch('/api/portable/release',{method:'POST',keepalive:true,
+          headers:{'X-Drive':'1','Content-Type':'application/json','X-Drive-User':String(this.drive.user.id)},
+          body:JSON.stringify({ticket:this.archive.ticket})}).catch(()=>{});
+      },
+      async loadPreview(gen){
+        this.busy=true;
+        if(ext(this.file.name)==='pdf')this.kind='pdf';
+        try{
+          const data=await request('/api/portable/preview',{version:this.file.current});
+          if(gen!==this.generation)return;
+          this.kind=data.kind;this.text=data.text||'';this.pages=data.pages||0;
+          this.entries=data.entries||[];this.entryCount=data.total||0;
+        }catch(e){if(gen===this.generation)this.error=e.message}
+        finally{if(gen===this.generation)this.busy=false}
+      },
+      imageReady(e){
+        const img=e.target;
+        this.natural=[img.naturalWidth,img.naturalHeight];
+        const box=this.$refs.canvas;
+        const update=()=>{this.viewport=[Math.max(1,box.clientWidth-28),Math.max(1,box.clientHeight-28)]};
+        update();
+        this.observer=Vue.markRaw(new ResizeObserver(update));
+        this.observer.observe(box)
+      },
+      setPage(n){this.page=Math.max(1,Math.min(this.pages||1000000,Math.trunc(Number(n))||1))},
+      mediaReady(e){
+        const el=e.target;
+        const pos=this.drive.prefs.positions?.[this.file.current];
+        if (this.drive.prefs.playback && Number.isFinite(pos) && pos>0 && pos<el.duration-2) {
+          el.currentTime=pos;
+          this.note='已从上次播放位置继续。';
+        }
+      },
+      savePosition(){
+        const el=this.$refs.media;
+        if(!el||!this.drive.prefs.playback||!el.readyState||!Number.isFinite(el.duration))return;
+        const version=this.file.current;
+        const positions={...this.drive.prefs.positions};
+        if(el.currentTime>=1 && el.currentTime<el.duration-2)positions[version]=Math.floor(el.currentTime);
+        else delete positions[version];
+        const live=new Set(this.drive.s.versions.map(v=>String(v.id)));
+        const keys=Object.keys(positions).filter(k=>live.has(k)&&k!==String(version));
+        const keep=new Set([...keys.slice(-49),String(version)]);
+        for(const key of Object.keys(positions))if(!keep.has(key))delete positions[key];
+        this.drive.savePrefs({positions});
+      },
+      async togglePlayback(value){
+        const gen=this.generation;
+        await this.drive.portablePlayback(value);
+        if(gen!==this.generation)return;
+        if(!this.drive.error)this.note=value?'已开启记录播放进度。':'记录播放进度已关闭，已有进度可在个人设置清空。';
+        else this.error=this.drive.error;
+      },
+      clearSubtitle(){
+        if(this.subtitle)URL.revokeObjectURL(this.subtitle);
+        this.subtitle='';this.subtitleName='';
+      },
+      async pickedSubtitle(e){
+        const f=e.target.files[0];e.target.value='';
+        if(!f)return;
+        const gen=this.generation;
+        this.error='';
+        try{
+          if(f.size>2*MiB||!['vtt','srt'].includes(ext(f.name)))throw new Error('请选择 2 MiB 以内的 UTF-8 编码 VTT 或 SRT 字幕。');
+          let text=(await f.text()).trim().replace(/\r\n?/g,'\n');
+          if(gen!==this.generation)return;
+          if(ext(f.name)==='srt')text='WEBVTT\n\n'+text.replace(/(\d\d:\d\d:\d\d),(\d{3})/g,'$1.$2');
+          if(!/^WEBVTT\b/.test(text)||!text.includes('-->'))throw new Error('字幕缺少有效时间轴。');
+          this.clearSubtitle();
+          this.subtitle=URL.createObjectURL(new Blob([text],{type:'text/vtt'}));this.subtitleName=f.name;
+        }catch(e){if(gen===this.generation)this.error=e.message}
+      },
+      async build(){
+        if(this.busy||this.archive)return;
+        const gen=this.generation;
+        this.busy=true;this.error='';
+        try{
+          const archive=await request('/api/portable/export',{key:this.mkKey,personal:this.personal,items:this.items,versions:this.versions,
+            extras:this.extras&&this.personal,split:this.split*MiB});
+          if(gen!==this.generation){this.release(archive.ticket);return}
+          this.archive=archive;
+          this.timer=setTimeout(()=>{if(this.generation===gen)this.expires=true},Math.max(0,archive.expires*1000-Date.now()));
+        }catch(e){if(this.generation===gen)this.error=e.message}
+        finally{if(this.generation===gen)this.busy=false}
+      },
+      partLink(i){return '/api/portable/download?ticket='+this.archive.ticket+'&part='+i},
+      partSize(i){return this.drive.bytes(Math.min(this.archive.split,this.archive.bytes-this.archive.split*(i-1)))},
+      async readPackage(e){
+        const list=[...e.target.files];e.target.value='';
+        if(!list.length)return;
+        const gen=this.generation;
+        this.error='';this.busy=true;
+        this.records=[];this.digest='';this.filter='';this.inspectPage=0;
+        this.note='正在本地读取清单…';
+        try{
+          const result=await inspect(list,()=>gen!==this.generation);
+          if(gen!==this.generation)return;
+          this.records=result.result;this.digest=result.digest;
+          this.tree=false;
+          this.note='清单校验通过。导入前将逐项核对 SHA-256。';
+        }catch(e){
+          if(gen===this.generation){this.note='';this.error=formatError}
+        }finally{if(gen===this.generation)this.busy=false}
+      },
+      mark(value){for(const r of this.filtered)r.selected=value},
+      fixConflicts(skip){
+        const used=new Set(this.tree ? this.folders:this.drive.s.nodes.filter(n=>!n.trash&&n.parent===this.target).map(n=>n.name));
+        for(const r of this.picked) {
+          if(r.folder)continue;
+          const dir=this.tree?r.dir+'/':'';
+          let name=r.name;
+          const dot=name.lastIndexOf('.');
+          const base=dot>0?name.slice(0,dot):name, suffix=dot>0?name.slice(dot):'';
+          if(skip&&(!validName(name)||used.has(dir+name))){r.selected=false;continue}
+          for(let i=2;used.has(dir+name);i++)name=base+' ('+i+')'+suffix;
+          used.add(dir+name);r.name=name;
+        }
+      },
+      async importFiles(){
+        if(!this.picked.length||this.problem||this.busy)return;
+        const gen=this.generation,stop=()=>gen!==this.generation;
+        this.busy=true;this.error='';
+        const picked=this.picked.filter(r=>!r.folder);
+        const batch=[], dirs=new Map();
+        const parent=this.target;
+        const expected=this.drive.map[parent]?.rev||0;
+        const expectedPath=this.targetPath;
+        try{
+          for(const [i,r] of picked.entries()){
+            this.note='正在校验 '+(i+1)+' / '+picked.length+' · '+r.path;
+            const digest=await window.driveHash(r.data,stop);
+            if(stop())return;
+            if(digest!==r.hash)throw new Error(r.path+' 未通过 SHA-256 校验，本次未导入任何文件。');
+            const file=new File([r.data],r.name);
+            batch.push(file);dirs.set(file,r.dir);
+          }
+          await this.drive.refresh();
+          if(stop())return;
+          if(this.drive.error)throw new Error(this.drive.error);
+          if(this.problem||expectedPath!==this.targetPath||expected!==(this.drive.map[parent]?.rev||0))
+            throw new Error('目标位置已变化，请重新核对冲突后再试。');
+          let location=parent, destination=()=>parent;
+          if(this.tree){
+            this.committing=true;
+            this.note='正在创建目录…';
+            const tree=await this.drive.run({action:'mkdirTree',parent,parentRev:expected,
+              name:this.folderName,paths:[...this.folders].sort(),key:this.mkKey});
+            this.committing=false;
+            if(stop())return;
+            location=tree.id;destination=f=>tree.folders[dirs.get(f)];
+          }
+          this.close();
+          this.drive.go('files',location);
+          if(batch.length)this.drive.enqueue(batch,null,destination);
+          this.drive.feedback('已核对导入内容',batch.length?'已加入上传队列 '+batch.length+' 项':'已创建所选目录');
+        }catch(e){
+          if(!stop()){this.error=e.message;this.note=''}
+        }finally{if(!stop()){this.committing=false;this.busy=false}}
+      }
+    },
+    mounted(){window.addEventListener('pagehide',this.pageLeaving)},
+    beforeUnmount(){window.removeEventListener('pagehide',this.pageLeaving);this.close()},
+    template:`
+<dialog ref="dialog" class="portable" :class="{'portable-preview':mode==='preview'}" @cancel.prevent="close" aria-labelledby="portable-title">
+  <template v-if="mode">
+    <header class="line-between">
+      <div><h2 id="portable-title">{{title}}</h2><strong v-if="file">{{file.name}}</strong></div>
+      <button type="button" class="icon-btn" :disabled="committing" aria-label="关闭预览或导出面板" @click="close"><ic n="X"></ic></button>
+    </header>
+    <section class="portable-content">
+      <div v-if="mode==='preview'" class="portable-view">
+        <template v-if="kind==='image'">
+          <div class="actions">
+            <button @click="zoom=Math.max(0.25,zoom/1.25)" :disabled="zoom<=0.25">缩小</button>
+            <span>{{Math.round(100*zoom)}}%</span>
+            <button @click="zoom=Math.min(8,zoom*1.25)" :disabled="zoom>=8">放大</button>
+            <button @click="rotation=(rotation+270)%360">左转</button>
+            <button @click="rotation=(rotation+90)%360">右转</button>
+            <button @click="rotation=0;zoom=1" class="link">适应窗口</button>
+          </div>
+          <div class="portable-canvas" ref="canvas">
+            <div :style="imageLayout?.frame">
+              <img :src="src" :alt="file.name" :style="imageLayout?.img" @load="imageReady" @error="error='图片加载失败，请下载原件后查看。'">
+            </div>
+          </div>
+        </template>
+        <template v-else-if="kind==='pdf'">
+          <div class="actions">
+            <button @click="setPage(page-1)" :disabled="page<=1">上一页</button>
+            <label>第 <input aria-label="PDF 页码" type="number" min="1" :max="pages||undefined" :value="page" @change="setPage($event.target.value)"> 页</label>
+            <span v-if="pages">共 {{pages}} 页</span>
+            <button @click="setPage(page+1)" :disabled="pages>0&&page>=pages">下一页</button>
+            <small>翻页依赖浏览器内置 PDF 阅读器。</small>
+          </div>
+          <iframe :src="src+'#page='+page" :key="page" title="PDF 预览"></iframe>
+        </template>
+        <template v-else-if="kind==='video'||kind==='audio'">
+          <component :is="kind" ref="media" :src="src" controls preload="metadata" @loadedmetadata="mediaReady" @error="error='浏览器无法播放此格式，请下载原件。'">
+            <track v-if="subtitle" :key="subtitle" kind="subtitles" srclang="zh" label="本地字幕" :src="subtitle" default @load="$event.target.track.mode='showing'" @error.stop="error='无法解析字幕，请选择其他文件。'">
+          </component>
+          <div class="actions">
+            <label><input type="checkbox" :checked="!!drive.prefs.playback" @change="togglePlayback($event.target.checked)"> 记录播放进度</label>
+            <button v-if="kind==='video'" @click="$refs.subtitleInput.click()">加载本地字幕</button>
+            <input hidden type="file" ref="subtitleInput" accept=".srt,.vtt" @change="pickedSubtitle">
+            <button class="link" v-if="subtitle" @click="clearSubtitle">移除字幕 · {{subtitleName}}</button>
+          </div>
+          <small class="muted">开启后，关闭预览时保存进度。可在个人设置清空。<template v-if="kind==='video'">支持 VTT 和 SRT 字幕，仅本次预览可用。</template></small>
+        </template>
+        <template v-else-if="kind==='zip'">
+          <div class="actions"><b>ZIP 目录</b><span>显示 {{filteredEntries.length}} / {{entryCount}} 项</span>
+            <input type="search" placeholder="筛选包内路径" v-model="filter"></div>
+          <small class="muted">只读取目录，不解压文件。{{entries.length<entryCount?'目录较大，仅展示前 5000 项或 1 MiB 路径。':''}}</small>
+          <div class="portable-list">
+            <div class="portable-line" v-for="(e,i) in filteredEntries" :key="i">
+              <span>{{e.path}}</span><small>{{e.folder?'文件夹':drive.bytes(e.size)}}</small>
+            </div>
+          </div>
+        </template>
+        <template v-else-if="kind==='text'">
+          <small class="muted">正文预览 · 只读，文档排版、插图与样式请下载原件查看。</small>
+          <pre class="portable-text">{{text||'没有可显示的正文'}}</pre>
+        </template>
+        <p v-else-if="busy" role="status" class="notice">正在读取预览…</p>
+      </div>
+
+      <template v-else-if="mode==='export'">
+        <template v-if="!archive">
+          <fieldset class="portable-stack" :disabled="busy">
+            <p class="muted">{{personal?'导出本账号的文件与个人偏好。':'已选 '+items.length+' 项，包含所选文件夹中的内容。'}}清单记录名称、标签、描述、收藏状态和每个文件版本的 SHA-256。不会导出密码、会话和分享凭证。</p>
+            <label class="line-between">版本范围
+              <select v-model="versions">
+                <option value="current">仅当前版本</option>
+                <option value="all">当前与全部历史版本</option>
+                <option value="history">仅历史版本</option>
+              </select>
+            </label>
+            <label v-if="personal"><input v-model="extras" type="checkbox"> 包含回收站{{versions!=='history'?'和已上传待保存内容':''}}</label>
+            <label class="line-between">按大小分卷
+              <select v-model.number="split">
+                <option :value="0">不分卷</option>
+                <option v-for="n in [1,10,50,100,500,1024,2048,4096]" :key="n" :value="n">每卷 {{n}} MiB</option>
+              </select>
+            </label>
+            <p class="notice">ZIP 未加密。生成时会校验文件内容并临时占用本机磁盘，关闭面板或 15 分钟后自动释放。{{split?'分卷是同一 ZIP 的连续片段，请下载全部分卷。':''}}</p>
+          </fieldset>
+        </template>
+        <template v-else>
+          <div class="line-between"><strong>已生成 {{archive.files}} 份文件内容</strong><b>{{drive.bytes(archive.bytes)}}</b></div>
+          <small>清单 SHA-256</small><code>{{archive.sha256}}</code>
+          <p v-if="expires" class="error">导出包已到期，请重新生成。</p>
+          <template v-else>
+            <p class="notice">截至 {{drive.stamp(archive.expires)}} 可重复下载。{{archive.parts>1?'请依次保存全部分卷，导入时同时选择。手工解压前请按序拼接成一个 ZIP。':''}}</p>
+            <div class="portable-list">
+              <a class="portable-line" v-for="i in archive.parts" :key="i" :href="partLink(i)" download @click="note='已请求下载第 '+i+' 卷，请在浏览器中核对。'">
+                <b>{{archive.parts===1?'下载导出包':'下载第 '+i+' / '+archive.parts+' 卷'}}</b><small>{{partSize(i)}}</small>
+              </a>
+            </div>
+          </template>
+        </template>
+      </template>
+
+      <template v-else-if="mode==='import'">
+        <div class="actions">
+          <input type="file" ref="picker" hidden multiple @change="readPackage">
+          <button :disabled="busy" class="btn soft" @click="$refs.picker.click()">选择导出包或全部分卷</button>
+          <small>在本机读取，确认前不写入网盘。</small>
+        </div>
+        <template v-if="digest">
+          <details><summary>清单 SHA-256</summary><code>{{digest}}</code></details>
+          <fieldset class="portable-stack" :disabled="busy">
+            <label class="line-between">导入位置
+              <select v-model.number="target">
+                <option :value="0">我的文件</option>
+                <option v-for="folder in drive.folders" :key="folder.id" :value="folder.id">{{drive.pathOf(folder.id)}}</option>
+              </select>
+            </label>
+            <label><input type="checkbox" v-model="tree" @change="inspectPage=0"> 在新文件夹中保留包内目录结构</label>
+            <label v-if="tree" class="line-between">新文件夹名称 <input v-model="folderName" maxlength="255"></label>
+            <p class="muted">默认只勾选当前文件。{{tree?'会先创建目录，再上传。':'所有勾选项将放在所选位置，不创建目录。'}}历史版本、回收项和待保存内容按独立新文件导入。不会覆盖现有内容或恢复个人设置、元数据及分享链接。</p>
+            <div class="actions">
+              <input v-model="filter" type="search" placeholder="筛选导入路径" @input="inspectPage=0">
+              <button @click="mark(true)">全选匹配项</button>
+              <button @click="mark(false)">取消勾选</button>
+              <template v-if="conflicts.size"><button @click="fixConflicts(true)">跳过冲突</button>
+                <button @click="fixConflicts(false)">为同名项编号</button></template>
+            </div>
+            <div class="portable-list portable-import">
+              <div v-for="r in visible" :key="r.path" class="portable-line" :class="{conflict:conflicts.has(r.path)}">
+                <label><input type="checkbox" v-model="r.selected"> <span>{{r.path}}<small>{{r.folder?'文件夹':drive.bytes(r.data.size)}} <em>{{conflicts.get(r.path)}}</em></small></span></label>
+                <input v-if="!r.folder" v-model="r.name" :disabled="!r.selected" maxlength="255" :aria-label="'导入名称 '+r.path">
+              </div>
+              <p class="muted" v-if="!visible.length">没有匹配的文件{{!tree?'。可开启保留目录结构来查看空目录。':''}}</p>
+            </div>
+            <div v-if="filtered.length>80" class="actions">
+              <button @click="inspectPage--" :disabled="!inspectPage">上一页</button>
+              {{inspectPage+1}} / {{Math.ceil(filtered.length/80)}}
+              <button @click="inspectPage++" :disabled="(inspectPage+1)*80>=filtered.length">下一页</button>
+            </div>
+            <strong>已选 {{picked.length}} 项 · 预计占用 {{drive.bytes(total)}} · 可用 {{drive.bytes(drive.free)}}</strong>
+            <p class="notice" v-if="total>drive.free">空间不足的文件会进入“任务与记录”等待处理。</p>
+            <p v-if="problem" class="error">{{problem}}</p>
+          </fieldset>
+        </template>
+      </template>
+      <p class="notice" v-if="note" role="status">{{note}}</p>
+      <p class="error" v-if="error" role="alert">{{error}}</p>
+    </section>
+    <footer>
+      <button @click="close" :disabled="committing">{{archive?'释放并关闭':'关闭'}}</button>
+      <a v-if="mode==='preview'" class="btn primary" :href="drive.url(file.current)" @click="note='已请求下载，请在浏览器中核对。'">下载原件</a>
+      <button v-if="mode==='export'&&!archive" class="btn primary" @click="build" :disabled="busy">{{busy?'正在校验和打包…':'生成导出包'}}</button>
+      <button v-if="mode==='import'&&digest" class="btn primary" @click="importFiles" :disabled="busy||!!problem||!picked.length">{{busy?'正在处理…':'确认导入'}}</button>
+    </footer>
+  </template>
+</dialog>`
+  };
+})();

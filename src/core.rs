@@ -83,6 +83,17 @@ pub fn verify(s: &str, hash: &str) -> bool {
         .map(|p| Argon2::default().verify_password(s.as_bytes(), &p).is_ok())
         .unwrap_or(false)
 }
+// The filesystem and the account quota are different limits. Check at
+// each materialization, after the idempotent replay path has returned.
+pub fn room(root: &Path, bytes: u64) -> Result<()> {
+    if fs2::available_space(root).is_ok_and(|n| n < bytes.saturating_add(8 * 1024 * 1024)) {
+        return Err(Error(
+            StatusCode::INSUFFICIENT_STORAGE,
+            "本机磁盘空间不足，需为数据库和清理保留 8 MiB。释放磁盘空间后可重试。".into(),
+        ));
+    }
+    Ok(())
+}
 pub fn space(c: &Connection, uid: i64) -> Result<(i64, i64, i64)> {
     Ok(c.query_row("SELECT quota,
         (SELECT coalesce(sum(size),0) FROM versions v JOIN nodes n ON n.id=v.node WHERE n.uid=?1),
@@ -117,6 +128,7 @@ pub fn cookie(h: &HeaderMap) -> String {
     hex::encode(Sha256::digest(raw.as_bytes()))
 }
 pub fn user(c: &Connection, h: &HeaderMap) -> Result<i64> {
+    access::check_session(c, h)?;
     let uid: i64=c.query_row("SELECT uid FROM sessions s JOIN users u ON u.id=s.uid WHERE s.token=? AND s.expires>? AND u.disabled=0",
         params![cookie(h),now()],|r|r.get(0)).optional()?.ok_or_else(||Error(StatusCode::UNAUTHORIZED,"请登录后继续".into()))?;
     // Tabs share a cookie. Never apply an old tab's edits to a new account.
@@ -136,7 +148,7 @@ pub fn require_admin(c: &Connection, uid: i64) -> Result<()> {
     }
     Ok(())
 }
-pub fn login(c: &mut Connection, v: &Value) -> Result<(Value, String)> {
+pub fn login(c: &mut Connection, v: &Value, h: &HeaderMap) -> Result<(Value, String)> {
     let name = txt(v, "name");
     let pass = txt(v, "password");
     let tx = c.transaction()?;
@@ -177,6 +189,12 @@ pub fn login(c: &mut Connection, v: &Value) -> Result<(Value, String)> {
         "INSERT INTO sessions(token,uid,expires) VALUES(?,?,?)",
         params![hex::encode(Sha256::digest(&session)), uid, now() + 604800],
     )?;
+    if let Some(generation) = access::remote(h) {
+        tx.execute(
+            "INSERT INTO lan_sessions VALUES(?,?)",
+            params![hex::encode(Sha256::digest(&session)), generation],
+        )?;
+    }
     tx.commit()?;
     Ok((
         json!({"ok":true}),
@@ -201,20 +219,24 @@ pub fn snapshot(c: &Connection, root: &Path, h: &HeaderMap) -> Result<Value> {
     data["uploads"] = upload::state(c, uid)?;
     data["settings"] = settings(c)?;
     search::annotate(c, uid, &mut data)?;
-    let mut s=c.prepare("SELECT action,created,CASE WHEN action IN ('move','rename') THEN result END
-      FROM actions WHERE uid=? AND created>=? AND action NOT IN ('prefs','') AND action NOT LIKE '%Upload'
-      ORDER BY rowid DESC LIMIT 100")?;
+    library::annotate(c, uid, &mut data)?;
+    access::annotate(c, h, uid, &mut data)?;
+    data["collections"] = collections::state(c, uid)?;
+    let mut s=c.prepare("SELECT action,created,CASE WHEN action IN ('move','rename','batchRename') THEN result END,n.node,n.name,json_extract(result,'$.count'),json_extract(result,'$.message'),json_extract(result,'$.ok')
+      FROM actions a LEFT JOIN action_nodes n USING(uid,key) WHERE a.uid=? AND created>=? AND action NOT IN ('prefs','') AND action NOT LIKE '%Upload'
+      ORDER BY a.rowid DESC LIMIT 500")?;
     data["records"] = Value::Array(
         s.query_map(params![uid, now() - 30 * 86400], |r| {
             let undo = r
                 .get::<_, Option<String>>(2)?
                 .and_then(|s| serde_json::from_str::<Value>(&s).ok());
-            Ok(json!({"action":r.get::<_,String>(0)?,"created":r.get::<_,i64>(1)?,"undo":undo}))
+            Ok(json!({"action":r.get::<_,String>(0)?,"created":r.get::<_,i64>(1)?,"undo":undo,"node":r.get::<_,Option<i64>>(3)?,"name":r.get::<_,Option<String>>(4)?,"count":r.get::<_,Option<i64>>(5)?,"message":r.get::<_,Option<String>>(6)?,"success":r.get::<_,Option<bool>>(7)?.unwrap_or(true)}))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?,
     );
     if admin {
         data["admin"] = admin::state(c, root)?;
+        data["admin"]["ops"] = operations::state(c, root)?;
     }
     Ok(data)
 }
