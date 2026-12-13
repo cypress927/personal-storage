@@ -8,6 +8,10 @@ A single Rust executable includes SQLite, the web interface and offline OCR for 
 
 [Quick start](#quick-start) · [Photos](#photo-library) · [Search](#search) · [Uploads and quota](#uploads-and-quota) · [Backup and recovery](#migration-and-recovery) · [Development](#development-and-testing)
 
+![My Files with a photo selected. The details panel shows a preview, version sizes, sharing status, description and tags.](docs/screenshots/files.png)
+
+The screenshots show the Simplified Chinese interface with a demo account and [sample photos](docs/screenshots/README.md).
+
 ## Quick start
 
 If you already have the executable, skip to [Running the server](#running-the-server). To build from source, install Python 3.9 or newer, a recent stable Rust toolchain with Cargo, and a C compiler. The first build fetches the dependencies pinned in `Cargo.lock`.
@@ -57,6 +61,8 @@ On short screens or at high zoom, scroll through the toolbar, file list and stat
 Preview support for images, audio, video, PDFs and text depends on your browser. Browser folder uploads rely on relative paths and skip empty folders. ZIP downloads preserve empty folders already in the drive. Your browser manages local downloads and exported copies.
 
 ## Photo library
+
+![Ten photos grouped by capture month, with controls for favorites and batch selection.](docs/screenshots/photos.jpg)
 
 **Where photos go.** Images you import or file by month in **My Files** (我的文件) stay in folders. To add pictures to the separate library, open **Photos → Upload photos** (照片空间 → 上传照片) or drag them into Photos. The server checks the file header and dimensions for JPEG, PNG, WebP, GIF, BMP, HEIC and HEIF images. Photos can share a filename and still have separate identities.
 
@@ -119,6 +125,8 @@ In **Admin → Photo indexes**, click **Refresh model status** (刷新模型状�
 - Select files, preview conflicts and skip or number duplicates before importing. Verified files enter the regular upload flow. Historical versions become separate files. Existing originals stay intact. Import leaves out version relationships, original tags and descriptions, and account settings. To preserve the full instance, use a full backup or move the entire installation directory.
 
 ## Search
+
+![A search for 秋色 (autumn colors) across both spaces highlights matches in an album name, filenames and the text of a field note.](docs/screenshots/search.png)
 
 The top search box normally searches active items in both spaces. Searching from Photos or Trash starts in that space or view. Above the results, change the space, choose active items, trashed items or both, or narrow the search to a folder and its subfolders or a specific album.
 
