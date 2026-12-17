@@ -15,6 +15,9 @@ import time
 from urllib.parse import urlencode
 import zipfile
 
+if not __debug__:
+    raise SystemExit("接口测试依赖断言，请移除 -O 或 PYTHONOPTIMIZE 后重试")
+
 
 WORK = Path(__file__).resolve().parents[1] / ".work"
 CONTENT = "同一份文件，独立的逻辑副本".encode() + bytes(range(256))

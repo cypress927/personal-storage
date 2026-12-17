@@ -2,6 +2,7 @@
 """Local, native builds of cloud-drive. Requires Python 3.9+ and Cargo."""
 
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -64,24 +65,40 @@ def lock(handle):
         raise ValueError("另一个仓库任务正在运行或无法取得锁，请稍后重试") from exc
 
 
+@contextmanager
+def repository_lock():
+    ensure(WORK)
+    guard = WORK / "repo.lock"
+    validate(guard, False)
+    with guard.open("a+b") as handle:
+        lock(handle)
+        yield
+
+
+def check_clean_target():
+    """Both cleanup entry points must protect data created by cargo run."""
+    if not validate(TARGET, True):
+        return False
+
+    def stop(error):
+        raise error
+
+    for parent, dirs, files in os.walk(TARGET, onerror=stop):
+        for child in dirs:
+            path = Path(parent) / child
+            if child.casefold() == "data":
+                raise ValueError(f"编译目录内有数据目录，请先停机并迁出 {path}")
+            validate(path, True)
+        for child in files:
+            validate(Path(parent) / child, False)
+    return True
+
+
 def clean():
-    # Someone may have launched a binary in either the Cargo output tree or
-    # dist. Never recurse into dist, and fail closed on data inside target.
+    # Check both targets before removing anything. Never recurse into dist.
     executable = DIST / PROGRAM
     published = validate(DIST, True) and validate(executable, False)
-    compiled = validate(TARGET, True)
-    if compiled:
-        def stop(error):
-            raise error
-
-        for parent, dirs, files in os.walk(TARGET, onerror=stop):
-            for child in dirs:
-                path = Path(parent) / child
-                if child.casefold() == "data":
-                    raise ValueError(f"编译目录内有数据目录，请先停机并迁出 {path}")
-                validate(path, True)
-            for child in files:
-                validate(Path(parent) / child, False)
+    compiled = check_clean_target()
     if published:
         executable.unlink()
     if compiled:
@@ -113,7 +130,7 @@ def clean_cache():
     print("已清理 Cargo 仓库缓存和 V8 静态库缓存，保留编译产物、运行数据和照片模型。")
 
 
-def build_environment():
+def build_environment(toolchain=None):
     home, cache, temp = WORK / "home", WORK / "cache", WORK / "tmp"
     for path in (home, cache, temp, WORK / "cargo", cache / "clang"):
         ensure(path)
@@ -123,7 +140,12 @@ def build_environment():
     search = [env.get("PATH", ""), str(cargo_bin)]
     # Bypass rustup's proxy if there is just one installed stable toolchain.
     stable = list((rustup / "toolchains").glob("stable-*/bin"))
-    if len(stable) == 1:
+    if toolchain:
+        # A +toolchain argument needs rustup's Cargo proxy. rustc -vV must
+        # also select this toolchain when looking up the matching V8 archive.
+        env["RUSTUP_TOOLCHAIN"] = toolchain
+        search.reverse()
+    elif len(stable) == 1:
         search.insert(0, str(stable[0]))
     env.update(
         PATH=os.pathsep.join(search), RUSTUP_HOME=str(rustup),
@@ -170,17 +192,24 @@ def verified_archive(path, size, digest):
     return h.hexdigest() == digest
 
 
+def locked_version(package):
+    """Read Cargo's generated package header without requiring Python 3.11's tomllib."""
+    lockfile = ROOT / "Cargo.lock"
+    if not lockfile.is_file():
+        return None
+    header = rf'^\[\[package\]\]\nname = "{re.escape(package)}"\nversion = "([^"]+)"$'
+    match = re.search(header, lockfile.read_text(encoding="utf-8"), re.M)
+    return match[1] if match else None
+
+
 def prepare_runtime(env, offline):
     # cargo fetch only obtains the crate. The V8 build script separately downloads
     # an archive into target, which clean deletes. Pin a verified copy outside target.
-    lockfile = ROOT / "Cargo.lock"
-    if not lockfile.is_file():
-        return  # Cargo --locked will report the missing lockfile.
-    v8 = re.search(r'^name = "v8"\nversion = "([^"]+)"$', lockfile.read_text(encoding="utf-8"), re.M)
+    v8 = locked_version("v8")
     if not v8:
         return
     version, name, size, digest = runtime_asset(host_target(env))
-    if version != v8[1]:
+    if version != v8:
         raise ValueError("V8 版本与 Cargo.lock 不一致，请同步 tools/v8.json 的版本和校验值")
     cache = WORK / "cargo/.rusty_v8"
     ensure(cache)
@@ -211,19 +240,38 @@ def prepare_runtime(env, offline):
     print(f"V8 静态库校验通过 · {dest}", flush=True)
 
 
+def cargo_subcommand(command):
+    # Only inspect global options. A test filter or an argument to the
+    # application (e.g. cargo test clean) is not a Cargo subcommand.
+    args = iter(command[1:])
+    for arg in args:
+        if arg in ("--color", "--config", "--explain") or re.fullmatch(r"-[vq]*[CZ]", arg):
+            next(args, None)
+        elif not arg.startswith(("-", "+")):
+            return arg
+    return None
+
+
 def development_cargo(command):
-    """Keep the Unix development shortcut on the same verified V8 cache."""
-    ensure(WORK)
-    guard = WORK / "repo.lock"
-    validate(guard, False)
-    with guard.open("a+b") as handle:
-        lock(handle)
-        validate(TARGET, True)
-        env = build_environment()
-        options = command[:command.index("--")] if "--" in command else command
-        offline = ("--offline" in options or "--frozen" in options
-                   or env.get("CARGO_NET_OFFLINE", "").lower() in ("true", "1"))
-        prepare_runtime(env, offline)
+    """Serialize Cargo with repo.py, including commands that don't need V8."""
+    with repository_lock():
+        action = cargo_subcommand(command)
+        if action == "clean":
+            check_clean_target()
+            if any(arg.split("=", 1)[0] in ("--target-dir", "--config") for arg in command):
+                raise ValueError("清理仅检查仓库的 .work/target/，请移除 --target-dir 或 --config 后重试")
+        if action in ("run", "r"):
+            print("应用会在程序旁创建 data/。请勿将长期使用的数据留在 .work/target/ 中。", file=sys.stderr)
+        if action != "clean":
+            validate(TARGET, True)
+        toolchain = command[1][1:] if len(command) > 1 and command[1].startswith("+") else None
+        env = build_environment(toolchain)
+        if action in ("build", "b", "clippy", "check", "c", "test", "t", "run", "r",
+                      "doc", "d", "bench", "rustc"):
+            options = command[:command.index("--")] if "--" in command else command
+            offline = ("--offline" in options or "--frozen" in options
+                       or env.get("CARGO_NET_OFFLINE", "").lower() in ("true", "1"))
+            prepare_runtime(env, offline)
         return subprocess.run(command, cwd=ROOT, env=env).returncode
 
 
@@ -245,16 +293,25 @@ def publish(profile):
     guide()
 
 
+def project_version():
+    manifest = ROOT / "Cargo.toml"
+    if not manifest.is_file():
+        return None
+    package = manifest.read_text(encoding="utf-8").split("[dependencies]")[0]
+    match = re.search(r'^version\s*=\s*"([^"]+)"', package, re.M)
+    return match[1] if match else None
+
+
 def docs(check):
     """Regenerate the self-contained preview without touching runtime data."""
     directory = ROOT / "docs"
     validate(directory, True)
     out = directory / "网盘设计方案.html"
-    manifest = (ROOT / "Cargo.toml").read_text(encoding="utf-8").split("[dependencies]")[0]
-    match = re.search(r'^version\s*=\s*"([^"]+)"', manifest, re.M)
-    if not match:
+    version = project_version()
+    if not version:
         raise ValueError("无法读取 Cargo.toml 的版本号")
-    version = match[1]
+    if locked_version("cloud-drive") != version:
+        raise ValueError(f"请将 Cargo.lock 中 cloud-drive 的版本号同步至 {version}")
     for path in (ROOT / "README.md", ROOT / "README.en.md", ROOT / "web/index.html", directory / "构建.md"):
         text = path.read_text(encoding="utf-8")
         target = text.partition("\n")[0] if path.suffix == ".md" else text
@@ -285,6 +342,8 @@ def verify(args):
     docs(check=True)
     clean()
     env = build_environment()
+    # The API tests rely on assert for both requests and result checks.
+    env.pop("PYTHONOPTIMIZE", None)
     prepare_runtime(env, args.offline)
     env["PROFILE"] = "release"
     locked = ["--locked"] + (["--offline"] if args.offline else [])
@@ -380,11 +439,7 @@ def execute(argv):
     if args.action == "guide":
         guide()
         return 0
-    ensure(WORK)
-    guard = WORK / "repo.lock"
-    validate(guard, False)
-    with guard.open("a+b") as handle:
-        lock(handle)
+    with repository_lock():
         if args.action == "doctor":
             return doctor()
         if args.action == "clean-cache":
@@ -510,10 +565,9 @@ def plan(argv):
 
 
 def interactive():
-    manifest = (ROOT / "Cargo.toml")
-    release = re.search(r'^version\s*=\s*"([^"]+)"', manifest.read_text(encoding="utf-8"), re.M) if manifest.is_file() else None
+    release = project_version() or "版本未知"
     while True:
-        print(f"\nPersonal Storage · {release[1] if release else '版本未知'} · 仓库工具 · {platform.system()} {platform.machine()}\n{ROOT}")
+        print(f"\nPersonal Storage · {release} · 仓库工具 · {platform.system()} {platform.machine()}\n{ROOT}")
         print("编译产物", DIST / PROGRAM, "（已存在）" if (DIST / PROGRAM).is_file() else "（尚未构建）")
         print("首次使用建议选 3 检查环境，再选 1 构建。构建后选 11 可随时查看运行说明。")
         for number, (title, _) in MENU.items():

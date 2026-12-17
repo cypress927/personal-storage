@@ -177,15 +177,63 @@ class RepositoryTests(unittest.TestCase):
 
     def test_dev_cargo_reuses_verified_archive_even_offline(self):
         write(self.output)
-        cmd = ["cargo", "clippy", "--offline", "--", "-D", "warnings"]
-        with patch.object(self.repo, "prepare_runtime") as prepare, \
-             patch.object(self.repo.subprocess, "run") as run:
-            run.return_value.returncode = 0
-            self.assertEqual(self.repo.development_cargo(cmd), 0)
-            env = run.call_args.kwargs["env"]
-            prepare.assert_called_once_with(env, True)
-            self.assertEqual(run.call_args.args[0], cmd)
+        for cmd in (["cargo", "clippy", "--offline", "--", "-D", "warnings"],
+                    ["cargo", "+stable", "--frozen", "test", "clean"]):
+            with self.subTest(cmd=cmd), patch.object(self.repo, "prepare_runtime") as prepare, \
+                 patch.object(self.repo.subprocess, "run") as run:
+                run.return_value.returncode = 0
+                self.assertEqual(self.repo.development_cargo(cmd), 0)
+                env = run.call_args.kwargs["env"]
+                prepare.assert_called_once_with(env, True)
+                self.assertEqual(run.call_args.args[0], cmd)
+                if "+stable" in cmd:
+                    self.assertEqual(env["RUSTUP_TOOLCHAIN"], "stable")
         self.assertEqual(self.output.read_bytes(), b"keep")
+
+    @unittest.skipIf(os.name == "nt", "dev 是 Unix 开发脚本")
+    def test_dev_cargo_guards_cleanup_and_shares_repository_lock(self):
+        # Exercise the actual shell dispatcher with a stub, never the host's Cargo.
+        dev = write(self.root / "dev", (REPO / "dev").read_bytes())
+        cargo = write(self.scratch / ".cargo/bin/cargo", b'#!/bin/sh\necho "stub cargo $@"\n')
+        cargo.chmod(0o755)
+        env = dict(os.environ, PATH=str(cargo.parent) + os.pathsep + os.environ["PATH"],
+                   HOME=str(self.scratch), CARGO_HOME=str(cargo.parent.parent),
+                   RUSTUP_HOME=str(self.scratch / "rustup"), PYTHONIOENCODING="utf-8")
+
+        def invoke(*args):
+            return subprocess.run(["sh", str(dev), "cargo", *args], cwd=self.scratch, env=env,
+                                  capture_output=True, encoding="utf-8", timeout=10)
+
+        write(self.output)
+        database = write(self.repo.TARGET / "debug/data/state/drive.sqlite3")
+        for args in (["clean"], ["+stable", "--offline", "clean", "-p", "cloud-drive"],
+                     ["+nightly", "-vZ", "unstable-options", "-C", ".", "clean"],
+                     ["--color", "never", "--config", "net.offline=true", "clean"]):
+            with self.subTest(args=args):
+                result = invoke(*args)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(str(database.parent.parent), result.stderr)
+                self.assertNotIn("stub cargo", result.stdout)
+                self.assertEqual(self.output.read_bytes(), b"keep")
+                self.assertEqual(database.read_bytes(), b"keep")
+        shutil.rmtree(database.parent.parent)
+        for args in (["clean", "--target-dir", "data"], ["--config=build.target-dir='data'", "clean"]):
+            result = invoke(*args)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertNotIn("stub cargo", result.stdout)
+        result = invoke("+stable", "clean", "-p", "cloud-drive")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("stub cargo +stable clean -p cloud-drive", result.stdout)
+        self.assertEqual(self.output.read_bytes(), b"keep")
+        with self.repo.repository_lock():
+            result = invoke("+stable", "fmt", "--check")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("锁", result.stderr)
+            self.assertNotIn("stub cargo", result.stdout)
+        result = invoke("run", "--", "clean")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(".work/target/", result.stderr)
+        self.assertIn("stub cargo run -- clean", result.stdout)
 
     def test_v8_link_asset_and_pinned_cache(self):
         write(self.root / "Cargo.lock", b'[[package]]\nname = "v8"\nversion = "1"\n')
@@ -266,7 +314,7 @@ class RepositoryTests(unittest.TestCase):
         self.assertEqual(list((self.repo.WORK / "tmp").iterdir()), [])
 
     def copy_docs(self):
-        files = ["Cargo.toml", "README.md", "README.en.md", "web/index.html", "tools/design.py",
+        files = ["Cargo.toml", "Cargo.lock", "README.md", "README.en.md", "web/index.html", "tools/design.py",
                  "docs/网盘设计方案.md", "docs/构建.md", "docs/design.css"]
         files.extend(path.relative_to(REPO) for path in (REPO / "docs").glob("*.svg"))
         for name in files:
@@ -321,6 +369,24 @@ class RepositoryTests(unittest.TestCase):
                 finally:
                     path.write_text(text, encoding="utf-8")
 
+    def test_lockfile_mismatch_stops_before_docs_write_or_verify_cleanup(self):
+        output = self.copy_docs()
+        self.assertEqual(self.invoke("docs"), 0)
+        original = output.read_bytes()
+        write(self.stale)
+        write(self.output)
+        lock = self.root / "Cargo.lock"
+        header = f'name = "cloud-drive"\nversion = "{self.version}"'
+        text = lock.read_text(encoding="utf-8")
+        self.assertIn(header, text)
+        lock.write_text(text.replace(header, header[:-1] + '-rc.1"'), encoding="utf-8")
+        for args in (["docs"], ["docs", "--check"], ["verify", "--offline"]):
+            with self.subTest(args=args), self.assertRaisesRegex(ValueError, r"Cargo\.lock.*cloud-drive"):
+                self.invoke(*args)
+        self.assertEqual(output.read_bytes(), original)
+        self.assertEqual(self.stale.read_bytes(), b"keep")
+        self.assertEqual(self.output.read_bytes(), b"keep")
+
     def test_verify_publishes_only_after_tests_pass(self):
         output = self.copy_docs()
         write(self.stale)
@@ -337,13 +403,15 @@ class RepositoryTests(unittest.TestCase):
             def process(cmd, *, cwd, env):
                 self.assertEqual(Path(cwd), self.root)
                 self.assertEqual(env["PROFILE"], "release")
+                self.assertNotIn("PYTHONOPTIMIZE", env)
                 self.assertFalse(self.output.exists())
                 commands.append(cmd)
                 if cmd[:2] == ["cargo", "build"]:
                     return self.fake_compiler()(cmd, cwd=cwd, env=env)
                 return subprocess.CompletedProcess(cmd, failure if "tests/ops.py" in cmd else 0)
 
-            self.assertEqual(self.invoke("verify", "--offline", "--ui", compiler=process), failure)
+            with patch.dict(os.environ, PYTHONOPTIMIZE="2"), patch.object(self.repo, "prepare_runtime"):
+                self.assertEqual(self.invoke("verify", "--offline", "--ui", compiler=process), failure)
             self.assertTrue(any(cmd[:2] == ["cargo", "build"] for cmd in commands))
             if failure:
                 self.assertIn("tests/ops.py", commands[-1])
