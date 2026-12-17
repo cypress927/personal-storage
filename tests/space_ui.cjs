@@ -16,6 +16,22 @@ module.exports=async({page,btn,nav,dialog,url})=>{
     await btn(label,dialog).click();
     await dialog.waitFor({state:"hidden"});
   };
+  // A new archive directory must not inherit matching names from Photos.
+  // One image matches its namesake byte for byte, the other only by name.
+  const original=await page.request.get(url+"/api/download?version="+photo.current);
+  assert(original.ok());
+  const buffer=await original.body();
+  await btn("增量导入与照片归档").click();
+  const picker=page.waitForEvent("filechooser");
+  await btn("选择照片",dialog).click();
+  await (await picker).setFiles([first,name].map(name=>({name,mimeType:"image/png",buffer})));
+  const months=dialog.getByLabel("指定归档月份");
+  for(const i of [0,1])await months.nth(i).fill("2025-05");
+  await btn("开始上传 2 项",dialog).waitFor();
+  assert.equal(await dialog.locator(".lib-row",{hasText:"内容重复"}).count(),2);
+  assert.equal(await dialog.getByLabel(/作为原文件的新版本/).count(),0);
+  await btn("关闭",dialog).last().click();
+
   await search.fill(name);
   await result.nth(1).waitFor();
   assert.equal(await result.locator("mark").count(),2);

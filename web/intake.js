@@ -59,6 +59,8 @@
           files.set(n.parent+'/'+n.name,n);
           if(n.hash)content.add(n.hash)
         }
+        // A missing directory has no children yet. Parent -1 is the photo library.
+        const lookup=(dir,name)=>dir===null?undefined:files.get(dir+'/'+name);
         const included=new Set(),rows=[];
         let unchanged=0,duplicates=0,bytes=0;
         for(const r of this.records){
@@ -67,11 +69,11 @@
           if(path)for(const part of path.split('/')){
             prefix=prefix?prefix+'/'+part:part;
             if(dirs.has(prefix)){dir=dirs.get(prefix);continue}
-            const hit=files.get(dir+'/'+part);
+            const hit=lookup(dir,part);
             if(hit&&!hit.folder){blocked=true;break}
-            dir=hit?.id||-1;dirs.set(prefix,dir)
+            dir=hit?.id??null;dirs.set(prefix,dir)
           }
-          const old=files.get(dir+'/'+r.file.name),missing=this.mode==='photos'&&!r.month;
+          const old=lookup(dir,r.file.name),missing=this.mode==='photos'&&!r.month;
           if(!blocked&&!missing&&old?.hash===r.hash){unchanged++;continue}
           const dup=content.has(r.hash);
           const unique=path+'/'+r.file.name;

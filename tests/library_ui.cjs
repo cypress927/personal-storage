@@ -79,6 +79,29 @@ module.exports=async ({page,btn,nav,dialog,url,shot})=>{
   await dialog.getByText("2022/04/without-date.png",{exact:false}).waitFor();
   await shot("import");
   await btn("关闭",dialog).last().click();
+
+  // Favorites can show a directory and its descendants in the same list.
+  const favorite=async name=>{
+    await btn(name+" 更多").click();
+    await btn("收藏",dialog).click();
+    await page.locator(".feedback",{hasText:"已收藏"}).getByText(name,{exact:true}).waitFor();
+  };
+  await favorite(pair[0].name);
+  assert(await page.getByLabel("选择 "+pair[0].name,{exact:true}).isChecked());
+  await nav("我的文件");
+  await favorite("整理测试");
+  await nav("收藏");
+  await page.getByLabel("选择 "+pair[0].name,{exact:true}).check();
+  await page.getByLabel("选择 整理测试",{exact:true}).check();
+  await btn("移入回收站",page.locator(".toolbar")).click();
+  assert.deepEqual(await dialog.locator(".chosen li").allTextContents(),["整理测试"]);
+  await btn("取消",dialog).click();
+  await btn(pair[0].name+" 更多").click();
+  await btn("取消收藏",dialog).click();
+  await page.locator(".feedback",{hasText:"已取消收藏"}).waitFor();
+  assert.equal(await page.locator(".toolbar .selection").count(),0);
+  assert.equal(await page.getByLabel("全选",{exact:true}).isChecked(),false);
+
   await nav("空间");
   await btn("设置规则").click();await dialog.locator("input[type=checkbox]").first().check();
   await dialog.getByLabel(/我已核对清单/).check();

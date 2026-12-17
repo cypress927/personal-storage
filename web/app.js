@@ -181,7 +181,14 @@ const app=Vue.createApp({
         for(const id of files.keys())if(!active.has(id)&&!this.running[id])files.delete(id);
         for(const id of Object.keys(this.taskErrors))if(!active.has(+id))delete this.taskErrors[id];
         if(this.folder&&(!this.map[this.folder]||this.map[this.folder].trash)){this.folder=0;this.selection=[];}
-        this.selection=this.selection.filter(id=>this.map[id]&&(this.searching||(this.page==='trash'?!!this.map[id].trash:!this.map[id].trash)))
+        // Search reconciles its selection in findMatches once results arrive.
+        if(this.selection.length&&this.browser&&!this.searching){
+          const visible=new Set(this.rows.map(f=>f.id));
+          this.selection=this.selection.filter(id=>visible.has(id));
+          if(!this.selection.length)this.mobileDetail=false
+        }else{
+          this.selection=this.selection.filter(id=>this.map[id]&&(this.searching||!this.map[id].trash))
+        }
       } catch(e){if(seq!==this.readSequence)return this.latestRead;this.error=e.message;}
     },
     async login(){
@@ -324,7 +331,7 @@ const app=Vue.createApp({
       const f=item||this.selected;
       this.mode=mode;this.modalError='';this.target=f;
       const items=mode==='purgeAll'?this.rows.slice():mode==='saveUpload'?[]:this.selection.map(id=>this.map[id]).filter(Boolean);
-      if(this.searching&&['trash','move','copy'].includes(mode)){
+      if(items.length>1&&['trash','move','copy'].includes(mode)){
         const chosen=new Set(items.map(i=>i.id));
         for(let i=items.length-1;i>=0;i--)if(this.ancestors(items[i].parent).some(p=>chosen.has(p.id)))items.splice(i,1);
       }
