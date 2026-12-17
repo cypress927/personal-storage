@@ -77,7 +77,7 @@ class RepositoryTests(unittest.TestCase):
             finally:
                 if compiler is None:
                     run.assert_not_called()
-                elif args and args[0] == "verify":
+                elif args and (args[0] == "verify" or "--all" in args or "--ui" in args):
                     run.assert_called()
                 else:
                     run.assert_called_once()
@@ -124,6 +124,18 @@ class RepositoryTests(unittest.TestCase):
         with patch("builtins.input", side_effect=["1", "2", "1", "0"]):
             self.assertEqual(self.invoke(compiler=self.fake_compiler()), 0)
         self.assertEqual(self.output.read_bytes(), b"release")
+
+    def test_menu_keeps_rust_tests_and_offers_incremental_suite(self):
+        for number, keys, expected in (
+            ("5", ["2", "1"], ["test", "--offline"]),
+            ("6", ["1", "2", "1"], ["verify", "--offline"]),
+            ("13", ["1", "1", "1"], ["test", "--all"]),
+            ("13", ["2", "2", "1"], ["test", "--all", "--ui", "--offline"]),
+            ("13", ["0"], []),
+        ):
+            with self.subTest(number=number, keys=keys), patch("builtins.input", side_effect=keys), \
+                    redirect_stdout(io.StringIO()):
+                self.assertEqual(self.repo.plan(self.repo.MENU[number][1]), expected)
 
     def test_interactive_models_target_and_cancel(self):
         for keys, args in ((["1", "1", "2", "1"], ["models", "verify", "clip", "--dist"]),
@@ -380,12 +392,77 @@ class RepositoryTests(unittest.TestCase):
         text = lock.read_text(encoding="utf-8")
         self.assertIn(header, text)
         lock.write_text(text.replace(header, header[:-1] + '-rc.1"'), encoding="utf-8")
-        for args in (["docs"], ["docs", "--check"], ["verify", "--offline"]):
+        for args in (["docs"], ["docs", "--check"], ["verify", "--offline"], ["test", "--all"]):
             with self.subTest(args=args), self.assertRaisesRegex(ValueError, r"Cargo\.lock.*cloud-drive"):
                 self.invoke(*args)
         self.assertEqual(output.read_bytes(), original)
         self.assertEqual(self.stale.read_bytes(), b"keep")
         self.assertEqual(self.output.read_bytes(), b"keep")
+
+    def test_default_test_only_runs_rust(self):
+        self.protected.extend([write(self.stale), write(self.output)])
+
+        def process(cmd, *, cwd, env):
+            self.assertEqual(cmd, ["cargo", "test", "--locked", "--offline"])
+            return subprocess.CompletedProcess(cmd, 0)
+
+        self.assertEqual(self.invoke("test", "--offline", compiler=process), 0)
+
+    def test_all_reuses_build_tree_and_never_publishes(self):
+        self.protected.extend([write(self.stale), write(self.output)])
+        binary = self.repo.TARGET / "release" / self.repo.PROGRAM
+        for options, failure in (
+            (["--all", "--offline"], None),
+            (["--ui"], None),
+            (["--all", "--ui", "--offline"], "tests/ops.py"),
+            (["--all"], "build"),
+        ):
+            commands = []
+            write(binary, b"previous")
+
+            def process(cmd, *, cwd, env):
+                self.assertEqual(Path(cwd), self.root)
+                self.assertEqual(env["PROFILE"], "release")
+                self.assertEqual(Path(env["CARGO_TARGET_DIR"]), self.repo.TARGET)
+                self.assertNotIn("PYTHONOPTIMIZE", env)
+                self.assertEqual(self.output.read_bytes(), b"keep")
+                self.assertEqual(self.stale.read_bytes(), b"keep")
+                commands.append(cmd)
+                if cmd[0] == "cargo" and cmd[1] != "fmt":
+                    self.assertIn("--release", cmd)
+                    self.assertIn("--locked", cmd)
+                    self.assertEqual("--offline" in cmd, "--offline" in options)
+                if cmd[:2] == ["cargo", "build"]:
+                    self.assertEqual(binary.read_bytes(), b"previous")
+                    write(binary, b"rebuilt")
+                if cmd[0] != "cargo" and cmd[-1] != "tests/repo_check.py":
+                    self.assertEqual(binary.read_bytes(), b"rebuilt")
+                return subprocess.CompletedProcess(cmd, 32 if failure in cmd else 0)
+
+            with self.subTest(options=options), patch.dict(os.environ, PYTHONOPTIMIZE="2"), \
+                    patch.object(self.repo, "docs") as docs, patch.object(self.repo, "prepare_runtime") as prepare:
+                self.assertEqual(self.invoke("test", *options, compiler=process), 32 if failure else 0)
+                docs.assert_called_once_with(check=True)
+                self.assertEqual(prepare.call_args.args[1], "--offline" in options)
+                self.assertEqual(self.output.read_bytes(), b"keep")
+                if failure:
+                    self.assertIn(failure, commands[-1])
+                    continue
+                self.assertEqual([cmd[1] for cmd in commands if cmd[0] == "cargo"],
+                                 ["fmt", "build", "clippy", "test"])
+                self.assertIn(["cargo", "fmt", "--check"], commands)
+                self.assertEqual([cmd[-1] for cmd in commands if cmd[:2] == [sys.executable, "-B"]],
+                                 [f"tests/{name}.py" for name in (
+                                     "repo_check", "smoke", "library", "collections_check", "photos",
+                                     "live", "ops", "jobs", "background", "models_check")])
+                self.assertEqual(["node", "tests/ui.cjs"] in commands, "--ui" in options)
+
+    def test_incremental_test_rejects_profile_linked_to_dist(self):
+        self.protected.append(write(self.output))
+        self.repo.TARGET.mkdir()
+        self.symlink_if_allowed(self.repo.TARGET / "release", self.repo.DIST)
+        with patch.object(self.repo, "docs"), self.assertRaisesRegex(ValueError, "链接"):
+            self.invoke("test", "--all")
 
     def test_verify_publishes_only_after_tests_pass(self):
         output = self.copy_docs()

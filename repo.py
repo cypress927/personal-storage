@@ -338,9 +338,16 @@ def docs(check):
 
 
 def verify(args):
-    """Build first, then exercise the same executable that will be published."""
+    """Exercise the release build in .work. Only verify cleans and publishes."""
     docs(check=True)
-    clean()
+    publishing = args.action == "verify"
+    if publishing:
+        clean()
+    else:
+        # An incremental build must not follow a link into the published tree.
+        validate(TARGET, True)
+        validate(TARGET / "release", True)
+        validate(TARGET / "release" / PROGRAM, False)
     env = build_environment()
     # The API tests rely on assert for both requests and result checks.
     env.pop("PYTHONOPTIMIZE", None)
@@ -364,7 +371,10 @@ def verify(args):
         result = subprocess.run(cmd, cwd=ROOT, env=env)
         if result.returncode:
             return result.returncode
-    publish("release")
+    if publishing:
+        publish("release")
+    else:
+        print("全部测试通过，已保留 .work/ 中的编译产物，dist/ 保持原样。")
     return 0
 
 
@@ -421,7 +431,7 @@ def parse(argv):
     model.add_argument("--dist", action="store_true", help="选择 dist/models 而非根目录 models")
     document = actions.add_parser("docs", help="从设计文档和插图生成离线 HTML")
     document.add_argument("--check", action="store_true", help="只核对版本与文档，不更新文件")
-    for name, title in (("build", "清理并构建"), ("test", "运行 Rust 测试"),
+    for name, title in (("build", "清理并构建"), ("test", "运行 Rust 测试，加 --all 在 .work/ 内运行全套测试"),
                         ("verify", "核对文档，清理、构建、回归测试，通过后再发布"),
                         ("check", "检查全部目标"), ("fetch", "下载锁定的依赖")):
         command = actions.add_parser(name, help=title)
@@ -429,8 +439,12 @@ def parse(argv):
             command.add_argument("--offline", action="store_true", help="仅使用本地依赖")
         if name == "build":
             command.add_argument("--debug", action="store_true", help="构建调试版")
-        if name == "verify":
-            command.add_argument("--ui", action="store_true", help="同时运行 Playwright 浏览器回归")
+        if name == "test":
+            command.add_argument("--all", action="store_true",
+                                 help="检查文档，增量构建发布版并运行全套测试，保留 dist/")
+        if name in ("test", "verify"):
+            command.add_argument("--ui", action="store_true",
+                                 help="增加 Playwright 浏览器回归" + ("，包含 --all" if name == "test" else ""))
     return parser.parse_args(argv)
 
 
@@ -453,7 +467,7 @@ def execute(argv):
         if args.action == "docs":
             docs(args.check)
             return 0
-        if args.action == "verify":
+        if args.action == "verify" or (args.action == "test" and (args.all or args.ui)):
             return verify(args)
         if args.action in ("clean", "build"):
             clean()
@@ -490,6 +504,7 @@ MENU = {
     "10": ("更新或检查离线文档", ["docs"]),
     "11": ("启动、停机、升级与清理说明", ["guide"]),
     "12": ("检查编译目标", ["check"]),
+    "13": ("增量构建并运行全套测试（保留 dist/）", ["test", "--all"]),
 }
 
 
@@ -533,9 +548,12 @@ def plan(argv):
             return []
         if mode == "1":
             args.append("--check")
-    elif action == "verify":
-        scope = choose("完整验证会检查文档、编译、代码规范、Rust 和接口测试，全部通过后发布。",
-                       {"1": "完整验证", "2": "增加界面测试（需 Node、Playwright 和 Chromium）"})
+    elif action == "verify" or "--all" in args:
+        print("检查文档与代码规范，在 .work/ 中构建发布版，运行仓库工具、Rust 和接口测试。")
+        if action == "test":
+            print("复用现有编译产物，测试成功或失败都保留 dist/ 中的程序。")
+        scope = choose("选择测试范围",
+                       {"1": "运行全套测试", "2": "增加界面测试（需 Node、Playwright 和 Chromium）"})
         if scope == "0":
             return []
         if scope == "2":
