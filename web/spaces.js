@@ -37,8 +37,8 @@
         this.startFilter()
       },
       goTrash(space='all'){this.go('trash');this.trashScope=space;history.replaceState({...history.state,trashScope:space},'')},
-      photoReports(){this.go('library');this.photoTools='reports'},
-      photoSmart(){this.go('library');this.photoTools='smart'},
+      photoReports(){this.goSection('library','reports')},
+      photoSmart(){this.goSection('library','smart')},
       pickPhotos(){const input=this.$refs.photoPicker;input.value='';input.click()},
       addPhotos(batch){
         if(!batch.length)return;
@@ -56,18 +56,32 @@
   const slot=(kind,title,accept)=>({kind,title,accept,file:null,id:0,key:uid()});
   window.SpaceDialog={
     props:['drive'],
-    data:()=>({mode:'',items:[],slots:[],parent:0,busy:false,error:'',snapshot:null,step:''}),
+    data:()=>({mode:'',items:[],slots:[],parent:0,busy:false,error:'',snapshot:null,step:'',pairIntent:null}),
     computed:{
       d(){return this.drive},
       toPhotos(){return !this.items[0]?.photo},
       title(){return this.mode==='live'?'添加实况照片':(this.mode==='copy'?'复制':'移动')+'到'+(this.toPhotos?'照片空间':'文件空间')},
       amount(){return this.mode==='live'?this.slots.reduce((n,s)=>n+(this.part(s)?.size||0),0):this.items.reduce((n,f)=>n+f.size,0)},
       extra(){return this.mode==='live'?this.slots.reduce((n,s)=>n+(!s.id&&s.file?s.file.size:0),0):this.mode==='copy'?this.amount:0},
+      completedParts(){return this.slots.filter(s=>s.id&&this.part(s)?.status==='ready').length},
+      staged(){return this.slots.some(s=>s.id)},
+      unavailable(){return this.slots.some(s=>!this.part(s))&&!this.pairIntent},
+      impact(){
+        const related=this.items.filter(n=>n.photo);
+        return [
+          ['已加入相册',p=>p.albums.length],
+          ['有人物标记',p=>p.faces?.length||p.people.length],
+          ['已修正时间或地点',p=>p.takenManual||p.locationManual]
+        ].map(([label,test])=>[label,related.filter(n=>test(n.photo)).length])
+          .filter(([,count])=>count).map(([label,count])=>count+' 张'+label).join(' · ')
+      },
       conflicts(){
+        if(!this.items.length)return [];
         const used=new Set(this.d.s.nodes.filter(n=>!n.trash&&n.parent===this.parent).map(n=>n.name));
+        const history=new Set(this.d.s.versions.filter(v=>this.snapshot[v.node]?.current!==v.id).map(v=>v.node));
         return this.items.map(f=>{
           if(f.live)return '实况照片需一起打包下载两份原件，无法跨空间转移。';
-          if(this.mode==='move'&&f.history)return '含历史版本，请改用复制当前版本。';
+          if(this.mode==='move'&&history.has(f.id))return '含历史版本，请改用复制当前版本。';
           if(this.d.map[f.id]?.rev!==f.rev)return '原件有变动，请重新选择。';
           if(!this.toPhotos&&used.has(f.name))return '目标文件夹同名，请改名或换位置。';
           used.add(f.name);return ''
@@ -79,7 +93,8 @@
         Object.assign(this,{mode,error:'',step:'',snapshot:this.d.map});
         this.$nextTick(()=>openDriveDialog(this.$refs.dialog))
       },
-      close(){if(!this.busy){this.$refs.dialog.close();this.items=[];this.slots=[];this.mode='';this.snapshot=null}},
+      close(){if(!this.busy){this.$refs.dialog.close();this.items=[];this.slots=[];this.mode='';this.snapshot=null;this.pairIntent=null}},
+      viewUploads(){this.close();this.d.goSection('tasks','uploads')},
       cross(op,nodes){
         this.items=nodes.map(f=>({...f,original:f.name}));
         this.parent=this.toPhotos?-1:0;this.open(op)
@@ -89,13 +104,17 @@
         if(t)this.slots[movies.test(t.name)?1:0].id=t.id;
         this.open('live')
       },
-      uidForSlot(){return uid()},
+      replace(s,file=null){
+        if(file)s.id=0;
+        Object.assign(s,{key:uid(),file});
+        this.pairIntent=null;this.error=''
+      },
       part(s){return s.id?this.d.uploadsById.get(s.id):s.file},
       waiting(s){return this.d.pending.filter(t=>t.status==='ready'&&t.parent===-1&&(s.kind==='image'?pictures:movies).test(t.name))},
       choose(s,e){
         const f=e.target.files[0];e.target.value='';if(!f)return;
         if(!(s.kind==='image'?pictures:movies).test(f.name)){this.error='请选择对应格式的'+s.title;return}
-        Object.assign(s,{id:0,key:uid(),file:f});this.error=''
+        this.replace(s,f)
       },
       async stage(s){
         this.step='正在处理'+s.title;
@@ -106,15 +125,22 @@
         }
         if(this.part(s)?.status==='uploading'&&s.file)await d.transferUpload(this.part(s),s.file);
         const t=this.part(s);
-        if(t?.status!=='ready')throw Error((t&&d.uploadIssue(t))||'请在“任务与记录”完成上传，或重新选择已校验的文件。');
+        if(t?.status!=='ready')throw Error((t&&d.uploadIssue(t))||'请在“上传空间”完成上传，或重新选择已校验的文件。');
         return {id:t.id,rev:t.rev}
+      },
+      async pair(){
+        // A refresh after a lost reply may already show both tasks as saved.
+        // Retry that exact pairing without staging or reserving either part again.
+        if(!this.pairIntent)this.pairIntent={action:'livePair',image:await this.stage(this.slots[0]),
+          video:await this.stage(this.slots[1]),confirm:true};
+        return this.pairIntent
       },
       async submit(){
         if(this.busy)return;
         this.busy=true;this.error='';
         const d=this.d,live=this.mode==='live';
         try{
-          const body=live?{action:'livePair',image:await this.stage(this.slots[0]),video:await this.stage(this.slots[1]),confirm:true}:
+          const body=live?await this.pair():
             {action:'photoTransfer',move:this.mode==='move',parent:this.parent,parentRev:this.snapshot[this.parent]?.rev||0,confirm:true,
               items:this.items.map(({id,rev,name})=>({id,rev,name}))};
           this.step='正在提交';
@@ -125,7 +151,7 @@
           if(live){d.go('photos');d.photoFocus=result.node}
           d.feedback(title+'已完成',result.count+' 项')
         }catch(e){
-          this.error=e.message+(live?' 可在“任务与记录”核对结果，已校验但未保存的文件可重新配对。':' 请核对当前状态后重试。');
+          this.error=e.message+(live?' 可直接重试，或在上传空间核对两份原件。':' 请核对当前状态后重试。');
           this.$nextTick(()=>this.$refs.error?.scrollIntoView({block:'nearest'}))
         }finally{this.busy=false;this.step=''}
       }
@@ -135,22 +161,37 @@
       <form v-if="mode" @submit.prevent="submit">
         <div class="line-between"><h2 id="space-title">{{title}}</h2><button type="button" class="icon-btn" aria-label="关闭" @click="close" :disabled="busy"><ic n="X"></ic></button></div>
         <template v-if="mode==='live'">
-          <p>选择同一张实况照片的两份原件，按你的选择配对。上传校验后一起保存，占用两份原件的配额。播放 HEIC 或 HEVC 取决于浏览器。</p>
+          <p>手动选取一张静态图和一段配套视频。两份原件校验后一起保存到照片空间，分别计入配额。</p>
+          <strong role="status">已校验 {{completedParts}} / 2 份原件</strong>
           <div v-for="s in slots" :key="s.kind" class="space-slot">
             <strong>{{s.title}} · {{s.kind==='image'?'JPEG、HEIC 等':'MOV、MP4'}}</strong>
             <label>选择本机{{s.title}}<input :disabled="busy" type="file" :accept="s.accept" @change="choose(s,$event)"></label>
             <label v-if="waiting(s).length">已校验的{{s.title}}
-              <select v-model.number="s.id" :disabled="busy" @change="s.file=null;s.key=uidForSlot()">
+              <select v-model.number="s.id" :disabled="busy" @change="replace(s)">
                 <option :value="0">选择本机文件</option>
                 <option v-for="t in waiting(s)" :value="t.id">#{{t.id}} · {{t.name}} · {{d.bytes(t.size)}}</option>
               </select>
             </label>
-            <span v-if="part(s)">{{part(s).name}} · {{d.bytes(part(s).size)}} {{s.id?d.status(part(s)):''}}</span>
+            <template v-if="part(s)">
+              <span>{{part(s).name}} · {{d.bytes(part(s).size)}} · {{s.id?d.status(part(s)):'等待上传'}}</span>
+              <template v-if="s.id&&part(s).status==='uploading'">
+                <progress :aria-label="s.title+'上传进度'" :max="part(s).size||1" :value="part(s).received"></progress>
+                <button type="button" v-if="d.running[s.id]&&part(s).received<part(s).size"
+                  @click="d.paused[s.id]=true" :disabled="d.paused[s.id]">{{d.paused[s.id]?'正在暂停…':'暂停上传'}}</button>
+              </template>
+            </template>
+            <small v-else>{{s.id?'原任务已不可用，请重新选择':'尚未选择'}}</small>
           </div>
+          <small>关闭或改选后，已上传的部分仍占用配额。可在上传空间继续、重新配对或放弃。HEIC 和 HEVC 的播放取决于浏览器。</small>
+          <button v-if="!busy&&(staged||error)" type="button" class="link" @click="viewUploads">查看上传空间</button>
         </template>
         <template v-else>
           <p v-if="mode==='copy'">仅复制当前原件、描述和标签。副本单独计入配额，原件与分享不变。</p>
-          <p v-else class="notice">移动保留描述、标签、收藏和现有分享，配额不变。{{toPhotos?'有历史版本的文件请改用复制。':'将永久移除该照片的相册关系、人物、拍摄信息修正和照片分析结果。'}}</p>
+          <template v-else>
+            <p class="notice">移动保留描述、标签、收藏和现有分享，配额不变。{{toPhotos?'有历史版本的文件请改用复制。':'将永久移除这些照片的相册关系、人物标记、拍摄信息修正和照片分析结果。'}}</p>
+            <strong v-if="impact">{{impact}}</strong>
+            <button v-if="!items.some(f=>f.live)" type="button" class="link" :disabled="busy" @click="mode='copy';error=''">改为复制并保留原件</button>
+          </template>
           <label v-if="!toPhotos">目标文件夹<select v-model.number="parent" :disabled="busy"><option :value="0">我的文件</option><option v-for="f in d.folders" :value="f.id">{{d.pathOf(f.id)}}</option></select></label>
           <label v-for="(f,i) in items" :key="f.id">{{f.original}} · {{d.bytes(f.size)}}
             <input required :disabled="busy" v-model="f.name" maxlength="255" aria-label="目标名称">
@@ -160,8 +201,8 @@
         <p>原件合计 {{d.bytes(amount)}} · 新增占用 {{d.bytes(extra)}} · 可用 {{d.bytes(d.free)}}</p>
         <p class="error" v-if="extra>d.free">配额不足，请释放空间后重试。</p>
         <p v-if="error" class="error" role="alert" ref="error">{{error}}</p>
-        <footer><button type="button" :disabled="busy" @click="close">取消</button>
-          <button class="btn primary" :disabled="busy||extra>d.free||conflicts.some(Boolean)||slots.some(s=>!part(s))">{{busy?step:mode==='live'?'确认配对并保存':'确认'+title}}</button></footer>
+        <footer><button type="button" :disabled="busy" @click="close">{{staged?'稍后处理':'取消'}}</button>
+          <button class="btn" :class="mode==='move'&&!toPhotos?'danger':'primary'" :disabled="busy||extra>d.free||conflicts.some(Boolean)||unavailable">{{busy?step:mode==='live'?'确认配对并保存':'确认'+title}}</button></footer>
       </form>
     </dialog>`
   }

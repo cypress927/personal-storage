@@ -40,6 +40,9 @@ module.exports = async ({page,btn,url})=>{
   await dlg.getByRole("checkbox",{name:"指定保留"}).check();
   await btn("保存版本设置",dlg).click();
   await dlg.locator(".version-note",{hasText:"初稿留档"}).waitFor();
+  await btn("分享此版本",dlg).last().click();
+  await btn("取消",dlg).click();
+  await dlg.locator(".version-note",{hasText:"初稿留档"}).waitFor();
   await btn("清理历史版本",dlg).click();
   await dlg.locator("input[type=number]").fill("0");
   await btn("预览清理",dlg).click();
@@ -59,6 +62,19 @@ module.exports = async ({page,btn,url})=>{
   await btn("分享管理",dlg).click();
   const shares=page.locator(".collection-shares");
   await shares.locator(".collection-due").first().waitFor();
+  const link=shares.locator(".collection-share").filter({hasText:b.name});
+  const filter=shares.getByLabel("分享状态",{exact:true});
+  await filter.selectOption("active");
+  await link.getByRole("checkbox").check();
+  await btn("暂停分享",link).click();
+  await link.waitFor({state:"hidden"});
+  await filter.selectOption("paused");
+  await link.waitFor();
+  assert(!await link.getByRole("checkbox").isChecked());
+  await btn("恢复分享",link).click();
+  await link.waitFor({state:"hidden"});
+  await filter.selectOption("all");
+  await link.waitFor();
   const visitor=await page.context().browser().newPage();
   try {
     visitor.setDefaultTimeout(5000);

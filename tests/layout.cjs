@@ -82,7 +82,8 @@ module.exports = async function ({page, btn, dialog, file}) {
   await resize(640,220);
   await checkDialog(dialog.getByRole("link",{name:"下载原件"}));
   await resize(783,322);
-  await btn("导出文件",toolbar).click();
+  await btn("更多",toolbar).click();
+  await btn("导出文件",dialog).click();
   await checkDialog(btn("生成导出包",dialog));
   await btn("分享链接",toolbar).click();
   await checkDialog(btn("创建分享链接",dialog));
@@ -92,7 +93,8 @@ module.exports = async function ({page, btn, dialog, file}) {
   await resize(320,240);
   await btn("高级搜索").click();
   await checkDialog(btn("应用筛选",dialog));
-  await btn("增量导入与照片归档").click();
+  await btn("导入方式").click();
+  await btn("增量导入与照片归档",dialog).click();
   await checkDialog(btn("关闭",dialog).last());
 
   await btn(file.name+" 更多").click();
@@ -117,6 +119,7 @@ module.exports = async function ({page, btn, dialog, file}) {
   await checkDialog(btn("添加账号",dialog));
   await resize(850,400);
   await btn("个人设置",page.locator(".sidebar")).click();
+  await btn("账号与数据",page.locator(".section-nav")).click();
   await reachable(page.locator('a[href="/licenses"]'),"设置末项");
   await btn("任务与记录",page.locator(".sidebar")).click();
   await reachable(page.locator(".heading h1"),"新页面标题",false);

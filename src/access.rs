@@ -1,7 +1,7 @@
 //! A LAN listener is an explicit, temporary grant for this process only.
 use crate::accounts::{cookie, require_admin};
 use crate::core::{err, now, num, token, txt, Error, Result};
-use crate::{server, App};
+use crate::{server, shares, App};
 use axum::http::{HeaderMap, StatusCode};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
@@ -61,15 +61,30 @@ pub fn grant(c: &Connection, uid: i64, v: &Value) -> Result<Value> {
     let Some(enabled) = v["value"].as_bool() else {
         return err("请选择是否允许局域网访问");
     };
-    if enabled {
-        if c.execute("INSERT OR REPLACE INTO lan_shares SELECT id,generation FROM shares,local_access WHERE uid=? AND id=? AND expires>?",
-            params![uid,id,now()])?!=1{return err("局域网未开启或链接已失效")}
-    } else {
-        c.execute(
-            "DELETE FROM lan_shares WHERE share IN (SELECT id FROM shares WHERE uid=? AND id=?)",
-            params![uid, id],
-        )?;
+    let (_, expires) = shares::checked_link(c, uid, v)?;
+    if enabled && expires <= now() {
+        return err("分享链接已过期，请新建链接");
     }
+    if c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM lan_shares WHERE share=?)",
+        [id],
+        |r| r.get::<_, bool>(0),
+    )? == enabled
+    {
+        return Ok(json!({"ok":true,"unchanged":true}));
+    }
+    if enabled {
+        if c.execute(
+            "INSERT INTO lan_shares SELECT ?,generation FROM local_access",
+            [id],
+        )? != 1
+        {
+            return err("局域网未开启，请先核对站点访问范围");
+        }
+    } else {
+        c.execute("DELETE FROM lan_shares WHERE share=?", [id])?;
+    }
+    shares::touch_members(c, uid, &[id])?;
     Ok(json!({"ok":true}))
 }
 pub fn configure(c: &Connection, h: &HeaderMap, uid: i64, v: &Value) -> Result<Change> {
@@ -259,6 +274,34 @@ mod tests {
     use super::*;
     use crate::accounts::{login, user};
     use crate::database;
+
+    #[test]
+    fn lan_share_requires_the_reviewed_link_and_listener() -> Result<()> {
+        let c = database::memory()?;
+        c.execute_batch(
+            "INSERT INTO users(name,password,quota) VALUES('user','unused',1000);
+             INSERT INTO objects VALUES('one','unused',10);
+             INSERT INTO nodes(uid,name,current,modified) VALUES(1,'a.txt',1,1);
+             INSERT INTO versions(node,object,size,created) VALUES(1,'one',10,1);
+             INSERT INTO shares(uid,token,expires) VALUES(1,'token',9223372036854775807);
+             INSERT INTO share_versions VALUES(1,1,'a.txt',0);
+             INSERT INTO local_access VALUES('test','first');",
+        )?;
+        let mut grant_request = json!({"id":1,"rev":1,"revision":revision(&c)?,"value":true});
+        shares::update(&c, 1, "pauseShare", &grant_request)?;
+        assert!(grant(&c, 1, &grant_request).is_err());
+        assert!(!c.prepare("SELECT 1 FROM lan_shares")?.exists([])?);
+        grant_request["rev"] = json!(2);
+        grant(&c, 1, &grant_request)?;
+        assert!(c.prepare("SELECT 1 FROM lan_shares")?.exists([])?);
+        assert!(shares::update(&c, 1, "pauseShare", &grant_request).is_err());
+        grant_request["rev"] = json!(3);
+        assert_eq!(grant(&c, 1, &grant_request)?["unchanged"], true);
+        close(&c)?;
+        c.execute("INSERT INTO local_access VALUES('test','second')", [])?;
+        assert!(grant(&c, 1, &grant_request).is_err());
+        Ok(())
+    }
 
     #[test]
     fn remote_sessions_cannot_outlive_their_scope() -> Result<()> {

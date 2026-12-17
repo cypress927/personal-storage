@@ -24,7 +24,26 @@ const siteSettingGroups = {
   ]
 }
 const siteFields = Object.values(siteSettingGroups).flat()
-window.siteSettingTitles = siteFields.map(field => field.title)
+const adminGroups = {
+  '站点': ['概览', '系统设置', '账号与配额', '管理记录'],
+  '检索分析': ['后台索引', '照片索引'],
+  '存储恢复': ['存储维护', '备份与迁移', '维护计划']
+}
+const transferTabs = {
+  '备份':['本机备份','创建备份','删除备份'],
+  '备份验证':['备份差异检查','恢复演练','升级与回退','升级检查','下载健康报告'],
+  '恢复':['从备份恢复整站'],
+  '迁移':['迁移步骤','迁移前检查']
+}
+// The index and schedule editors register their own field names at load time.
+window.adminDestinations = {
+  '概览':['安全停机','数据目录'],
+  '系统设置':[...siteFields.map(field => field.title),'内容搜索','访问范围','恢复默认值','离线重置站点设置'],
+  '账号与配额':['添加账号','编辑账号','停用账号','删除账号','重置密码'],
+  '管理记录':[],
+  '存储维护':['去重存储','检查与清理','校验文件内容','整理已有重复内容','文字索引','重建文字索引','清除文字索引','删除旧实例副本'],
+  '备份与迁移':Object.entries(transferTabs).flatMap(([tab, titles])=>[tab,...titles])
+}
 
 // The draft and its revision travel together. A background refresh may update
 // the overview, but must not overwrite edits or give an old draft a new revision.
@@ -32,12 +51,13 @@ window.AdminPanel = {
   props: { state: Object, run: Function, refresh: Function, bytes: Function, stamp: Function },
   data() {
     return {
-      sections: ['概览', '系统设置', '照片索引', '后台索引', '账号与配额', '存储维护', '备份与迁移', '维护计划', '管理记录'],
-      section: '概览',
-      transfer: '备份',
+      adminGroups, transferTabs, section: '概览',
+      transfer: '备份', backupName: '', pendingRestore:false,
+      plans: window.OperationsPanel.kinds,
+      modes: window.OperationsPanel.modes,
       titles: window.jobLabels,
       groups: siteSettingGroups,
-      reading: false, settingsNote: '',
+      reading: false, settingsNote: '', indexChanges:0,
       draft: {}, base: {}, revision: null,
       modal: '', intent: null, review: false, account: {}, target: null,
       busy: false, stopping: false, status: '', failure: false, formError: ''
@@ -45,14 +65,28 @@ window.AdminPanel = {
   },
   computed: {
     admin() { return this.state.admin },
+    ops() { return this.admin.ops },
+    index() { return this.state.background },
+    indexSummary() {
+      if (this.index.site.all) return '全站已暂停'
+      const paused = Object.keys(this.index.site).length
+      return paused ? paused + ' 类已暂停' : '按各账号设置处理'
+    },
+    totalPending() { return Object.values(this.index.pending).reduce((a,b) => a+b, 0) },
+    totalFailed() { return Object.values(this.index.failed).reduce((a,b) => a+b, 0) },
     saved() { return this.admin.users.reduce((n, u) => n + u.used, 0) },
     held() { return this.admin.users.reduce((n, u) => n + u.reserved, 0) },
     ready() { return Math.max(0, this.admin.logical - this.saved) },
     over() { return this.admin.users.filter(u => u.used + u.reserved > u.quota) },
     backups() { return [...this.admin.backups].sort((a, b) => b.created - a.created) },
+    selectedBackup() { return this.backups.find(b=>b.name===this.backupName) },
     defaults() { return this.admin.defaults },
     changes() { return siteFields.filter(({key}) => this.draft[key] !== this.base[key]) },
     changed() { return !!this.changes.length },
+    pendingSettings() {
+      return [this.changed && '系统设置 · '+this.changes.length+' 项待保存',
+        this.indexChanges && '后台索引 · '+this.indexChanges+' 项待保存'].filter(Boolean).join('　')
+    },
     isDefault() { return siteFields.every(({key}) => this.draft[key] === this.defaults[key]) },
     stale() { return this.revision !== this.admin.settingsRev },
     canSave() { return this.changed && !this.stale && !this.stopping && !this.reading },
@@ -78,7 +112,11 @@ window.AdminPanel = {
       return changes
     }
   },
+  mounted() { this.restoreSection() },
   watch: {
+    busy(value) {
+      if (!value && this.pendingRestore) this.restoreSection()
+    },
     formError(error) {
       if (error) this.$nextTick(() => this.$refs.formError?.focus())
     },
@@ -126,17 +164,52 @@ window.AdminPanel = {
     displaySetting({key, unit}, values) {
       return unit ? values[key] + ' ' + unit : values[key] ? '开启' : '关闭'
     },
-    go(section, transfer, title) {
-      if (this.busy) return
+    restoreSection() {
+      if (this.busy) { this.pendingRestore=true; return }
+      this.pendingRestore=false
+      if (history.state?.driveSearch) return
+      if (this.modal) this.close()
+      const {section,transfer}=history.state?.adminSection || {}
+      const known=Object.values(adminGroups).some(list=>list.includes(section))
+      this.go(known ? section : '概览', Object.hasOwn(transferTabs,transfer) ? transfer : undefined, null, true)
+    },
+    // Search has already opened an admin history entry. Replace that entry
+    // with the exact destination instead of inserting an extra overview.
+    go(section, transfer, title, replace=false) {
+      if (this.busy || !this.$refs.page) return
+      const tab = section==='备份与迁移'
+        ? transfer || Object.keys(transferTabs).find(t=>t===title || transferTabs[t].includes(title)) || '备份'
+        : '备份'
+      const saved = history.state?.adminSection
+      if (saved?.section!==section || saved.transfer!==tab) {
+        const next = {...history.state, adminSection:{section,transfer:tab}}
+        if (replace) history.replaceState(next,'')
+        else history.pushState(next,'')
+      }
       this.section = section
-      if (transfer) this.transfer = transfer
+      this.transfer = tab
       this.status = ''
       this.$refs.page.scrollTop = 0
       this.$refs.page.closest('main').scrollTop = 0
       if (title) this.$nextTick(() => {
-        if (this.section === section) focusSetting(this.$refs.page, title)
+        if (this.section!==section || this.transfer!==tab || !this.$refs.page) return
+        if (title===section || (section==='备份与迁移'&&title===tab)) {
+          const selector = title===section ? '.grouped' : '.secondary'
+          this.$refs.page.querySelector(selector+' button[aria-current]')?.focus()
+          return
+        }
+        if (!focusSetting(this.$refs.page, title)) this.message('当前无法定位“'+title+'”，请在本页核对可用操作。', true)
       })
     },
+    inspect(name) {
+      this.backupName = name
+      this.go('备份与迁移','备份验证')
+    },
+    restoreSteps(name) {
+      this.backupName = name
+      this.go('备份与迁移','恢复')
+    },
+    openSetting(section,title) { this.go(section,null,title) },
     message(text, failed = false) {
       this.failure = failed
       this.status = text
@@ -228,6 +301,8 @@ window.AdminPanel = {
           this.message('已提交停机请求。请等待本机程序完全退出。')
         } else {
           const result = await this.run(data, this.intent)
+          if (action === 'backup') this.backupName = result.name
+          if (action === 'deleteBackup' && this.backupName===this.target.name) this.backupName = ''
           if (action === 'adminSettings') {
             this.readSettings()
             this.settingsNote = '系统设置已保存，适用于所有账号。'
@@ -251,52 +326,84 @@ window.AdminPanel = {
   template: `
     <div class="heading admin-heading">
       <h1>管理员</h1>
-      <div role="status" :class="failure && status ? 'danger' : 'muted'">{{status || (changed ? '系统设置 · '+changes.length+' 项待保存' : '')}}</div>
+      <div role="status" :class="failure && status ? 'danger' : 'muted'">{{status || pendingSettings}}</div>
     </div>
     <div ref="page" class="page-scroll admin-panel" v-if="admin">
-      <nav class="admin-tabs" aria-label="管理员">
-        <button v-for="s in sections" :key="s" :aria-current="section===s?'page':null"
-          :class="{active:section===s}" @click="go(s)">{{s}}</button>
+      <nav class="admin-tabs grouped" aria-label="管理员">
+        <div class="admin-group" role="group" v-for="(sections,group) in adminGroups" :aria-label="group" :key="group">
+          <small>{{group}}</small>
+          <div>
+            <button v-for="s in sections" :key="s" :aria-current="section===s?'page':null"
+              :class="{active:section===s}" @click="go(s)">{{s}}</button>
+          </div>
+        </div>
       </nav>
       <div v-if="stopping" class="notice" role="status">
         请等本机程序退出后再复制目录或恢复备份。重新启动后，刷新页面即可继续使用。
       </div>
 
-      <template v-if="section==='概览'">
+      <div v-if="section==='概览'" class="stack admin-overview">
         <section class="panel card stack">
-          <div class="line-between"><h2>站点概览 · {{admin.ops.version}}</h2><span class="badge">{{stopping?'正在停机':'运行中'}}</span></div>
+          <div class="line-between">
+            <h2>站点概览 · {{ops.version}}</h2>
+            <button class="link" :disabled="reading||stopping" @click="reload">{{reading?'正在刷新…':'刷新状态'}}</button>
+          </div>
           <div class="admin-stats">
+            <div>访问范围<strong>{{state.lan?'本机和局域网':'仅本机'}}</strong></div>
             <div>账号数<strong>{{admin.users.length}}</strong></div>
             <div>已保存文件<strong>{{bytes(saved)}}</strong></div>
-            <div>上传空间占用<strong>{{bytes(held)}}</strong></div>
-            <div>本机备份<strong>{{backups.length}} 份</strong></div>
+            <div>本机磁盘可用<strong>{{admin.diskFree===null?'未知':bytes(admin.diskFree)}}</strong></div>
           </div>
-          <div v-if="over.length" class="notice">
-            有 {{over.length}} 个账号超出配额，原文件仍会保留。
+          <div class="line-between">
+            <span>{{state.lan?'本次运行允许局域网访问 · '+state.lan:'当前仅允许本机访问'}}</span>
+            <button class="link" @click="go('系统设置',null,'访问范围')">管理访问范围</button>
+          </div>
+          <div class="admin-list-row" v-if="over.length">
+            <span class="error">{{over.length}} 个账号超出配额，已有文件仍会保留。</span>
             <button class="link" @click="go('账号与配额')">查看账号</button>
           </div>
-          <div><button class="link" @click="go('维护计划')">升级检查、计划备份与恢复演练</button></div>
-          <div class="muted">数据目录　<code>{{admin.root}}</code></div>
+          <div class="admin-list-row" v-if="admin.unused||admin.stages">
+            <span>磁盘回收待重试 · {{admin.unused}} 个内容对象 · {{admin.stages}} 个上传暂存项</span>
+            <button class="link" @click="go('存储维护',null,'检查与清理')">检查存储</button>
+          </div>
         </section>
         <section class="panel card stack">
-          <h2>日常维护</h2>
-          <p class="muted">{{backups.length?'最近一次备份时间为 '+stamp(backups[0].created)+'。':'当前没有本机备份。'}}</p>
-          <div class="actions">
-            <button @click="go('存储维护')">存储维护</button>
-            <button @click="go('备份与迁移','备份')">备份与迁移</button>
+          <h2>后台工作与备份</h2>
+          <div class="admin-list-row">
+            <div><strong>后台索引 · {{indexSummary}}</strong>
+              <small :class="{danger:totalFailed}">全站待处理 {{totalPending}} · 失败 {{totalFailed}}</small>
+            </div>
+            <button class="link" @click="go('后台索引')">管理后台索引</button>
           </div>
-          <hr>
-          <div class="line-between"><div><h3>安全停机</h3><p class="muted">停机后需要在本机重新启动程序。</p></div>
+          <div class="admin-list-row" v-for="(title,key) in plans" :key="key">
+            <div><strong>{{title}} · {{modes[ops[key].mode]}}</strong>
+              <small v-if="ops[key].next">下次执行 {{stamp(ops[key].next)}}</small>
+              <small v-if="ops[key].last&&!ops[key].ok" class="error">上次失败 · {{ops[key].message}}</small>
+            </div>
+            <button class="link" @click="go('维护计划',null,title)">管理{{title}}</button>
+          </div>
+          <div class="admin-list-row">
+            <div><strong>本机备份 · {{backups.length}} 份</strong>
+              <small>{{backups.length?'最近一次 '+stamp(backups[0].created):'尚未创建备份'}}</small>
+            </div>
+            <button class="link" @click="go('备份与迁移')">管理备份</button>
+          </div>
+        </section>
+        <section class="panel card stack">
+          <div class="line-between"><h2>本机程序</h2><span class="badge">{{stopping?'正在停机':'运行中'}}</span></div>
+          <div data-setting="数据目录">数据目录　<code>{{admin.root}}</code></div>
+          <div class="admin-list-row">
+            <span>服务停止后，需在本机重新启动程序。</span>
             <button class="danger" :disabled="stopping" @click="open('stop')">安全停机</button>
           </div>
         </section>
-      </template>
+      </div>
 
       <div v-else-if="section==='系统设置'" class="stack">
         <form class="panel card stack admin-settings" @submit.prevent="open('adminSettings')" @input="settingsNote='';status=''">
           <div class="line-between"><h2>系统设置</h2><span class="muted">适用于所有账号</span></div>
           <fieldset v-for="(fields,group) in groups" :key="group" :disabled="reading||stopping">
-            <legend>{{group}}</legend>
+            <legend :data-setting="group">{{group}}</legend>
             <div :class="fields[0].unit ? 'admin-split' : 'admin-options'">
               <label v-for="field in fields" :key="field.key" class="admin-setting"
                 :class="{modified:base[field.key]!==draft[field.key]}" :data-setting="field.title">
@@ -322,13 +429,18 @@ window.AdminPanel = {
           <p role="status" :class="stale?'notice':'muted'">{{draftSummary}}</p>
         </form>
         <access-panel data-setting="访问范围" tabindex="-1" :state="state" :run="run"></access-panel>
+        <details class="panel card">
+          <summary data-setting="离线重置站点设置">离线重置站点设置</summary>
+          <p>如果无法在网页恢复设置，请在本机停机后，从程序目录运行 <code>./cloud-drive --reset-settings</code>，核对范围后输入 <code>RESET SETTINGS</code>。</p>
+          <p>系统设置、照片分析开关和索引资源恢复默认值，全站后台索引暂停。登录后到「后台索引」核对并继续。</p>
+          <p>保留账号、文件、备份、模型、已有索引、个人设置和暂停状态。自动清理规则与维护计划仍按原设置执行。</p>
+        </details>
       </div>
 
-      <background-panel v-else-if="section==='后台索引'" :state="state" :run="run" site></background-panel>
-      <photo-settings v-else-if="section==='照片索引'" :state="state" :run="run"></photo-settings>
+      <photo-settings v-else-if="section==='照片索引'" :state="state" :run="run" :refresh="refresh" @settings="openSetting"></photo-settings>
       <section v-else-if="section==='账号与配额'" class="panel card stack">
         <div class="line-between"><h2>账号与配额</h2><button class="btn primary" :disabled="stopping" @click="open('addUser')">添加账号</button></div>
-        <div class="admin-table">
+        <div class="admin-table" data-setting="编辑账号">
           <table class="data-table">
             <thead><tr><th>账号</th><th>状态</th><th>已用</th><th>上传空间</th><th>配额</th><th>操作</th></tr></thead>
             <tbody><tr v-for="u in admin.users" :key="u.id">
@@ -342,7 +454,14 @@ window.AdminPanel = {
             </tr></tbody>
           </table>
         </div>
-        <p class="muted">降低配额不会删除文件。已用空间与上传空间共同占用配额。普通账号需先停用，才会显示“删除账号”。</p>
+        <p class="muted">已用空间与上传空间共同占用配额。降低配额会限制新增内容，已有文件保留。</p>
+        <details>
+          <summary>账号管理与找回</summary>
+          <p data-setting="重置密码">重置密码 · 在对应账号的「编辑账号」里输入新密码，保存后该账号所有设备需要重新登录。</p>
+          <p>管理员无法登录时，在本机停机后，从程序目录运行 <code>./cloud-drive --reset-owner</code>。</p>
+          <p data-setting="停用账号">停用账号 · 编辑普通账号时勾选「停用账号」，保存后旧会话和分享链接失效。取消勾选可重新启用。</p>
+          <p data-setting="删除账号">删除账号 · 仅停用后可用。彻底删除该账号及其数据，独立备份保留。</p>
+        </details>
       </section>
 
       <section v-else-if="section==='存储维护'" class="panel card stack">
@@ -361,7 +480,8 @@ window.AdminPanel = {
           <span :aria-hidden="reading">刷新用量</span>
           <span :aria-hidden="!reading"><span :class="{'wait-icon':reading}" aria-hidden="true"></span>正在刷新…</span>
         </button></div>
-        <p class="muted">关闭搜索后保留已提取的文字，不计入个人配额。如需释放索引占用，可在关闭相应搜索后选择“清除文字索引”。</p>
+        <p class="muted" data-setting="重建文字索引">开启搜索时可重建文字索引，成功后逐项替换。关闭后保留已提取的文字，不计入个人配额。</p>
+        <p class="muted" data-setting="清除文字索引">仅关闭对应搜索后才能清除文字索引。清除后再次启用需要重新提取。</p>
         <div class="admin-list-row" v-for="{key:engine,title} in groups['内容搜索']" :key="engine">
           <div>
             <button class="link" @click="go('系统设置',null,title)">{{title}} · {{admin.settings[engine]?'已开启':'已关闭'}}</button>
@@ -379,19 +499,20 @@ window.AdminPanel = {
           <button class="btn" :disabled="stopping" @click="open('verifyObjects')">校验文件内容</button>
           <button class="btn" :disabled="stopping" @click="open('consolidate')">整理已有重复内容</button>
         </div>
-        <template v-if="admin.previous.length">
-          <h3>恢复前保留的旧实例</h3>
-          <p>核对当前网盘恢复结果后，可以主动清除这些副本。它们不计入个人配额。</p>
+        <details :open="!!admin.previous.length">
+          <summary data-setting="删除旧实例副本">恢复前保留的旧实例 · {{admin.previous.length}} 份</summary>
+          <p v-if="admin.previous.length">核对当前网盘恢复结果后，可以主动清除这些副本。它们不计入个人配额。</p>
+          <p v-else>当前没有需要删除的旧实例副本。</p>
           <div v-for="p in admin.previous" class="admin-list-row" :key="p.name">
             <div>{{stamp(p.created)}}<small>{{p.name}}</small></div>
             <button class="link danger" @click="open('deletePrevious',p)">删除旧实例副本</button>
           </div>
-        </template>
+        </details>
       </section>
 
       <section v-else-if="section==='备份与迁移'" class="stack">
         <nav class="admin-tabs secondary" aria-label="备份与迁移">
-          <button v-for="s in ['备份','恢复','迁移']" :key="s" :class="{active:transfer===s}"
+          <button v-for="(_,s) in transferTabs" :key="s" :class="{active:transfer===s}"
             :aria-current="transfer===s?'page':null" @click="go(section,s)">{{s}}</button>
         </nav>
         <template v-if="transfer==='备份'">
@@ -399,29 +520,44 @@ window.AdminPanel = {
             <div class="line-between">
               <h2>本机备份</h2><button class="btn primary" @click="open('backup')" :disabled="stopping">创建备份</button>
             </div>
-            <p class="muted">ZIP 备份保存在 <code>data/backups/</code>。包含站点设置、所有账号、当前文件、历史版本、照片和实况视频、相册、人物、回收站及已上传待保存内容。未传完的分片、分享链接、登录会话和操作记录不进入备份。</p>
-            <p>本机磁盘可用 {{admin.diskFree===null?'未知':bytes(admin.diskFree)}}，当前内容文件 {{bytes(admin.objects)}}。生成备份还需要数据库副本和打包空间。</p>
-            <p>文档正文、图片文字和照片分析索引随原件一起备份，包括关闭搜索后保留的索引。备份只保存当时已有的结果，不会触发重新识别。</p>
-            <p class="notice">备份包含所有账号的私有数据。可手动下载至其他磁盘，妥善保存，以免原磁盘损坏时一并丢失。</p>
+            <p>备份保存到 <code>data/backups/</code>，包含所有账号的私有数据和已有索引。建议另存一份到其他磁盘。</p>
+            <p class="muted">本机磁盘可用 {{admin.diskFree===null?'未知':bytes(admin.diskFree)}}，内容文件 {{bytes(admin.objects)}}。还需数据库副本和打包空间。</p>
+            <details>
+              <summary>备份范围与保留规则</summary>
+              <p>包含站点设置、账号、文件、历史版本、照片和实况视频、相册、人物、回收站及已上传待保存内容。文档正文、图片文字和照片分析索引随原件一起备份，包括关闭后保留的结果。</p>
+              <p>未传完的分片、分享链接、登录会话和操作记录不进入备份。照片分析模型需另外安装。</p>
+              <p>手动备份独立保留。成功执行计划备份后，按保留上限清理超出的旧计划副本。</p>
+              <button class="link" @click="go('维护计划',null,'计划备份')">管理计划备份</button>
+            </details>
           </section>
           <section class="panel card stack">
-            <div class="line-between"><h2>备份文件 · {{backups.length}}</h2><button class="link" @click="go('维护计划')">备份差异检查与恢复演练</button></div>
+            <div class="line-between"><h2>备份文件 · {{backups.length}}</h2>
+              <button class="link" @click="reload" :disabled="reading">刷新备份</button>
+            </div>
+            <small data-setting="删除备份">删除备份只移除选中的本机副本，已下载的文件不受影响。</small>
             <div class="empty" v-if="!backups.length">还没有本机备份</div>
             <div class="admin-list-row" v-for="b in backups" :key="b.name">
-              <div><strong>{{b.name}}</strong><small>{{stamp(b.created)}} · {{bytes(b.size)}}</small></div>
+              <div><strong>{{b.name}}</strong><small>{{stamp(b.created)}} · {{bytes(b.size)}} · {{ops.archives.includes(b.name)?'计划备份':'独立备份'}}</small></div>
               <div class="actions">
+                <button class="btn" @click="inspect(b.name)">验证与演练</button>
                 <a class="btn" :href="'/api/backup?name='+encodeURIComponent(b.name)" download @click="message('已请求下载备份 '+b.name)">下载</a>
                 <button :disabled="stopping" class="link danger" @click="open('deleteBackup',b)">删除备份</button>
               </div>
             </div>
           </section>
         </template>
+        <operations-panel v-else-if="transfer==='备份验证'" :state="state" :run="run" :bytes="bytes" :stamp="stamp"
+          :initial-name="backupName" verify @refresh="reload" @stop="open('stop')" @backup="open('backup')"
+          @selected="backupName=$event" @restore="restoreSteps"></operations-panel>
         <section v-else-if="transfer==='恢复'" class="panel card stack">
           <h2>从备份恢复整站</h2>
           <p>恢复后直接复用已有文字与照片索引，搜索开关保持备份时的状态。缺少的索引会在功能开启、后台任务继续后补建。</p>
           <div class="notice">恢复将用备份时的内容替换当前站点，所有会话和分享链接失效。旧数据会保留在 <code>data/maintenance/</code>，请为两份数据留出空间。</div>
           <ol class="admin-steps">
-            <li><h3>确认备份文件</h3><p>先备份当前站点。将可信的备份包放在 <code>data/backups/</code>，记下完整文件名。只支持当前数据库结构，建议在「维护计划」中先演练恢复。</p></li>
+            <li><h3>确认备份文件</h3><p>先备份当前站点。将可信的备份包放在 <code>data/backups/</code>，记下完整文件名。只支持当前数据库结构。</p>
+              <p v-if="selectedBackup">所选备份　<strong>{{selectedBackup.name}}</strong> · {{stamp(selectedBackup.created)}}</p>
+              <button class="link" @click="go(section,'备份验证', '恢复演练')">先演练恢复</button>
+            </li>
             <li><h3>安全停机</h3><p>点击下方的「安全停机」，确认后等待本机程序退出。</p></li>
             <li><h3>在运行目录执行恢复命令</h3>
               <p>将“备份文件名.zip”替换为实际文件名，保留引号。</p>
@@ -464,8 +600,8 @@ window.AdminPanel = {
         </div>
       </section>
 
-      <operations-panel v-else-if="section==='维护计划'" :state="state" :run="run" :bytes="bytes" :stamp="stamp" @refresh="reload" @stop="open('stop')"></operations-panel>
-      <section v-else class="panel card stack">
+      <operations-panel v-else-if="section==='维护计划'" :state="state" :run="run" :bytes="bytes" :stamp="stamp" @refresh="reload" @backups="go('备份与迁移')"></operations-panel>
+      <section v-else-if="section==='管理记录'" class="panel card stack">
         <div class="line-between"><h2>管理记录</h2><small>最近 50 条</small></div>
         <div class="empty" v-if="!admin.logs.length">暂无管理记录</div>
         <table class="data-table" v-else>
@@ -475,6 +611,11 @@ window.AdminPanel = {
           </tr></tbody>
         </table>
       </section>
+
+      <keep-alive>
+        <background-panel v-if="section==='后台索引'" :state="state" :run="run" :refresh="refresh"
+          @settings="openSetting" @changes="indexChanges=$event" site></background-panel>
+      </keep-alive>
 
       <dialog ref="prompt" aria-labelledby="admin-dialog-title" @cancel.prevent="close">
         <form v-if="modal" @submit.prevent="submit" :aria-busy="busy">

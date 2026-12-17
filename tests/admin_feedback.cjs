@@ -68,5 +68,52 @@ module.exports = async function adminFeedback(page) {
   await dialog.waitFor({state:"hidden"});
   assert.deepEqual((await read()).settings,current.defaults);
   assert.equal(await editor.locator(".modified").count(),0);
-  console.log("浏览器验证通过：同名设置定位、窄屏草稿与撤销、确认前后差异、等待反馈、失败重试和恢复默认值");
+  const search = async title => {
+    await page.locator(".topbar input[type=search]").fill(title);
+    await page.locator(".settings-matches button",{hasText:title}).click();
+    const target = page.locator('.admin-panel [data-setting="'+title+'"]:focus-within');
+    await target.waitFor();
+    assert(await target.evaluate(el=>el.contains(document.activeElement)),title+" 没有定位到目标");
+    assert.equal(await dialog.count(),0);
+  };
+  await search("并行处理");
+  await search("中文图文模型");
+  await search("恢复演练");
+  assert.equal((await read()).settingsRev,updated.settingsRev+1);
+  await button(page.locator(".admin-tabs").first(),"概览").click();
+  const overview = page.locator(".admin-overview");
+  for(const text of ["仅本机","后台索引","计划备份","定期巡检","本机备份"]){
+    await overview.getByText(text).first().waitFor();
+  }
+  await button(overview,"管理计划备份").click();
+  await button(page,"设置计划备份").waitFor();
+  await page.goBack();
+  await overview.waitFor();
+  await page.goForward();
+  await button(page,"设置计划备份").waitFor();
+  console.log("浏览器验证通过：管理员概览、深层设置定位、窄屏草稿与撤销、确认前后差异、等待反馈、失败重试和恢复默认值");
+};
+
+module.exports.backup = async function backup(page) {
+  const button = (scope,name) => scope.getByRole("button",{name,exact:true});
+  const row = page.locator(".admin-list-row").filter({has:button(page,"验证与演练")}).first();
+  const name = await row.locator("strong").innerText();
+  await button(row,"验证与演练").click();
+  const panel = page.locator(".ops");
+  assert.equal(await panel.locator("select").first().inputValue(),name);
+  await button(panel,"恢复演练").click();
+  const dialog = page.locator(".ops dialog[open]");
+  await dialog.getByText(name,{exact:false}).waitFor();
+  assert(await button(dialog,"取消").evaluate(el=>el===document.activeElement));
+  await button(dialog,"恢复演练").click();
+  await dialog.waitFor({state:"hidden"});
+  await panel.getByText("恢复演练结果",{exact:true}).waitFor();
+  await button(panel,"查看恢复步骤").click();
+  await page.getByRole("heading",{name:"从备份恢复整站"}).waitFor();
+  assert.equal(await page.locator("dialog[open]").count(),0);
+  await page.goBack();
+  assert.equal(await panel.locator("select").first().inputValue(),name);
+  await page.goForward();
+  await page.getByRole("heading",{name:"从备份恢复整站"}).waitFor();
+  console.log("浏览器验证通过：指定备份核验、独立恢复演练与只读恢复步骤。");
 };

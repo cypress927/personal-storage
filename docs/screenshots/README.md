@@ -1,5 +1,15 @@
 # 截图与照片来源 · Screenshots and photo credits
 
+## 0.6.0
+
+[我的文件 · My Files](drive.png) · [照片空间 · Photos](photos.png) · [搜索结果 · Search results](results.png) · [记录与隐私 · Privacy](privacy.png) · [手机空间页 · Mobile quota](mobile-space.png) · [手机任务页 · Mobile tasks](mobile-tasks.png)
+
+本版截图来自独立的浏览器测试实例，使用虚构账号和本地生成的测试文件。设置环境变量 `UI_SCREENSHOTS=1` 后运行 `python3 repo.py test --ui`，可在 `.work/screenshots/` 查看当次截图。
+
+These screenshots use a disposable test instance, fictional accounts and generated sample files. Set `UI_SCREENSHOTS=1` and run `python3 repo.py test --ui` to save the current run in `.work/screenshots/`.
+
+## 旧版界面与照片来源 · Earlier interface and photo credits
+
 [我的文件 · My Files](files.png) · [照片库 · Photo library](photos.jpg) · [跨空间搜索 · Search](search.png)
 
 截图来自独立运行的 Personal Storage 演示实例。账号、文件名、日期和笔记均为示例。照片由美国国家公园管理局提供，维基共享资源将这些照片标为[在美国属于公有领域](https://commons.wikimedia.org/wiki/Template:PD-USGov-NPS)。

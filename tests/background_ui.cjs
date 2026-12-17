@@ -24,6 +24,10 @@ module.exports=async ({page,url})=>{
   const mine=panel(member),site=panel(admin);
   const docs=mine.locator('.line-between',{hasText:'文档正文'});
   const settings=()=>btn(admin.locator('.admin-tabs').first(),'后台索引').click();
+  const openMine=async()=>{
+    await btn(member.locator('.sidebar'),'任务与记录').click();
+    await btn(member,'后台索引').click();
+  };
   const narrow={width:348,height:338};
   const reachable=async button=>{
     await button.evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}));
@@ -40,7 +44,8 @@ module.exports=async ({page,url})=>{
     await act(member,'login',account);
     user=(await state(member)).user;
     await member.goto(url);
-    await btn(member.locator('.sidebar'),'任务与记录').click();
+    await openMine();
+    assert.equal(await member.locator('.admin-tabs').count(),0);
     await btn(mine,'暂停全部索引').click();
     await mine.getByText('已暂停全部后台索引',{exact:true}).waitFor();
     await member.reload();
@@ -54,7 +59,7 @@ module.exports=async ({page,url})=>{
     const name='等待索引.txt';
     await (await chooser).setFiles({name,mimeType:'text/plain',buffer:Buffer.from(randomUUID())});
     await member.locator('.filename',{hasText:name}).waitFor();
-    await btn(member.locator('.sidebar'),'任务与记录').click();
+    await openMine();
     const waitFor=async phase=>{
       const deadline=Date.now()+10000;
       for(;;){
@@ -85,8 +90,32 @@ module.exports=async ({page,url})=>{
     };
     await config(values,true);
     await admin.reload();
-    await settings();
+    await site.waitFor();
     await config(values,false);
+    await btn(site,'恢复默认值').click();
+    await config(before.defaults,false);
+    assert.deepEqual((await state(admin)).background.limits,values);
+    await btn(site,'撤销修改').click();
+    await config(values,false);
+
+    // A second administrator's saved settings invalidate, never replace,
+    // the draft being edited on this page.
+    await site.locator('[data-setting="分析内存预算"] select').selectOption('2048');
+    await btn(admin.locator('.admin-tabs').first(),'概览').click();
+    await admin.locator('.admin-heading',{hasText:'后台索引 · 1 项待保存'}).waitFor();
+    await settings();
+    await config({...values,memory:2048},false);
+    const other={...values,retry:3};
+    await act(page,'indexLimits',{global:true,limits:other,previous:values});
+    await btn(site,'暂停全部索引').click();
+    await btn(site,'重新读取').waitFor();
+    await config({...values,memory:2048},false);
+    assert(await btn(site,'保存资源设置').isDisabled());
+    await btn(site,'重新读取').click();
+    await site.getByText('已读取最新设置。',{exact:true}).waitFor();
+    await config(other,false);
+    await btn(site,'继续全部索引').click();
+    await btn(site,'暂停全部索引').waitFor();
     await config(before.limits,true);
 
     await btn(site,'暂停文档正文').click();
@@ -121,11 +150,14 @@ module.exports=async ({page,url})=>{
     await member.context().close();
     await admin.context().close();
     const after=(await state(page)).background;
+    if(!!after.site.all!==!!before.site.all){
+      await act(page,'indexPause',{global:true,category:'all',paused:!!before.site.all})
+    }
     if(!!after.site.documents!==!!before.site.documents){
       await act(page,'indexPause',{global:true,category:'documents',paused:!!before.site.documents})
     }
     if(Object.keys(before.limits).some(k=>after.limits[k]!==before.limits[k])){
-      await act(page,'indexLimits',{global:true,limits:before.limits})
+      await act(page,'indexLimits',{global:true,limits:before.limits,previous:after.limits})
     }
     if(user){
       await act(page,'editUser',{id:user.id,quota:user.quota,disabled:true,previous:{quota:user.quota,disabled:false}});

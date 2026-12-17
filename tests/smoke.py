@@ -241,6 +241,45 @@ def run(binary):
         api.action("prefs", previous={}, prefs={}, expected=409)
         assert api.state()["user"]["prefs"] == {"grid":True}
         print("通过：实例互斥、离线重置所有者密码、旧会话失效、偏好冲突保护")
+        check_preferences(api, folder, original, version)
+
+
+def check_preferences(api, folder, node, version):
+    switches = dict(grid=True, details=False, reduceMotion=True, progress=False,
+                    shareReminders=False, uploadLimit=512, warnAt=80)
+    privacy = dict(recents=True, playback=True, trackUsage=False)
+    previous = {**switches, **privacy}
+    api.action("prefs", previous={"grid": True}, prefs=previous)
+    profile = dict(places=[folder], recent=[node], positions={str(version): 18},
+                   views=[dict(id=secrets.token_hex(16), title="我的搜索", query="导入")])
+    for field, value in profile.items():
+        change = dict(field=field, value=value, previous=previous, key=secrets.token_hex(16))
+        saved = api.action("profileData", **change)
+        assert api.action("profileData", **change) == saved
+        api.action("resetPrefs", previous=previous, expected=409)
+        api.action("prefs", prefs={}, previous=previous, expected=409)
+        api.action("profileData", field=field, value=value, previous=previous, expected=409)
+        previous = {**previous, field: value}
+    for field, value in (("grid", True), ("places", [-1]), ("positions", []),
+                         ("recent", ["oops"]), ("views", [{}])):
+        api.action("profileData", previous=previous, field=field, value=value, expected=409)
+    for bad in ({"places": []}, {"unknown": True}, {"trackUsage": "false"}, {"warnAt": 110}):
+        api.action("prefs", previous=previous, prefs=bad, expected=409)
+    privacy.update(recents=False, playback=False)
+    api.action("prefs", previous=previous, prefs={"recents": False, "playback": False})
+    previous = {**switches, **privacy, **profile}
+    assert api.state()["user"]["prefs"] == previous
+    change = dict(previous=previous, key=secrets.token_hex(16))
+    saved = api.action("resetPrefs", **change)
+    assert api.action("resetPrefs", **change) == saved
+    previous = {**privacy, **profile}
+    assert api.state()["user"]["prefs"] == previous
+    for field, empty in (("recent", []), ("positions", {})):
+        api.action("profileData", previous=previous, field=field, value=empty)
+        previous[field] = empty
+        assert api.state()["user"]["prefs"] == previous
+    assert not any(r["action"] == "profileData" for r in api.state()["records"])
+    print("通过：偏好、记录开关、个人资料独立写入，过期变更被拒绝，重置保留内容，清除范围独立")
 
 
 def search_checks(binary):

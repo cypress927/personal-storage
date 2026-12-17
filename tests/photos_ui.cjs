@@ -92,6 +92,7 @@ module.exports = async ({page,btn,nav,dialog,url,shot})=>{
   await choose("打开相册 "+album);
   await choose("编辑相册");
   await label("封面照片").selectOption({index:1});
+  assert(await btn("删除相册",dialog).isDisabled());
   await submit("保存");
   // Slow originals must not disappear on the slideshow timer. A failed read
   // stays on the same photo, and a late error from it cannot affect the next.
@@ -137,12 +138,19 @@ module.exports = async ({page,btn,nav,dialog,url,shot})=>{
   await label("纬度").fill("30.25");
   await label("经度").fill("120.15");
   await submit("保存");
+  await choose("时间与排序");
   await label("年份",wall).selectOption("2024");
   await label("时间分组",wall).selectOption("day");
+  await choose("时间与排序");
+  await btn("查看所有年份",wall).waitFor();
   await wall.getByText("2024 年 3 月 4 日",{exact:false}).first().waitFor();
   await choose("照片详情 "+first);
   assert.equal(await label("地点名称").inputValue(),"西湖");
   await btn("标记与纠正人物",dialog).click();
+  await label("新人物名称").fill("临时标记");
+  assert(await btn("新增人物标记",dialog).isDisabled());
+  await btn("放弃本次标记修改",dialog).click();
+  assert.equal(await label("新人物名称").inputValue(),"");
   await label("新人物名称").fill("晓荷");
   await submit("保存标记");
   await choose("人物");
@@ -170,7 +178,11 @@ module.exports = async ({page,btn,nav,dialog,url,shot})=>{
   await reachable(btn("用地图中心",wall));
   await reachable(btn("查看照片 "+first,wall));
   await choose("照片库");
+  await choose("时间与排序");
   await label("时间来源",wall).selectOption("uploaded");
+  await choose("重置时间与排序");
+  assert.equal(await label("时间来源",wall).inputValue(),"taken");
+  await choose("时间与排序");
   await choose("查看照片 "+first);
   await btn("下张",dialog).click();
   await btn("上张",dialog).click();
@@ -181,6 +193,7 @@ module.exports = async ({page,btn,nav,dialog,url,shot})=>{
   await submit("关闭");
 
   await label("选择照片 "+second,wall).check();
+  await choose("更多操作");
   for(const [w,h] of [[1280,720],[960,541],[960,540],[761,360],[760,360],[640,300],[390,844],[320,240]]){
     await resize(w,h);
     await reachable(btn("上传照片"));
@@ -217,12 +230,16 @@ module.exports = async ({page,btn,nav,dialog,url,shot})=>{
   await choose("照片库");
   await btn("查看照片 "+second,wall).waitFor();
   await label("选择照片 "+second,wall).check();
+  await choose("更多操作");
   await choose("复制到文件空间");
   await submit("确认复制到文件空间");
   await label("选择照片 "+second,wall).check();
+  await choose("更多操作");
   await choose("移动到文件空间");
   await dialog.getByText(/目标文件夹同名/).waitFor();
   assert(await btn("确认移动到文件空间",dialog).isDisabled());
+  await btn("改为复制并保留原件",dialog).click();
+  assert(await btn("确认复制到文件空间",dialog).isDisabled());
   await submit("取消");
 
   const live="天际-实况.png";
@@ -235,7 +252,9 @@ module.exports = async ({page,btn,nav,dialog,url,shot})=>{
   });
   await resize(320,240);
   await reachable(btn("确认配对并保存",dialog));
-  await submit("确认配对并保存");
+  await require("./retry.cjs")(page,"livePair",dialog,btn("确认配对并保存",dialog),async()=>{
+    await dialog.waitFor({state:"hidden"});
+  });
   await btn("查看照片 "+live,wall).waitFor();
   assert(await label("选择照片 "+live,wall).isChecked());
   await choose("照片详情 "+live);
@@ -246,6 +265,7 @@ module.exports = async ({page,btn,nav,dialog,url,shot})=>{
   await reachable(dialog.getByRole("link",{name:/下载实况视频/}));
   await reachable(btn("打包原图和视频",dialog));
   await submit("取消");
+  if(!await btn("移动到文件空间",wall).isVisible())await choose("更多操作");
   await choose("移动到文件空间");
   await dialog.getByText(/无法跨空间转移/).waitFor();
   assert(await btn("确认移动到文件空间",dialog).isDisabled());
@@ -255,6 +275,7 @@ module.exports = async ({page,btn,nav,dialog,url,shot})=>{
   // and its companion must remain adjacent to the still image.
   await label("选择照片 "+first,wall).check();
   await choose("分享链接");
+  await dialog.getByText(/接收者可下载 3 份/).waitFor();
   await btn("创建分享链接",dialog).click();
   await dialog.getByText(/已固定 3 个文件版本/).waitFor();
   const address=await dialog.getByLabel("本机链接").inputValue();

@@ -3,6 +3,8 @@
   const now = () => Math.floor(Date.now()/1000);
   const versionOptions = (d,id) => d.s.versions.filter(v => v.node===id);
   const linkTitle = r => r.files.length>1 ? r.name+' 等 '+r.files.length+' 个文件' : r.name;
+  const totalSize = files => files.reduce((n,file)=>n+file.size,0);
+  const linkStates = {all:'全部',active:'分享中',paused:'已暂停',expired:'已过期'};
   const props = {drive:{type:Object,required:true}};
 
   // These are temporary views of the same revisioned file/link records.
@@ -22,7 +24,8 @@
         return (this.s.shares||[]).map(r=>{
           const files=grouped.get(r.id)||[];
           const left=r.expires-Math.max(this.shareTime,this.clock);
-          return {...r,files,expired:left<=0,due:this.prefs.shareReminders!==false&&left>0&&left<=3*86400,
+          return {...r,files,bytes:totalSize(files),state:left<=0?'expired':r.paused?'paused':'active',
+            expired:left<=0,due:this.prefs.shareReminders!==false&&left>0&&left<=3*86400,
             lan:!!this.s.lan&&this.s.lanShares?.includes(r.id)}
         })
       },
@@ -46,12 +49,13 @@
         if(items.length>1000){this.error='一个分享链接最多包含 1000 个文件。';return}
         if(this.mode)this.close();
         this.collectionDialog={
-          screen:'share',days:this.s.settings.shareDays,code:'',
+          screen:'share',days:this.s.settings.shareDays,code:'',origin:this.collectionDialog?.screen==='timeline'?this.collectionDialog:null,
           items:items.map(f=>({id:f.id,name:f.name,rev:f.rev,version:version||f.current}))
         }
       },
       reviewRevocation(links) {
-        if(links.length)this.collectionDialog={screen:'revoke',links:links.slice()}
+        if(links.length)this.collectionDialog={screen:'revoke',links:links.slice(),
+          origin:this.collectionDialog?.screen==='timeline'?this.collectionDialog:null}
       }
     }
   };
@@ -103,7 +107,29 @@
       d(){return this.drive},
       x(){return this.d.collectionDialog},
       f(){return this.x&&this.d.map[this.x.id]},
-      versions(){return versionOptions(this.d,this.x?.id)},
+      versions(){
+        const list=versionOptions(this.d,this.x?.id);
+        return list.sort((a,b)=>Number(b.id===this.f?.current)-Number(a.id===this.f?.current))
+      },
+      shareOptions(){
+        const result=new Map();
+        if(this.x?.screen==='share'){
+          for(const n of this.x.items)result.set(n.id,[]);
+          for(const v of this.d.s.versions)result.get(v.node)?.push(v)
+        }
+        return result
+      },
+      recipients(){
+        const files=[];
+        for(const n of this.x.items){
+          const v=this.shareOptions.get(n.id).find(v=>v.id===n.version);
+          if(!v)return null;
+          files.push(v);
+          const live=this.d.map[n.id]?.live;
+          if(live)files.push(live)
+        }
+        return {count:files.length,bytes:totalSize(files)}
+      },
       held(){
         const map={};
         for(const link of this.d.shareList)if(!link.expired)for(const e of link.files)(map[e.version] ||= []).push(link);
@@ -113,7 +139,7 @@
         const names={
           timeline:'历史版本',metadata:'版本设置',clean:'清理历史版本',diff:'文本差异',
           restoreVersion:'恢复为当前版本',deleteVersion:'彻底删除历史版本',
-          share:'创建分享链接',created:'分享链接已创建',revoke:'撤销链接'
+          share:'创建分享链接',created:'分享链接已创建',revoke:'撤销链接',grant:'允许局域网访问'
         };
         return names[this.x?.screen]
       },
@@ -140,7 +166,8 @@
     beforeUnmount(){this.task?.abort()},
     methods:{
       linkTitle,
-      options(id){return versionOptions(this.d,id)},
+      back(){this.d.collectionDialog=this.x.origin||null},
+      requested(v){this.message='已请求下载版本 '+v.id+'，请在浏览器中确认。'},
       done(){
         if(this.busy&&!this.task)return;
         this.task?.abort();this.task=null;this.busy=false;
@@ -195,11 +222,15 @@
             // One selected Live Photo contributes two downloadable versions.
             const link=d.shareList.find(link=>link.id===r.id);
             if(!link)throw Error('分享链接已不可用，请刷新分享管理。');
-            d.collectionDialog={screen:'created',token:link.token,expires:link.expires,count:link.files.length};
+            d.collectionDialog={screen:'created',token:link.token,expires:link.expires,count:link.files.length,origin:x.origin};
+          }else if(x.screen==='grant'){
+            await d.run({action:'lanShare',revision:x.revision,id:x.link.id,rev:x.link.rev,value:true},x,
+              {success:'已允许该链接通过局域网访问',detail:linkTitle(x.link)});
+            d.collectionDialog=null;
           }else if(x.screen==='revoke'){
             const items=x.links.map(({id,rev})=>({id,rev}));
             await d.run({action:'collRevoke',items},x);
-            d.feedback('已撤销 '+items.length+' 条分享链接');d.collectionDialog=null;
+            d.feedback('已撤销 '+items.length+' 条分享链接');this.back();
           }else{
             const args={id:x.id,rev:x.rev,version:x.v?.id};
             if(x.screen==='metadata')await d.run({...args,action:'collVersion',note:x.note,keep:x.keep},x);
@@ -226,13 +257,15 @@
         <div v-if="error" role="alert" class="error">{{error}}</div>
         <div v-if="message" role="status" class="collection-ok">{{message}}</div>
         <template v-if="x.screen==='share'">
-          <p>以下 {{x.items.length}} 项将共用一个本机链接。接收者可下载指定版本，原文件改名或更新不会改变分享内容。</p>
+          <strong v-if="recipients">接收者可下载 {{recipients.count}} 份文件 · {{d.bytes(recipients.bytes)}}</strong>
+          <p v-else class="error">所选版本已不可用，请重新选择。</p>
+          <p>仅限本机 · {{x.code?'持有链接和访问码':'持有链接'}}即可下载。改名或更新不会改变分享内容。</p>
           <p v-if="x.items.some(n=>d.map[n.id]?.photo)" class="notice">分享原件可能公开照片中的 GPS 坐标和其他拍摄信息。实况照片会同时分享配套视频。人物标记与相册信息保持私有。</p>
           <div class="collection-list">
             <label v-for="n in x.items" :key="n.id">
-              <strong>{{n.name}}<small v-if="d.map[n.id]?.live"> · 同时分享 {{d.map[n.id].live.name}}</small></strong>
+              <strong>{{n.name}}<small v-if="d.map[n.id]?.live"> · 同时分享 {{d.map[n.id].live.name}}（{{d.bytes(d.map[n.id].live.size)}}）</small></strong>
               <select v-model="n.version" :disabled="busy" :aria-label="'分享版本 · '+n.name">
-                <option v-for="v in options(n.id)" :key="v.id" :value="v.id">版本 {{v.id}}{{d.map[n.id]?.current===v.id?' · 当前':''}} · {{d.stamp(v.created)}} · {{d.bytes(v.size)}}</option>
+                <option v-for="v in shareOptions.get(n.id)" :key="v.id" :value="v.id">版本 {{v.id}}{{d.map[n.id]?.current===v.id?' · 当前':' · 历史'}} · {{d.stamp(v.created)}} · {{d.bytes(v.size)}}</option>
               </select>
             </label>
           </div>
@@ -242,8 +275,8 @@
           </div>
           <p class="muted">预计 {{d.stamp(exactExpiry)}} 到期。移入回收站会撤销涉及该文件的整条链接。{{x.code?'访问码无法找回，请单独保存。':'建议设置访问码。'}}</p>
           <footer>
-            <button type="button" @click="done" :disabled="busy">取消</button>
-            <button class="btn primary" :disabled="busy">{{busy?'正在创建…':'创建分享链接'}}</button>
+            <button type="button" @click="back" :disabled="busy">取消</button>
+            <button class="btn primary" :disabled="busy||!recipients">{{busy?'正在创建…':'创建分享链接'}}</button>
           </footer>
         </template>
         <template v-else-if="x.screen==='created'">
@@ -251,38 +284,55 @@
           <input v-if="!d.s.remote" ref="link" readonly :value="d.link(x.token)" aria-label="本机链接" @click="$event.target.select()">
           <footer>
             <button type="button" @click="done();d.go('shares')">分享管理</button>
-            <button type="button" @click="done">完成</button>
+            <button type="button" @click="back">{{x.origin?'返回时间线':'完成'}}</button>
             <button type="button" v-if="!d.s.remote" class="btn primary" @click="copy">复制链接</button>
+          </footer>
+        </template>
+        <template v-else-if="x.screen==='grant'">
+          <strong>链接 {{x.link.id}} · {{x.link.files.length}} 份文件 · {{d.bytes(x.link.bytes)}}</strong>
+          <p>访问范围将从本机扩大到 {{x.address}} 所在的局域网。{{x.link.protected?'接收者仍需输入访问码。':'任何持有链接的人都能下载。'}}</p>
+          <div class="collection-list">
+            <div v-for="e in x.link.files" :key="e.version">{{e.name}} · 版本 {{e.version}} · {{d.bytes(e.size)}}</div>
+          </div>
+          <p class="notice">局域网使用明文 HTTP，请只在可信网络开放。关闭局域网或重启服务会取消授权。{{x.link.paused?'当前已暂停，恢复分享后才能下载。':''}}</p>
+          <footer><button type="button" @click="done" :disabled="busy">取消</button>
+            <button class="btn primary" :disabled="busy">{{busy?'正在授权…':'确认允许局域网访问'}}</button>
           </footer>
         </template>
         <template v-else-if="x.screen==='revoke'">
           <p class="error">将永久撤销以下 {{x.links.length}} 条链接。正在传输的分享下载将停止，已传出的内容无法召回。原文件和版本保持不变。</p>
           <div class="collection-list">
-            <div v-for="r in x.links" :key="r.id">{{linkTitle(r)}} · 链接 {{r.id}} · {{d.stamp(r.expires)}} 到期</div>
+            <div v-for="r in x.links" :key="r.id">
+              <strong>{{linkTitle(r)}} · 链接 {{r.id}}</strong>
+              <div v-for="e in r.files" :key="e.version">{{e.name}} · 版本 {{e.version}} · {{d.bytes(e.size)}}</div>
+            </div>
           </div>
           <footer>
-            <button type="button" @click="done" :disabled="busy">取消</button>
+            <button type="button" @click="back" :disabled="busy">取消</button>
             <button class="btn danger" :disabled="busy">{{busy?'正在撤销…':'撤销链接'}}</button>
           </footer>
         </template>
         <p class="notice" v-else-if="!f||f.trash">文件已移除，请关闭此窗口并刷新。</p>
         <template v-else-if="x.screen==='timeline'">
-          <div class="line-between"><strong>{{f.name}}</strong><span class="badge">历史占用 {{d.bytes(f.history)}}</span></div>
+          <div class="line-between"><strong>{{f.name}}</strong><span class="badge">历史 {{versions.length-1}} 版 · 占用 {{d.bytes(f.history)}}</span></div>
+          <small v-if="versions.length===1">目前只有当前版本。上传新版本后，可在这里比较或恢复旧版。</small>
           <div class="actions" v-if="versions.length>1">
             <button type="button" class="btn soft" @click="diff()">文本差异</button>
             <button type="button" class="btn" @click="edit('clean')">清理历史版本</button>
           </div>
           <ol class="version-timeline">
-            <li v-for="v in versions" :key="v.id">
+            <li v-for="v in versions" :key="v.id" :class="{current:v.id===f.current}">
               <div class="actions">
                 <strong>版本 {{v.id}}</strong>
                 <span v-if="v.id===f.current" class="badge">当前版本</span>
+                <small v-else>历史版本</small>
                 <span v-if="v.keep" class="badge">指定保留</span>
+                <span v-if="held[v.id]" class="badge">分享保护 · {{held[v.id].length}} 条链接</span>
                 <small>{{d.stamp(v.created)}} · {{d.bytes(v.size)}}</small>
               </div>
               <p class="version-note" v-if="v.note">{{v.note}}</p>
               <div class="actions">
-                <a class="link" :href="d.url(v.id)">下载</a>
+                <a class="link" :href="d.url(v.id)" @click="requested(v)">下载</a>
                 <button type="button" class="link" @click="edit('metadata',v)">版本设置</button>
                 <button type="button" class="link" @click="d.shareSelection([f],v.id)">分享此版本</button>
                 <template v-if="v.id!==f.current">
@@ -355,7 +405,7 @@
             <p class="muted">指定保留可以防止历史清理和替换时丢失此版本。彻底删除整个文件仍会删除其所有版本。备注仅自己可见。</p>
           </template>
           <p v-if="x.screen==='restoreVersion'" class="notice">将该版本恢复为当前版本。原当前版仍可在时间线下载，已有链接不受影响。</p>
-          <p v-if="x.screen==='deleteVersion'" class="error">确认后将彻底删除此版本及其备注，无法恢复。</p>
+          <p v-if="x.screen==='deleteVersion'" class="error">确认后将彻底删除此版本及其备注，释放个人配额 {{d.bytes(x.v.size)}}，无法恢复。当前版本及其他历史版本保留。</p>
           <footer><button type="button" @click="timeline" :disabled="busy">取消</button>
             <button :class="x.screen==='deleteVersion'?'btn danger':'btn primary'" :disabled="busy">{{busy?'正在处理…':x.screen==='metadata'?'保存版本设置':title}}</button></footer>
         </template>
@@ -365,21 +415,37 @@
 
   window.SharesPage={
     props,
-    data:()=>({selected:[],busy:false,manual:null}),
+    data:()=>({selected:[],busy:false,manual:null,filter:'all',linkStates}),
     computed:{
       d(){return this.drive},
-      links(){return this.d.shareList},
+      counts(){
+        const counts={all:this.d.shareList.length,active:0,paused:0,expired:0};
+        for(const r of this.d.shareList)counts[r.state]++;
+        return counts
+      },
+      links(){return this.d.shareList.filter(r=>this.filter==='all'||this.filter===r.state)},
       checked(){return this.links.filter(r=>this.selected.includes(r.id))}
+    },
+    watch:{
+      filter(){this.selected=[];this.manual=null},
+      links(){
+        const visible=new Set(this.links.map(r=>r.id));
+        this.selected=this.selected.filter(id=>visible.has(id))
+      }
     },
     methods:{
       linkTitle,
       toggleAll(e){this.selected=e.target.checked?this.links.map(r=>r.id):[]},
       async grant(r){
         if(this.busy)return;
+        if(!r.lan){
+          this.d.collectionDialog={screen:'grant',link:r,address:this.d.s.lan,revision:this.d.s.lanRevision};
+          return
+        }
         this.busy=true;this.manual=null;
         try{
-          await this.d.run({action:'lanShare',revision:this.d.s.lanRevision,id:r.id,value:!r.lan});
-          this.d.feedback(r.lan?'已关闭该链接的局域网访问':'已允许该链接通过局域网访问')
+          await this.d.run({action:'lanShare',revision:this.d.s.lanRevision,id:r.id,rev:r.rev,value:false},
+            null,{success:'已关闭该链接的局域网访问',detail:linkTitle(r)})
         }catch{}finally{this.busy=false}
       },
       async copy(r,lan){
@@ -392,30 +458,38 @@
     template:`
       <section class="panel card stack collection-shares">
         <div class="line-between">
-          <h2>分享链接 · {{links.length}}</h2>
-          <label><input type="checkbox" :checked="d.prefs.shareReminders!==false"
+          <h2>分享链接 · {{counts.all}}</h2>
+          <label><input type="checkbox" :checked="d.prefs.shareReminders!==false" :disabled="d.savingPreferences"
             @change="d.savePrefs({shareReminders:$event.target.checked})">分享到期提醒</label>
         </div>
-        <p class="muted">每条链接固定一组可下载的文件版本。上传新版本或改名不影响它们。移入回收站会永久撤销关联的整条链接。</p>
+        <p class="muted">每条链接固定分享时的文件名和版本。暂停后可以恢复，撤销或到期后需重新创建。</p>
         <p class="notice" v-if="d.shareDueCount">{{d.shareDueCount}} 条链接将在 3 天内到期。到期后不能恢复，可重新选择文件创建分享。</p>
-        <p v-if="d.s.lan" class="muted">默认仅限本机。开启某条链接的局域网访问后，持有该链接的人可在当前局域网内访问，访问码仍有效。重启服务或关闭局域网后授权失效。</p>
-        <div v-if="!links.length" class="empty"><ic n="Link"></ic><strong>没有分享链接</strong>
+        <div v-if="!counts.all" class="empty"><ic n="Link"></ic><strong>没有分享链接</strong>
           <span>在文件列表选中一个或多个文件，点击“分享链接”。</span>
           <button class="link" @click="d.go('files')">我的文件</button>
         </div>
         <div class="line-between" v-else>
-          <label><input type="checkbox" :checked="checked.length===links.length"
-            :indeterminate="checked.length>0&&checked.length!==links.length" @change="toggleAll">全选 · 已选 {{checked.length}} 条</label>
-          <button class="btn" :disabled="!checked.length||busy" @click="d.reviewRevocation(checked)">批量撤销</button>
+          <label>分享状态
+            <select v-model="filter" aria-label="分享状态">
+              <option v-for="(label,key) in linkStates" :value="key" :key="key">{{label}} · {{counts[key]}}</option>
+            </select>
+          </label>
+          <div v-if="links.length" class="actions">
+            <label><input type="checkbox" :checked="checked.length===links.length"
+              :indeterminate="checked.length>0&&checked.length!==links.length" @change="toggleAll">全选当前结果 · 已选 {{checked.length}} 条</label>
+            <button class="btn" :disabled="!checked.length||busy" @click="d.reviewRevocation(checked)">批量撤销</button>
+          </div>
+          <p v-else role="status">没有“{{linkStates[filter]}}”的链接。<button class="link" @click="filter='all'">查看全部</button></p>
         </div>
         <article v-for="r in links" class="collection-share" :key="r.id">
           <div class="line-between">
             <label><input type="checkbox" :value="r.id" v-model="selected"><strong>{{linkTitle(r)}}</strong></label>
-            <span class="badge">{{r.expired?'已过期':r.paused?'已暂停':'分享中'}}</span>
+            <span class="badge" :class="'share-'+r.state">{{linkStates[r.state]}}</span>
           </div>
-          <div class="muted">链接 {{r.id}} · {{r.files.length===1?'版本 '+r.version:'固定清单'}} · {{d.stamp(r.expires)}} 到期 · {{r.protected?'需要访问码':'无访问码'}} · {{r.lan?'本机和局域网':'仅本机'}}
+          <div>链接 {{r.id}} · {{r.files.length===1?'版本 '+r.version:'固定清单'}} · {{d.bytes(r.bytes)}} · {{d.stamp(r.expires)}} 到期
             <strong v-if="r.due" class="collection-due">即将到期</strong>
           </div>
+          <small v-if="!r.expired">{{r.lan?'本机和局域网':'仅本机'}} · {{r.protected?'需要访问码':'持有链接即可下载'}}{{r.paused?' · 暂停期间无法下载':''}}</small>
           <details v-if="r.files.length>1">
             <summary>查看固定清单</summary>
             <div class="collection-list">
@@ -429,7 +503,7 @@
               <button :disabled="d.pendingAction('pauseShare',r.id)" @click="d.pauseShare(r)">{{r.paused?'恢复分享':'暂停分享'}}</button>
               <button v-if="d.s.lan" :disabled="busy" @click="grant(r)">{{r.lan?'关闭局域网访问':'允许局域网访问'}}</button>
             </template>
-            <button class="link danger" @click="d.reviewRevocation([r])">撤销链接</button>
+            <button class="link danger" :disabled="busy||d.pendingAction('pauseShare',r.id)" @click="d.reviewRevocation([r])">撤销链接</button>
           </div>
           <label v-if="manual?.id===r.id&&(!manual.lan||r.lan)&&!r.expired">选中链接手动复制
             <input readonly :value="manual.url" @click="$event.target.select()">
@@ -442,6 +516,7 @@
     props:{token:String},
     data:()=>({code:'',data:null,busy:false,error:'',notice:''}),
     methods:{
+      totalSize,
       bytes(n){return asBytes(n)},
       stamp(n){return new Date(n*1000).toLocaleString('zh-CN')},
       async list(){
@@ -460,14 +535,14 @@
           <h1>下载分享文件</h1>
           <form v-if="!data" @submit.prevent="list">
             <p class="muted">先查看分享清单，再选择要下载的文件。</p>
-            <label>访问码（未设置时留空）<input v-model="code" type="password" autocomplete="off"></label>
+            <label>访问码（未设置时留空）<input v-model="code" :disabled="busy" type="password" autocomplete="off"></label>
             <button class="btn primary" :disabled="busy">{{busy?'正在核对…':'查看分享清单'}}</button>
           </form>
           <template v-else>
-            <p class="muted">{{data.entries.length}} 个固定版本 · {{stamp(data.expires)}} 到期</p>
+            <p class="muted">{{data.entries.length}} 份文件 · {{bytes(totalSize(data.entries))}} · {{stamp(data.expires)}} 到期</p>
             <div class="collection-list">
               <form v-for="e in data.entries" :key="e.version" method="post" action="/api/public"
-                target="_blank" @submit="notice='已请求下载 '+e.name">
+                target="_blank" @submit="notice='已请求下载 '+e.name+'，请在浏览器中确认。'">
                 <input type="hidden" name="token" :value="token">
                 <input type="hidden" name="code" :value="code">
                 <input type="hidden" name="version" :value="e.version">

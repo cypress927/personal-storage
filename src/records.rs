@@ -246,7 +246,7 @@ pub fn annotate(c: &Connection, uid: i64, data: &mut Value) -> Result<()> {
     let mut history = c.prepare(&format!(
         "SELECT action, created, result, n.node, n.name, {UNDOABLE}
          FROM actions a LEFT JOIN action_nodes n USING(uid,key)
-         WHERE a.uid=? AND created>=? AND action NOT IN ('prefs','','photoIndex')
+         WHERE a.uid=? AND created>=? AND action NOT IN ('prefs','profileData','','photoIndex')
            AND action NOT LIKE '%Upload' ORDER BY a.rowid DESC LIMIT 500"
     ))?;
     let records = history.query_map(params![uid, cutoff()], |r| {

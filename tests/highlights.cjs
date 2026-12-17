@@ -52,11 +52,11 @@ module.exports=async ({page:admin,url})=>{
     }),'base64');
     const file=await upload('ticket.png',image);
     const photo=await upload('map.png',image,-1);
-    await upload('second-photo.png',image,-1);
+    const second=await upload('second-photo.png',image,-1);
     const text=await upload('notes.txt',Buffer.from('日记 🗺\n'.repeat(100)+'<em>atLas</em>\n'+'notes\n'.repeat(100)+'ATLAS'));
     await page.setContent('<h1 style="break-after:page">Start</h1><h1>ATLAS</h1>');
     const pdf=await upload('report.pdf',await page.pdf({format:'A4'}));
-    const nodes=[file,photo,text,pdf];
+    const nodes=[file,photo,second,text,pdf];
     // No drive tab open at this point. Indexing must proceed independently.
     const deadline=Date.now()+60000;
     for(;;){
@@ -118,10 +118,13 @@ module.exports=async ({page:admin,url})=>{
     assert.equal(await portable.locator('input[aria-label="PDF 页码"]').inputValue(),'2');
     assert.match(await portable.locator('iframe').getAttribute('src'),/#page=2$/);
     await btn(portable,'关闭').click();
+    const resultsUrl=page.url();
     await row(photo).press('Enter');
     await checkCenter('.ph-frame',found.boxes[0]);
     await btn(viewer,'下张').click();
-    assert.equal(await viewer.locator('.ocr-region').count(),0);
+    await viewer.getByText('second-photo.png',{exact:false}).first().waitFor();
+    await viewer.locator('.ocr-region').nth(1).waitFor();
+    await checkCenter('.ph-frame',found.boxes[0]);
     await btn(viewer,'上张').click();
     await viewer.locator('.ocr-current').waitFor();
     await page.setViewportSize({width:346,height:340});
@@ -129,7 +132,7 @@ module.exports=async ({page:admin,url})=>{
     await btn(viewer,'定位放大').click();
     assert(await viewer.evaluate(d=>d.scrollWidth<=d.clientWidth+1));
     await btn(viewer,'关闭照片面板').click();
-    await page.goBack();
+    assert.equal(page.url(),resultsUrl,'从搜索预览照片时不离开结果页');
     await row(photo).locator('.ocr-region').first().waitFor();
     assert.deepEqual(errors,[]);
     const {user}=await (await page.request.get(url+'/api/state')).json();

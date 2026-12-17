@@ -7,10 +7,16 @@
   border-block: 1px solid var(--line); font-size: .94rem;
 }
 .ops .ops-facts dt { color: var(--muted) }
-.ops .ops-facts dd { text-align: right; font-weight: 550 }
+.ops .ops-facts dd { text-align: right; font-weight: 550; margin:0; min-width:0 }
 .ops label:has(select) { display: grid; gap: 6px; min-width: 0 }
 .ops select { width: 100%; text-overflow: ellipsis }
 .ops details summary { color: var(--deep); font-weight: 550; padding-block: 8px }
+.ops [data-setting] > button { max-width:100% }
+.ops form > fieldset { flex-shrink:0 }
 @container admin (max-width: 760px) {
   .ops .admin-split { grid-template-columns: minmax(0,1fr) }
+}
+@container admin (max-width: 400px) {
+  .ops .ops-facts { grid-template-columns:minmax(0,1fr); gap:2px }
+  .ops .ops-facts dd { text-align:left; margin-bottom:6px }
 }

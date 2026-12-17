@@ -4,6 +4,8 @@
 .space-slot input[type=file] {color:transparent;font-size:0;border:0;padding:0;height:auto}
 .space-slot input::file-selector-button {font-size:.92rem;color:var(--deep);background:#e9f6f3;border:0;padding:9px 14px;border-radius:8px;cursor:pointer}
 .space-slot span {font-size:.9rem;color:var(--deep)}
+.space-slot progress {width:100%;accent-color:var(--teal)}
+.space-dialog button {white-space:normal;overflow-wrap:anywhere;max-width:100%}
 .browser .scope select {width:auto;max-width:min(100%,16em)}
 .browser .scope .filter-label {white-space:normal;overflow-wrap:anywhere;max-width:100%;overflow:visible}
 .origin-tag {display:inline-block;font-size:.8rem;color:var(--teal);padding:2px 0}

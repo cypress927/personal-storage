@@ -3,7 +3,7 @@
 // Feedback belongs to the user action. Snapshot reads and background work
 // must not announce a new success on each poll or erase an unrelated error.
 const DriveFeedback = {
-  props: {drive: Object, idle: {type: String, default: '已同步'}},
+  props: {drive: Object, taskLinks: Boolean, idle: {type: String, default: '已同步'}},
   computed: {
     status() {
       const d = this.drive;
@@ -25,7 +25,10 @@ const DriveFeedback = {
       </div>
     </div>
     <button class="link" v-if="status.retry" @click="drive.refreshNow()">重试刷新</button>
-    <slot v-else></slot>
+    <div v-else-if="taskLinks" class="task-links">
+      <button class="link" @click="drive.goSection('tasks','uploads')">上传空间</button>
+      <button class="link" @click="drive.goSection('tasks','history')">查看记录</button>
+    </div>
   </div>`
 };
 
@@ -79,15 +82,22 @@ function acknowledgeClick(event) {
 
 // A settings hit navigates to the named control without invoking its action.
 function focusSetting(scope, title) {
-  if (!scope || !title) return;
-  const item = [...scope.querySelectorAll('[data-setting],h2,h3')].find(el => {
+  if (!scope || !title) return false;
+  const candidates = scope.querySelectorAll('[data-setting],h2,h3,button,label,summary');
+  const item = [...candidates].find(el => {
     const key = el.dataset.setting;
-    return (personalSettings[key] || key || el.textContent.trim()) === title;
+    return key ? (personalSettings[key]?.title || key) === title :
+      (el.getAttribute('aria-label') || el.textContent.trim()) === title;
   });
-  if (!item) return;
+  if (!item) return false;
+  for (let parent=item.parentElement; parent; parent=parent.parentElement) {
+    if (parent.tagName==='DETAILS') parent.open=true;
+  }
   const control = item.control || item;
-  if (control.tabIndex < 0) control.tabIndex = -1;
+  const target = control.matches(':disabled') ? item.closest('label,.actions,section') || item : control;
+  if (target.tabIndex < 0) target.tabIndex = -1;
   item.classList.add('setting-target');
-  control.focus({preventScroll:true});
+  target.focus({preventScroll:true});
   item.scrollIntoView({block:'center', inline:'nearest'});
+  return true;
 }

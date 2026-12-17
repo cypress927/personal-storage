@@ -44,8 +44,17 @@ def check(binary):
         other.action("indexPause", expected=409, category="ocr", paused=True, **{"global":True})
         pause(api, True, "ocr", True)
         pause(api, True)
-        limits = api.state()["background"]["limits"]
-        api.action("indexLimits", limits=limits)
+        background = api.state()["background"]
+        limits = background["defaults"]
+        assert background["limits"] == limits
+        changed = {**limits, "delay": 0 if limits["delay"] else 100}
+        other.action("indexLimits", previous=limits, limits=changed, expected=409)
+        api.action("indexLimits", limits=changed, expected=409)
+        api.action("indexLimits", previous=limits, limits={**changed, "workers": 0}, expected=409)
+        api.action("indexLimits", previous=limits, limits={**changed, "extra": 1}, expected=409)
+        api.action("indexLimits", previous=limits, limits=changed)
+        api.action("indexLimits", previous=limits, limits=limits, expected=409)
+        assert api.state()["background"]["limits"] == changed
         # The site pause is replayed above. Its audit record must appear once
         # and survive a clear, independently of this admin's personal pause.
         before = api.state()["admin"]["logs"]

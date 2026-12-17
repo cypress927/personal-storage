@@ -42,8 +42,90 @@ def check_incompatible_database(binary):
         db.executescript("INSERT INTO users VALUES(1,'owner',1,'original');")
     before = path.read_bytes()
     reject(binary, "--reset-owner")
+    reject(binary, "--reset-settings")
     assert path.read_bytes() == before and unknown.read_bytes() == CONTENT
-    print("通过：缺失数据库时保留已有对象，拒绝改写未知数据库或重置其所有者密码")
+    print("通过：缺失数据库时保留已有对象，拒绝重置未知数据库的密码及配置")
+
+
+def check_reset_settings(binary):
+    root = binary.parent / "data"
+    database = root / "state/drive.sqlite3"
+    owner = dict(name="owner", password=secrets.token_hex(16))
+
+    def reset(confirm=b"RESET SETTINGS\n"):
+        return subprocess.run([binary, "--reset-settings"], cwd=binary.parent,
+                              input=confirm, capture_output=True, timeout=10)
+
+    def snapshot():
+        with closing(sqlite3.connect(database)) as db:
+            return list(db.iterdump())
+
+    reject(binary, "--reset-settings")
+    assert not root.exists()
+    with server(binary) as api:
+        api.action("setup", **owner)
+        defaults = api.state()
+        content = b"retain this text"
+        task = api.action("createUpload", name="note.txt", parent=0, size=len(content))
+        api.request(f"/api/part?id={task['id']}&offset=0", content)
+        completed = api.action("finishUpload", id=task["id"])
+        node = api.action("saveUpload", id=task["id"], rev=completed["rev"])["node"]
+        version = api.wait_index(node)["current"]
+        api.action("prefs", previous={}, prefs={"recents": True})
+        api.action("profileData", field="recent", value=[node], previous={"recents": True})
+        api.action("indexPause", category="ocr", paused=True)
+        api.action("indexPause", category="geo", paused=True, **{"global": True})
+        api.action("adminSettings", settingsRev=defaults["admin"]["settingsRev"],
+                   **{**defaults["settings"], "history": False, "documents": False})
+        api.action("photoSettings", epoch=defaults["photoSettings"]["epoch"], geo=False, faces=True)
+        limits = defaults["background"]["defaults"]
+        api.action("indexLimits", previous=limits, limits={**limits, "memory": 512})
+        api.action("recycleRule", enabled=True, days=7, rev=0, space="files", confirm=True, include=False)
+        api.action("opsSchedule", kind="backup", mode="on", hours=10, keep=2,
+                   rev=defaults["admin"]["ops"]["backup"]["rev"])
+        archive = root / "backups" / api.action("backup")["name"]
+        before = api.state()
+        locked = reset()
+        assert locked.returncode != 0 and "已运行" in locked.stderr.decode()
+        assert api.state()["settings"] == before["settings"]
+
+    # Invalid values make the regular settings page unreachable. Recovery
+    # must not require parsing them first, nor use a normal server startup.
+    with closing(sqlite3.connect(database)) as db:
+        db.executescript("""
+            UPDATE settings SET value='broken' WHERE key IN ('rev','ocr','indexLimits');
+            UPDATE photo_settings SET thumbs='broken';
+        """)
+    broken = snapshot()
+    cancelled = reset(b"RESET\n")
+    assert cancelled.returncode == 0 and "取消" in cancelled.stdout.decode() and snapshot() == broken
+    journal = root / "maintenance/restoring"
+    journal.mkdir()
+    assert reset().returncode != 0 and journal.exists() and snapshot() == broken
+    journal.rmdir()
+    restored = reset()
+    assert restored.returncode == 0 and "暂停" in restored.stdout.decode(), restored
+    intact = snapshot()
+    assert reset().returncode == 0 and snapshot() == intact
+    with server(binary) as api:
+        api.action("login", **owner)
+        after = api.state()
+        assert after["settings"] == defaults["settings"]
+        assert after["admin"]["settingsRev"] != before["admin"]["settingsRev"]
+        photos = after["photoSettings"]
+        assert photos["epoch"] > before["photoSettings"]["epoch"]
+        assert photos == {**defaults["photoSettings"], "epoch": photos["epoch"]}
+        assert after["background"]["limits"] == limits
+        assert after["background"]["mine"] == {"ocr": True}
+        assert after["background"]["site"] == {"geo": True, "all": True}
+        assert after["user"] == before["user"] and archive.is_file()
+        assert after["rule"] == before["rule"]
+        assert after["admin"]["ops"]["backup"] == before["admin"]["ops"]["backup"]
+        assert api.node(node)["index"] == "ready"
+        assert api.request(f"/api/download?version={version}") == content
+        api.action("indexPause", category="all", paused=False, **{"global": True})
+        assert api.state()["background"]["site"] == {"geo": True}
+    print("通过：离线设置重置拒绝运行中、空目录与恢复中实例，支持取消、损坏配置恢复和幂等重试，保留个人资料与索引")
 
 
 def foreign_backup(source):
@@ -189,5 +271,7 @@ def exercise(binary):
 if __name__ == "__main__":
     with instance("incompatible") as binary:
         check_incompatible_database(binary)
+    with instance("settings") as binary:
+        check_reset_settings(binary)
     with instance("ops") as binary:
         exercise(binary)

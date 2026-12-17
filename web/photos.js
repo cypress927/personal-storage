@@ -45,6 +45,7 @@
   const personName = p => p?.name || (p ? '未命名人物 '+p.id : '未指定人物');
   const initialMap = () => ({lat:0, lng:0, scale:1, inFrame:false, radius:false, km:50,
     latitude:'',longitude:'',field:'city',place:''});
+  const initialTime = () => ({unit:'month',field:'taken',oldest:false,year:''});
 
   // The map is a local equirectangular projection. Repeating the coastline at
   // either edge lets photos and searches stay together at the antimeridian.
@@ -175,11 +176,11 @@
       </div>`
   };
   window.PhotoLibrary = {
-    props:{drive:{type:Object,required:true}},
+    props:{drive:{type:Object,required:true},previewOnly:Boolean},
     components:{LocalMap,Portrait,LiveVideo,SearchImage:window.SearchImage},
     data:()=>({
       tabs,titles,tab:'all',albumId:0,personId:0,scene:'',showHidden:false,
-      area:initialMap(), unit:'month', field:'taken',oldest:false,year:'',
+      area:initialMap(),...initialTime(),timeOptions:false,moreActions:false,
       mode:'',form:{},problem:'',busy:false,playing:false,timer:0,expanded:false,
       imageState:'loading',slideMs:4200,downloadNotice:''
     }),
@@ -234,7 +235,12 @@
         return this.photos
       },
       years(){ return [...new Set(this.members.map(n=>this.date(n).slice(0,4)))].sort().reverse() },
+      timeLabel(){
+        return [this.year&&this.year+' 年',this.field==='taken'?'拍摄时间':'上传时间',
+          {year:'按年',month:'按月',day:'按日'}[this.unit],this.oldest?'最早优先':'最新优先'].filter(Boolean).join(' · ')
+      },
       visible(){
+        if(this.previewOnly)return [];
         const dates=this.members.map(n=>({n,date:this.date(n)})).filter(x=>x.date.startsWith(this.year));
         dates.sort((a,b)=>(this.oldest?1:-1)*(a.date.localeCompare(b.date)||a.n.id-b.n.id));
         return dates.map(x=>x.n)
@@ -259,23 +265,35 @@
         return f.resetLocation||f.resetDate||f.clearLocation||f.taken!==(p.taken||'')||
           f.place!==(p.place||'')||f.lat!==(p.lat??'')||f.lng!==(p.lng??'')
       },
+      groupChanged(){
+        const x=this.form;
+        if(this.mode!=='editAlbum'&&this.mode!=='editPerson')return false;
+        return x.name!==x.startName||x.cover!==x.originalCover||x.hidden!==x.startHidden||x.position!==x.startPosition
+      },
       coverChoices(){
         return (this.mode==='editAlbum'?this.albumsById:this.peopleById).get(this.form.id)||[]
       },
       activeFace(){return this.item?.photo?.faces?.find(f=>f.id===this.form.face)},
+      faceChanged(){
+        const x=this.form;
+        return this.mode==='faces'&&(x.act!=='assign'||x.person!==(this.activeFace?.person||0)||!!x.name)
+      },
       dialogTitle(){return this.titles[this.mode]},
       formButton(){
         return ({add:'添加',remove:'移除',deleteAlbum:'删除相册',deletePerson:'删除人物',merge:'合并人物',
           person:'创建人物',album:'创建相册',faces:'保存标记'})[this.mode]||'保存'
       },
-      risky(){return ['deleteAlbum','deletePerson','merge'].includes(this.mode)},
+      risky(){return ['deleteAlbum','deletePerson','merge'].includes(this.mode)||this.form.act==='delete'},
       coordinatesOK(){
         const a=this.area;
         return [a.latitude,a.longitude,a.km].every(n=>n!==''&&Number.isFinite(+n))&&Math.abs(a.latitude)<=90&&Math.abs(a.longitude)<=180&&+a.km>0
       }
     },
     watch:{
-      visible(rows){this.d.keepVisible(rows)},
+      // The embedded viewer borrows the file browser's results. It must
+      // never reconcile a mixed selection against the photo wall.
+      visible(rows){if(!this.previewOnly)this.d.keepVisible(rows)},
+      'chosen.length'(count){if(!count)this.moreActions=false},
       'item.current'(){
         this.imageState='loading';this.downloadNotice='';
         if(!this.item)this.pause()
@@ -286,7 +304,7 @@
         if(version)this.timer=setTimeout(()=>this.step(1),this.slideMs)
       },
       'drive.photoFocus':{immediate:true,handler(id){
-        if(id)this.$nextTick(()=>this.focusPhoto(id))
+        if(id&&!this.previewOnly)this.$nextTick(()=>this.focusPhoto(id))
       }}
     },
     mounted(){
@@ -328,7 +346,6 @@
       setFrame(lat,lng,scale){
         scale=clip(scale,1,512);
         Object.assign(this.area,{scale,lng:scale===1?0:fold(lng),lat:clip(lat,-90+90/scale,90-90/scale)})
-        this.clear()
       },
       centerAt(p){
         const a=this.area;
@@ -342,10 +359,10 @@
         if(a.radius&&(!this.coordinatesOK||!hasGPS(p)||distance(p,{lat:+a.latitude,lng:+a.longitude})>+a.km))return false;
         return true
       },
-      clear(){this.d.unselect();this.year=''},
-      resetArea(){this.area=initialMap();this.clear()},
+      resetTime(){Object.assign(this,initialTime())},
+      resetArea(){this.area=initialMap()},
       openTab(tab,value=0){
-        this.clear();this.tab=tab;
+        this.d.unselect();this.year='';this.tab=tab;this.timeOptions=false;this.moreActions=false;
         this.albumId=tab==='albums'?value:0;
         this.personId=tab==='people'?value:0;
         this.scene=tab==='scenes'?value:'';
@@ -372,6 +389,12 @@
       },
       open(mode,form={}){
         if(this.busy)return;
+        if(!this.mode){
+          this.returnFocus=document.activeElement;
+          this.originPhoto=mode==='view'?form.id:0
+        }
+        if(mode==='editPerson'||mode==='editAlbum')
+          Object.assign(form,{startName:form.name,startHidden:form.hidden,startPosition:form.position});
         this.pause();
         this.expanded=false;this.problem='';this.mode=mode;this.form=form;
         this.imageState='loading';this.downloadNotice='';
@@ -380,7 +403,12 @@
       close(){
         if(this.busy)return;
         this.pause();this.$refs.box?.close();
-        this.mode='';this.problem='';this.form={};this.expanded=false
+        this.mode='';this.problem='';this.form={};this.expanded=false;
+        const origin=this.returnFocus;
+        const target=origin?.isConnected&&origin!==document.body?origin:
+          this.originPhoto&&document.querySelector('[data-node="'+Number(this.originPhoto)+'"]');
+        if(target)target.focus({preventScroll:true});
+        this.returnFocus=null;this.originPhoto=0
       },
       editPhoto(n){
         const p=n.photo;
@@ -410,8 +438,9 @@
       },
       beginView(n,play=false,hit=null) {
         if(!n)return;
-        const ids=this.visible.map(x=>x.id);
-        this.open('view',{id:n.id,ids:ids.includes(n.id)?ids:[n.id],hit});
+        const rows=this.previewOnly?this.d.rows.filter(f=>f.photo&&!f.trash):this.visible;
+        const ids=rows.map(x=>x.id);
+        this.open('view',{id:n.id,ids:ids.includes(n.id)?ids:[n.id],hit:hit||this.d.previewHit(n)});
         if(play)this.play()
       },
       suspend(){if(document.hidden){this.pause();this.$refs.live?.pause()}},
@@ -421,7 +450,8 @@
         const ids=this.form.ids.filter(id=>this.d.map[id]&&!this.d.map[id].trash&&this.d.map[id].parent===-1);
         this.form.ids=ids;
         if(ids.length<2){this.pause();return}
-        this.form.id=ids[(ids.indexOf(this.form.id)+dir+ids.length)%ids.length]
+        this.form.id=ids[(ids.indexOf(this.form.id)+dir+ids.length)%ids.length];
+        this.form.hit=this.d.previewHit(this.item)
       },
       key(e){
         if(this.mode!=='view'||!this.item||e.target.tagName==='VIDEO')return;
@@ -434,8 +464,8 @@
       },
       withItem(op) {
         const n=this.item;
-        this.close();this.d.selection=[n.id];
-        if(op==='bundle')this.d.bundle();
+        this.close();
+        if(op==='bundle')this.d.bundle([n]);
         else this.d.open(op,n)
       },
       payload(){
@@ -492,7 +522,7 @@
             editAlbum:'已保存相册',editPerson:'已保存人物',deleteAlbum:'已删除相册，原件仍在照片库',deletePerson:'已删除人物',
             meta:'已保存照片信息',faces:'已更新人物标记',merge:'已合并人物'}[this.mode];
           if(['deleteAlbum','deletePerson'].includes(this.mode))this.openTab(this.tab);
-          if(['add','remove','faces','meta','merge'].includes(this.mode))this.d.unselect();
+          if(['add','remove','merge'].includes(this.mode))this.d.unselect();
           this.d.feedback(msg);
           this.busy=false;this.close()
         }catch(e){
@@ -503,6 +533,7 @@
       }
     },
     template:`
+      <template v-if="!previewOnly">
       <div class="heading photo-heading">
         <h1>照片空间 <small>{{photos.length}} 张</small></h1>
         <div class="actions">
@@ -554,7 +585,7 @@
             </div>
           </div>
           <p v-if="!person" class="muted">{{opts.faces?'自动分组可能有误。':'人脸识别已关闭。'}}在照片详情中选择“标记与纠正人物”，可手动指定、拆分或忽略人脸。</p>
-          <div v-if="analysisNotice&&!person" class="actions"><small>{{analysisNotice}}</small><button class="link" @click="d.go('tasks')">查看分析任务</button></div>
+          <div v-if="!person" class="actions"><small v-if="analysisNotice">{{analysisNotice}}</small><button class="link" @click="d.goSection('tasks','index')">查看分析任务</button></div>
           <div v-if="!person" class="ph-folders ph-people">
             <article v-for="p in personCards" class="ph-folder" :key="p.id">
               <button @click="openTab('people',p.id)" :aria-label="'查看人物 '+personName(p)">
@@ -572,7 +603,7 @@
           <div class="ph-row">
             <button v-if="scene" class="link" @click="openTab('scenes')"><ic n="ChevronLeft"></ic>所有分类</button>
             <h2 v-else>场景与物体</h2>
-            <button @click="d.go('tasks')">查看分析任务</button>
+            <button @click="d.goSection('tasks','index')">查看分析任务</button>
           </div>
           <p v-if="analysisNotice" class="muted">{{analysisNotice}}</p>
           <div v-if="!sceneCards.length" class="ph-empty"><ic n="Tags"></ic>
@@ -594,21 +625,21 @@
           <local-map :points="photos" :area="area" @set="setFrame" @choose="centerAt"></local-map>
           <small>离线示意图 · Natural Earth 数据。点击地图放大，点击单个标记查找附近照片。地名按 50 km 内最近的数据点推测，可能与实际行政区不同。</small>
           <div class="actions">
-            <label><input type="checkbox" v-model="area.inFrame" @change="clear"> 仅看地图范围内</label>
-            <label><input type="checkbox" v-model="area.radius" @change="clear"> 按距离查找</label>
+            <label><input type="checkbox" v-model="area.inFrame"> 仅看地图范围内</label>
+            <label><input type="checkbox" v-model="area.radius"> 按距离查找</label>
           </div>
           <div class="ph-fields" v-if="area.radius">
-            <label>中心纬度<input type="number" step="any" min="-90" max="90" v-model="area.latitude" @input="clear"></label>
-            <label>中心经度<input type="number" step="any" min="-180" max="180" v-model="area.longitude" @input="clear"></label>
-            <label>半径（公里）<input type="number" step="any" min="0" v-model="area.km" @input="clear"></label>
+            <label>中心纬度<input type="number" step="any" min="-90" max="90" v-model="area.latitude"></label>
+            <label>中心经度<input type="number" step="any" min="-180" max="180" v-model="area.longitude"></label>
+            <label>半径（公里）<input type="number" step="any" min="0" v-model="area.km"></label>
             <button @click="centerAt(area)">用地图中心</button>
           </div>
           <small v-if="area.radius&&!coordinatesOK" class="danger">请填写有效经纬度及大于 0 的半径。</small>
           <div class="actions">
-            <select aria-label="地点分组" v-model="area.field" @change="area.place=''; clear()">
+            <select aria-label="地点分组" v-model="area.field" @change="area.place=''">
               <option value="country">国家或地区</option><option value="region">行政区</option><option value="city">城市</option><option value="place">自定义地名</option>
             </select>
-            <select aria-label="选择地点" v-model="area.place" @change="clear">
+            <select aria-label="选择地点" v-model="area.place">
               <option value="">所有地点</option>
               <option v-for="p in placeCards" :key="p.name" :value="p.name">{{p.name}} · {{p.count}} 张</option>
             </select>
@@ -619,18 +650,27 @@
             <h2>{{groupTitle}} <small>{{visible.length}} 张</small></h2>
             <div class="actions">
               <button v-if="tab==='all'" class="link" @click="d.photoReports()">重复与相似</button>
-              <select aria-label="时间来源" v-model="field" @change="clear">
-                <option value="taken">按拍摄时间</option><option value="uploaded">按上传时间</option>
-              </select>
-              <select aria-label="年份" v-model="year" @change="d.unselect()">
-                <option value="">所有年份</option><option v-for="y in years" :key="y" :value="y">{{y}} 年</option>
-              </select>
-              <select aria-label="时间分组" v-model="unit">
-                <option value="year">按年</option><option value="month">按月</option><option value="day">按日</option>
-              </select>
-              <button @click="oldest=!oldest"><ic n="ArrowUpDown"></ic>{{oldest?'最早优先':'最新优先'}}</button>
+              <button aria-controls="ph-time-options" :aria-expanded="timeOptions" @click="timeOptions=!timeOptions"><ic n="ArrowUpDown"></ic>时间与排序</button>
               <button v-if="visible.length>1" @click="beginView(visible[0],true)"><ic n="Play"></ic>幻灯片</button>
             </div>
+          </div>
+          <div class="actions ph-time">
+            <small>{{timeLabel}}</small>
+            <button v-if="year" class="link" @click="year=''">查看所有年份</button>
+          </div>
+          <div class="ph-fields ph-time-options" id="ph-time-options" v-show="timeOptions">
+              <label>时间来源<select aria-label="时间来源" v-model="field" @change="year=''">
+                <option value="taken">按拍摄时间</option><option value="uploaded">按上传时间</option>
+              </select></label>
+              <label>年份<select aria-label="年份" v-model="year">
+                <option v-if="year&&!years.includes(year)" :value="year">{{year}} 年 · 无照片</option>
+                <option value="">所有年份</option><option v-for="y in years" :key="y" :value="y">{{y}} 年</option>
+              </select></label>
+              <label>时间分组<select aria-label="时间分组" v-model="unit">
+                <option value="year">按年</option><option value="month">按月</option><option value="day">按日</option>
+              </select></label>
+              <label>时间顺序<select v-model="oldest"><option :value="false">最新优先</option><option :value="true">最早优先</option></select></label>
+              <button class="link" @click="resetTime">重置时间与排序</button>
           </div>
           <div v-if="chosen.length||visible.length" class="actions ph-actions" aria-label="照片操作">
             <label><input type="checkbox" :checked="allChecked" :indeterminate="!!chosen.length&&!allChecked" @change="toggleGroup(visible)"> 全选当前结果</label>
@@ -639,14 +679,17 @@
               <button class="link" @click="d.unselect()">取消选择</button>
               <button @click="showAlbumPicker">添加到相册</button>
               <button v-if="album" @click="remove">从相册移除</button>
-              <button v-if="chosen.length===1" @click="editPhoto(chosen[0])">照片详情</button>
-              <button v-if="chosen.length===1" @click="editFaces(chosen[0])">标记与纠正人物</button>
               <button @click="d.bundle()">打包下载</button>
-              <button @click="d.portableExport(false)">导出文件</button>
               <button @click="d.shareSelection()">分享链接</button>
-              <button @click="d.transfer('copy',chosen)">复制到文件空间</button>
-              <button @click="d.transfer('move',chosen)">移动到文件空间</button>
-              <button class="danger" @click="d.open('trash')">移入回收站</button>
+              <button :aria-expanded="moreActions" aria-controls="ph-more" @click="moreActions=!moreActions"><ic n="Ellipsis"></ic>更多操作</button>
+              <div id="ph-more" class="actions" v-show="moreActions">
+                <button v-if="chosen.length===1" @click="editPhoto(chosen[0])">照片详情</button>
+                <button v-if="chosen.length===1" @click="editFaces(chosen[0])">标记与纠正人物</button>
+                <button @click="d.portableExport(false)">导出文件</button>
+                <button @click="d.transfer('copy',chosen)">复制到文件空间</button>
+                <button @click="d.transfer('move',chosen)">移动到文件空间</button>
+                <button class="danger" @click="d.open('trash')">移入回收站</button>
+              </div>
             </template>
             <small v-else>点击照片查看原图，勾选后可批量整理。</small>
           </div>
@@ -688,9 +731,8 @@
           </section>
         </template>
       </div>
-      <drive-feedback :drive="d" idle="照片保存在本机">
-        <button class="link" @click="d.go('tasks')">查看记录</button>
-      </drive-feedback>
+      <drive-feedback :drive="d" idle="照片保存在本机" task-links></drive-feedback>
+      </template>
       <dialog ref="box" class="ph-dialog" :class="{'ph-preview':mode==='view','ph-expanded':expanded}" aria-labelledby="ph-title"
           @cancel.prevent="close" @keydown="key">
         <form v-if="mode" @submit.prevent="save">
@@ -698,6 +740,7 @@
             <h2 id="ph-title">{{dialogTitle}}</h2>
             <button type="button" class="icon-btn" :disabled="busy" aria-label="关闭照片面板" @click="close"><ic n="X"></ic></button>
           </div>
+          <fieldset class="ph-body" :disabled="busy">
           <template v-if="['view','meta','faces'].includes(mode)&&!item">
             <p class="notice">这张照片已不在照片库中，请关闭面板后重新选择。</p>
           </template>
@@ -747,7 +790,7 @@
             </div>
             <p v-if="item.description">{{item.description}}</p>
             <p v-if="item.tags">标签 · {{item.tags}}</p>
-            <small>修改拍摄时间或位置后，请先保存或取消再打开其他面板。</small>
+            <small v-if="metaChanged" role="status">拍摄信息尚未保存，请先保存或取消再打开其他面板。</small>
             <label>拍摄时间<input v-model="form.taken" type="datetime-local" :disabled="form.resetDate"></label>
             <small>{{item.photo.takenManual?'手动设置':item.photo.taken?'来自原图':'未记录，时间线按上传时间展示'}}</small>
             <label><input type="checkbox" v-model="form.resetDate"> 恢复原图拍摄时间</label>
@@ -766,13 +809,15 @@
             <small>拍摄时间和位置仅修改照片库记录。原图下载或分享仍可能包含原始 GPS 信息。</small>
           </template>
           <template v-else-if="mode==='faces'">
+            <fieldset class="ph-body" :disabled="faceChanged">
             <portrait :key="item.current" :item="item" :src="d.url(item.current,true)" :selected="form.face"
               @select="editFaces(item,$event)"></portrait>
             <div class="actions">
               <button type="button" v-for="(face,i) in item.photo.faces" :key="face.id" :class="{soft:form.face===face.id}"
-                @click="editFaces(item,face)">{{i+1}} · {{face.ignored?'已忽略':personName(people.find(p=>p.id===face.person))}}</button>
+                @click="editFaces(item,face)">{{i+1}} · {{face.ignored?'已忽略':personName(people.find(p=>p.id===face.person))}} · {{face.manual?'手动':'自动'}}</button>
               <button type="button" :class="{soft:!form.face}" @click="editFaces(item)">新增人物标记</button>
             </div>
+            </fieldset>
             <template v-if="activeFace">
               <p>正在修改第 {{item.photo.faces.indexOf(activeFace)+1}} 个标记。选择“新人物”可将此人从原分组拆出。</p>
               <label>处理方式
@@ -791,6 +836,8 @@
               </select></label>
               <label v-if="!form.person">新人物名称<input required maxlength="80" v-model="form.name"></label>
             </template>
+            <p v-if="form.act==='delete'" class="notice">保存后会移除这个手动标记，人物与原图都会保留。</p>
+            <button v-if="faceChanged" type="button" class="link" @click="editFaces(item,activeFace)">放弃本次标记修改</button>
           </template>
           <template v-else-if="mode==='add'">
             <p>添加 {{form.ids.length}} 张照片。原件仍在照片库，不新增配额占用。</p>
@@ -826,11 +873,12 @@
                 <option v-for="(a,i) in albums" :key="a.id" :value="i">第 {{i+1}} 位</option>
               </select></label>
               <label v-else><input type="checkbox" v-model="form.hidden"> 隐藏人物</label>
-              <div class="actions">
+              <small v-if="groupChanged" role="status">有未保存的修改，请先保存或取消。</small>
+              <fieldset class="actions" :disabled="groupChanged">
                 <button type="button" v-if="mode==='editPerson'&&people.length>1" @click="confirmMerge">合并人物</button>
                 <button type="button" class="link danger" v-if="mode==='editAlbum'" @click="open('deleteAlbum',{id:form.id,rev:form.rev,name:form.originalName})">删除相册</button>
                 <button type="button" class="link danger" v-else @click="open('deletePerson',{id:form.id,rev:form.rev,name:form.originalName})">删除人物</button>
-              </div>
+              </fieldset>
             </template>
           </template>
           <template v-if="item?.live&&['view','meta'].includes(mode)">
@@ -842,6 +890,7 @@
               <small v-if="downloadNotice==='实况视频'" role="status">已请求下载实况视频，请在浏览器中查看。</small>
             </div>
           </template>
+          </fieldset>
           <p v-if="problem" class="error" role="alert" ref="problem">{{problem}}</p>
           <footer>
             <button type="button" :disabled="busy" @click="close">{{mode==='view'?'关闭':'取消'}}</button>

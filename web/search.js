@@ -258,7 +258,7 @@
 
   window.DriveSearch={
     components:{SearchImage},
-    data:()=>({previewHits:{},hitCriteria:'',
+    data:()=>({previewHits:{},hitCriteria:'',hitEpoch:null,
       filter:null,editingFilters:false,searchSeq:0,searchDelay:null,searchBusy:false,searchError:'',
       matches:{},words:[],indexChanged:false}),
     computed:{
@@ -294,8 +294,10 @@
         clearTimeout(this.searchDelay);
         const seq=++this.searchSeq;
         this.searchError='';this.indexChanged=false;
-        if(!this.searching||!this.user){this.matches={};this.previewHits={};this.words=[];this.searchBusy=false;return}
-        this.searchBusy=true;
+        if(!this.searching||!this.user){this.hitCriteria='';this.matches={};this.previewHits={};this.words=[];this.searchBusy=false;return}
+        // Keep the rows in place during a same-query refresh (e.g. saving
+        // playback progress). A new query or changed index must start clean.
+        this.searchBusy=this.hitCriteria!==this.criteria||this.hitEpoch!==this.s.indexEpoch;
         this.searchDelay=setTimeout(()=>this.findMatches(seq),delay);
       },
       async findMatches(seq){
@@ -325,15 +327,14 @@
                 engine:f.engine,epoch:this.s.indexEpoch,terms:matched,boxes:c.boxes||[],snippet:c.snippet})
             }
           }
-          this.previewHits=locations;this.hitCriteria=this.criteria;
+          this.previewHits=locations;this.hitCriteria=this.criteria;this.hitEpoch=this.s.indexEpoch;
           this.matches=result;this.words=words;
           this.keepSelection(id=>!!result[id]);
-        }catch(e){if(seq===this.searchSeq){this.searchError=e.message;this.matches={};this.previewHits={};this.unselect()}}
+        }catch(e){if(seq===this.searchSeq){this.searchError=e.message;this.hitCriteria='';this.matches={};this.previewHits={};this.unselect()}}
         finally{if(seq===this.searchSeq)this.searchBusy=false}
       },
       showLocation(f){
-        const state={...this.searchRange,scopeId:this.scopeId,query:this.query,filter:this.filter&&JSON.parse(JSON.stringify(this.filter)),folder:this.folder};
-        history.replaceState({...history.state,driveSearch:state},'');
+        this.rememberSearch();
         this.locate(f)
       },
     }

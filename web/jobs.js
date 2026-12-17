@@ -54,16 +54,16 @@
     if(job?.state==='done'){
       d.feedback(labels[kind]+'已完成',job.done+' 项'+(job.skipped?'，跳过 '+job.skipped+' 项':'')+(job.lost?'，有 '+job.lost+' 个相册关联已失效':''));
     }else if(job?.state==='blocked'){
-      d.error='已完成 '+job.done+' 项，'+job.name+' 需要处理。'+job.error+' · 请进入任务与记录';
+      d.error='已完成 '+job.done+' 项，'+job.name+' 需要处理。'+job.error+' · 请进入“任务与记录 › 文件任务”';
     }else{
-      d.feedback('批量任务已提交','请在任务与记录查看进度和结果')
+      d.feedback('批量任务已提交','请在“任务与记录 › 文件任务”查看进度和结果')
     }
   };
 
   // This view reads status and sends explicit commands. Unmounting it never
   // changes a job. A filter switch invalidates late responses from the old view.
   window.FileTasks={
-    props:{drive:Object,scope:String},
+    props:{drive:Object,scope:String,uploadsOnly:Boolean},
     data:()=>({jobs:[],groups:[],issues:[],busy:false,refreshing:false,error:'',poll:null,seq:0,loaded:false,states}),
     computed:{
       d(){return this.drive},
@@ -115,7 +115,7 @@
           if(changed&&!this.d.mode&&!this.d.busy&&!this.d.selection.length&&!this.d.processing){
             await this.d.refresh();if(seq!==this.seq)return;
           }
-          if(this.finishing||(this.scope?this.job?.state==='running':this.jobs.some(j=>j.state==='running'))){
+          if(this.finishing||(!this.uploadsOnly&&(this.scope?this.job?.state==='running':this.jobs.some(j=>j.state==='running')))){
             this.poll=setTimeout(async()=>{
               if(this.finishing&&!this.d.mode&&!this.d.busy&&!this.d.processing&&!this.d.selection.length){
                 await this.d.refresh();
@@ -154,8 +154,7 @@
         }finally{this.busy=false}
       },
       openReport(job){
-        this.d.go('library');
-        this.d.photoTools=job.photos?'reports':'';
+        this.d.goSection('library',job.photos?'reports':'similar');
       }
     },
     template:`
@@ -180,10 +179,11 @@
             <button @click="d.enter(f)">预览</button><button class="link" @click="d.locate(f)">打开所在位置</button></div>
         </div>
       </section>
-      <section v-else-if="jobs.length||error" class="panel card stack">
+      <section v-else-if="!uploadsOnly" class="panel card stack">
         <div class="line-between"><h2>后台文件任务</h2><button class="link" :disabled="busy||refreshing" @click="refreshList">{{refreshing?'正在刷新…':'刷新任务'}}</button></div>
         <p class="muted">关闭页面后继续处理。跳过或停止只影响尚未完成的项目。批量操作保留最近 20 条结果，文件列表可手动刷新。</p>
         <p v-if="error" class="error" role="alert">{{error}}</p>
+        <p v-if="!jobs.length&&!error" class="muted" role="status">{{loaded?'暂时没有批量操作或相似图片分析任务':'正在读取任务…'}}</p>
         <div v-for="j in jobs" :key="j.id" class="task-row">
           <div class="line-between">
             <b>{{j.kind==='similar'?(j.photos?'照片空间':'全部空间')+' · 相似图片':d.labels[j.kind]}} · {{status(j)}}</b>

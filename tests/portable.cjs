@@ -166,14 +166,18 @@ module.exports=async({page,url})=>{
 
   await page.reload();
   for(const f of [current,big])await page.locator('input[aria-label="选择 '+f.name+'"]').check();
-  await btn("导出文件",page.locator(".toolbar")).click();
+  await btn("更多",page.locator(".toolbar")).click();
+  await btn("导出文件",page.locator("dialog[open]")).click();
   await dialog.locator("select").first().selectOption("all");
+  await dialog.getByText(/预计 3 份文件/).waitFor();
+  await dialog.locator(".portable-split summary").click();
   await dialog.locator("select").last().selectOption("1");
   await btn("生成导出包").click();
   const parts=dialog.locator(".portable-list a");
   await parts.nth(1).waitFor();
   await requestDownload(parts.first());
   await parts.first().getByText("已请求").waitFor();
+  await dialog.getByText(/已请求 1 \/ 2 卷/).waitFor();
   assert.equal(await parts.nth(1).getByText("已请求").count(),0);
   const files=[];
   for(const part of await parts.all()){
@@ -188,9 +192,18 @@ module.exports=async({page,url})=>{
   const all=inspect(packed);
   assert.equal(all.entries.length,3);
   assert.equal(all.entries.find(r=>r.version===current.current).sha256,digest(text));
+  const oldPart=url+await parts.first().getAttribute("href");
+  const released=page.waitForResponse(response=>response.url()===url+"/api/portable/release");
+  await btn("调整导出选项").click();
+  assert((await released).ok());
+  assert.equal((await api.get(oldPart)).status(),409);
+  assert.equal(await dialog.locator("select").first().inputValue(),"all");
+  await btn("生成导出包").click();
+  await parts.nth(1).waitFor();
   await btn("释放并关闭").click();
   for(const f of [current,big])await page.locator('input[aria-label="选择 '+f.name+'"]').uncheck();
-  await btn("导入导出包",page).click();
+  await btn("导入方式",page).click();
+  await btn("导入导出包",page.locator("dialog[open]")).click();
   const input=dialog.locator("input[type=file]");
   await input.setInputFiles(files[1]);
   await dialog.locator(".error",{hasText:"缺卷"}).waitFor();
@@ -206,6 +219,11 @@ module.exports=async({page,url})=>{
   const before=await state();
   await input.setInputFiles([...files].reverse());
   await dialog.locator(".portable-line.conflict").first().waitFor();
+  await dialog.getByPlaceholder("筛选导入路径").fill(big.name);
+  await btn("跳过冲突").click();
+  assert(await btn("确认导入").isDisabled(),"筛选外的同名文件仍需处理");
+  await btn("重置名称和勾选").click();
+  assert.equal(await dialog.locator(".portable-line.conflict").count(),2);
   await dialog.locator(".portable-line",{hasText:big.name}).locator("input[type=checkbox]").uncheck();
   await btn("为同名项编号").click();
   assert.equal((await state()).uploads.length,before.uploads.length);

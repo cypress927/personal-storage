@@ -114,6 +114,7 @@ const errors=[];
   await matches.filter({hasText:'chelsea.png'}).getByText(/相似度/).waitFor();
   assert.equal(await matches.count(),1);
   await page.locator('.sidebar .nav-item').filter({hasText:'任务与记录'}).click();
+  await btn('后台索引').click();
   await btn('照片索引').click();
   await btn('关闭人脸').click();
   await btn('开启人脸').waitFor();

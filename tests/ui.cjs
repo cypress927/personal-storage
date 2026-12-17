@@ -14,10 +14,10 @@ fs.copyFileSync(path.join(work,"target",process.env.PROFILE||"debug",program),ex
 const server = spawn(exe, ["--port","0"],{cwd:root,stdio:["ignore","pipe","inherit"]});
 let browser, page;
 const errors=[];
-const shot = async name=>{
+const shot = async (name,source=page)=>{
   if(name!=="error"&&process.env.UI_SCREENSHOTS!=="1")return;
   const file=path.join(work,"screenshots",name+".png");
-  await page.screenshot({path:file});
+  await source.screenshot({path:file,animations:'disabled'});
   if(name==="error")console.error("失败截图",file);
 };
 (async()=>{
@@ -105,11 +105,12 @@ const shot = async name=>{
   await btn(file.name+" 更多").click();
   await btn("重命名",dialog).click();
   await dialog.locator("input").fill("第一次计划.txt");
-  await btn("稍后处理",dialog).click();
+  await btn("加入待处理",dialog).click();
   await nav("任务与记录");
+  await btn("文件任务",page.locator(".section-nav")).click();
   await btn("继续处理").click();
   await dialog.locator("input").fill("更新画册.txt");
-  await btn("稍后处理",dialog).click();
+  await btn("更新计划",dialog).click();
   await dialog.waitFor({state:"hidden"});
   await page.reload();
   await btn("继续处理").click();
@@ -130,6 +131,7 @@ const shot = async name=>{
   });
   assert.equal(partial.status(),200);
   await page.reload();
+  await btn("上传空间",page.locator(".section-nav")).click();
   const choose=async value=>{
     const chooser=page.waitForEvent("filechooser");
     await btn("继续上传").click();
@@ -144,6 +146,7 @@ const shot = async name=>{
   assert.deepEqual(await (await page.request.get(url+"/api/download?version="+node.current)).body(),file.buffer);
   assert(snapshot.nodes.some(n=>n.name==="更新画册.txt"));
   console.log("浏览器验证通过：计划跨刷新继续、续传拒绝错误文件、重选正确文件后保存");
+  await btn("操作记录").click();
   await btn("撤销重命名 · 更新画册.txt").click();
   assert.equal(await dialog.locator("input").inputValue(),file.name);
   await btn("重命名",dialog).click();
@@ -170,6 +173,7 @@ const shot = async name=>{
   await require("./retry.cjs")(page, "backup", dialog, btn("创建备份",dialog),
     ()=>dialog.waitFor({state:"hidden"}));
   assert.equal((await backups()).length,beforeBackup+1);
+  await require("./admin_feedback.cjs").backup(page);
   await btn("迁移").click();
   await shot("migration");
   await nav("我的文件");
@@ -188,6 +192,7 @@ const shot = async name=>{
   await require("./photos_ui.cjs")({page,btn,nav,dialog,url,shot});
   await require("./space_ui.cjs")({page,btn,nav,dialog,url,shot});
   await require("./live_playback.cjs")({page,btn,nav,dialog});
+  await require("./journeys.cjs")({page,url,shot});
   await require("./docs_ui.cjs")(browser);
   assert.deepEqual(errors,[]);
   console.log("浏览器验证通过：首次启动、目录、上传、重名重试、空间、回收恢复、管理员和手机布局");

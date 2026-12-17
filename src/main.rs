@@ -20,6 +20,7 @@ mod models;
 mod operations;
 mod photos;
 mod portable;
+mod preferences;
 mod records;
 mod search;
 mod server;
@@ -96,6 +97,7 @@ fn main() {
 async fn start(args: &[String]) -> Result<()> {
     let dir = std::env::current_exe()?.parent().unwrap().to_owned();
     let root = dir.join("data");
+    let reset_settings = matches!(args, [op, ..] if op == "--reset-settings");
     let owned_dir = |path: &Path| -> Result<()> {
         if path.is_symlink() {
             return err("运行目录内不允许使用符号链接");
@@ -103,14 +105,42 @@ async fn start(args: &[String]) -> Result<()> {
         fs::create_dir_all(path)?;
         Ok(())
     };
-    owned_dir(&root)?;
+    if reset_settings {
+        // A mistyped recovery command must not create a new instance or
+        // run ordinary startup cleanup in an unrelated data directory.
+        if args.len() != 1 {
+            return err("用法：cloud-drive --reset-settings");
+        }
+        if root.is_symlink()
+            || root.join("state").is_symlink()
+            || !root.join(database::FILE).is_file()
+        {
+            return err("未找到可重置的已有数据库，请核对程序所在目录");
+        }
+    } else {
+        owned_dir(&root)?;
+    }
+    let lock_path = root.join("instance.lock");
+    if lock_path.is_symlink() {
+        return err("实例锁不允许使用符号链接");
+    }
     let lock = fs::File::options()
         .write(true)
         .create(true)
         .truncate(false)
-        .open(root.join("instance.lock"))?;
+        .open(lock_path)?;
     if lock.try_lock().is_err() {
         return err("网盘实例已运行，请使用已有实例");
+    }
+    if reset_settings {
+        if root.join("maintenance").is_symlink()
+            || root.join("maintenance/restoring").try_exists()?
+        {
+            return err("实例可能正在恢复，请先核对维护目录并完成整站恢复");
+        }
+        let mut db = database::open_existing(&root)?;
+        println!("数据目录 {}", root.display());
+        return settings::reset_offline(&mut db);
     }
     backup::recover(&root)?;
     for child in ["state", "staging", "objects", "backups", "maintenance"] {
@@ -134,7 +164,7 @@ async fn start(args: &[String]) -> Result<()> {
             .parse::<u16>()
             .map_err(|_| Error(StatusCode::BAD_REQUEST, "端口格式错误".into()))?,
         _ => {
-            return err("用法：cloud-drive [--port 7878] 或 --restore 备份文件名 或 --reset-owner")
+            return err("用法：cloud-drive [--port 7878] 或 --restore 备份文件名 或 --reset-owner 或 --reset-settings")
         }
     };
     let c = database::open(&root)?;

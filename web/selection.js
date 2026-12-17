@@ -18,6 +18,7 @@ const SelectionMixin = {
     canShare() { return this.pickedRows.every(f => !f.folder && !f.trash) },
     folders() { return this.s.nodes.filter(f => f.folder && !f.trash) },
     parents() { return this.folder ? [{id: 0, name: '我的文件'}, ...this.ancestors(this.folder).slice(0, -1)] : [] },
+    referenceView() { return this.searching || ['recent','favorites'].includes(this.page) },
     browser() { return ['files', 'recent', 'favorites', 'trash'].includes(this.page) },
     rows() {
       const search = this.searching;

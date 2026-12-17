@@ -9,6 +9,7 @@
   };
   const kinds=['geo','faces','scenes','semantic'];
   const packs={faces:'人脸模型',clip:'中文图文模型'};
+  window.adminDestinations['照片索引']=[...Object.values(fields).map(([name])=>name),'照片分析模型',...Object.values(packs)];
   const assets=Vue.reactive({loaded:null,busy:false,error:''});
   let checking;
   function loadModels(action='status',pack,id) {
@@ -78,7 +79,7 @@
               else if(!this.busy&&!this.mode&&!this.processing&&!this.selection.length&&!this.error&&
                 !document.querySelector('dialog[open],:active:is(button,a,input,select,textarea)')&&
                 ['tasks','photos','files'].includes(this.page))await this.refresh();
-              else if(this.page==='admin')Object.assign(s.background,{site:latest.site,pending:latest.pending,failed:latest.failed});
+              else if(this.page==='admin')Object.assign(s.background,{site:latest.site,pending:latest.pending,failed:latest.failed,limits:latest.limits});
             }else{s.background=latest}
           }
         }catch(e){this.statusError=e.message}
@@ -99,7 +100,7 @@
         </div>
         <p class="muted">每张照片的每类索引各计一项。服务端在后台分析，回收站中的照片恢复后再处理。</p>
         <div v-if="drive.statusError||assets.error" class="notice">{{drive.statusError||assets.error}}</div>
-        <p class="notice" v-if="drive.photoMissing.length">等待安装或修复{{drive.photoMissing.map(k=>packs[k]).join('、')}}。请联系本机管理员。</p>
+        <p class="notice" v-if="drive.photoMissing.length">等待安装或修复{{drive.photoMissing.map(k=>packs[k]).join('、')}}。{{drive.user.admin?'请在照片索引中管理模型。':'请联系本机管理员。'}}</p>
         <div class="actions">
           <button v-if="drive.user.admin" @click="drive.openSetting({section:'照片索引'})">照片索引</button>
           <button :disabled="drive.refreshing" @click="drive.refreshNow()">{{drive.refreshing?'正在刷新…':'刷新分析状态'}}</button>
@@ -108,11 +109,12 @@
   };
 
   window.PhotoSettings={
-    props:{state:Object,run:Function},
+    props:{state:Object,run:Function,refresh:Function},
+    emits:['settings'],
     data:()=>({fields,packs,assets,available,busy:false,message:'',modelMessage:'',failed:false,prompt:null,modelTimer:null,watchModels:false}),
     computed:{
       settings(){return this.state.photoSettings},
-      summary(){return summarize(this.state)},
+      queue(){return this.state.background},
       locked(){return this.busy || assets.busy},
       job(){return assets.loaded?.job},
       downloading(){return ['downloading','publishing','cancelling'].includes(this.job?.phase)},
@@ -125,6 +127,14 @@
     beforeUnmount(){this.watchModels=false;clearTimeout(this.modelTimer)},
     methods:{
       bytes:n=>asBytes(n),
+      async refreshStats(){
+        if(this.locked)return;
+        this.busy=true;
+        try{
+          this.failed=!await this.refresh();
+          this.message=this.failed?'未能读取统计，请重试。':'已更新全站照片索引统计。';
+        }finally{this.busy=false}
+      },
       pollModels(){
         clearTimeout(this.modelTimer);
         if (!this.watchModels || !this.downloading) return;
@@ -151,19 +161,29 @@
       active(pack){return kinds.some(k=>fields[k][2]===pack && this.settings[k])},
       ask(action,kind,title){
         if (this.locked) return;
-        this.prompt={action,kind,title,epoch:this.settings.epoch};
+        this.prompt={action,kind,title,epoch:this.settings.epoch,error:''};
         this.$nextTick(()=>openDriveDialog(this.$refs.confirm,this.$refs.cancel));
       },
       dismiss(){
+        if(this.busy||assets.busy)return;
         this.$refs.confirm.close();
         this.prompt=null;
       },
       async apply(){
         const {action,kind,title,epoch}=this.prompt;
         if (this.locked || epoch!==this.settings.epoch) return;
-        this.dismiss();
-        if (action==='remove') await this.modelAction(action,kind);
-        else await this.update({action,kind,confirm:true,epoch},title+'已提交');
+        this.prompt.error='';
+        const ok=action==='remove'
+          ? await this.modelAction(action,kind)
+          : await this.update({action,kind,confirm:true,epoch},title+'已提交');
+        if(!this.prompt)return;
+        if(ok){
+          this.$refs.confirm?.close();
+          this.prompt=null;
+        }else{
+          this.prompt.error=this.message||assets.error;
+          this.$nextTick(()=>this.$refs.formError?.focus());
+        }
       },
       async update(payload,status){
         if (this.locked) return;
@@ -172,9 +192,15 @@
         this.message='';
         this.failed=false;
         try {
-          await this.run(payload);
+          await this.run(payload,this.prompt);
           this.message=status;
-        } catch(e){this.failed=true;this.message=e.message}
+          return true;
+        } catch(e){
+          this.failed=true;
+          this.message=e.message;
+          if(!e.unconfirmed)await this.refresh();
+          return false;
+        }
         finally {this.busy=false}
       },
       set(kind,on){
@@ -198,6 +224,7 @@
           try{assets.loaded=await DriveVision.status()}catch{assets.loaded=null}
         }
         this.pollModels();
+        return !assets.error;
       }
     },
     template:`
@@ -205,16 +232,25 @@
       <section class="panel card stack">
         <div class="line-between"><h2>照片索引</h2><small>适用于所有账号 · 每项即时保存</small></div>
         <p class="muted">关闭后停止生成与匹配，已有索引可在重新开启时直接复用。重建成功后才替换对应结果。只有关闭后才能单独清除。人工标记与纠正会保留。</p>
-        <p class="muted">记录数和索引内容大小包含所有账号与回收站。待处理和失败只统计当前账号可分析的照片，具体原因和重试入口在「任务与记录 → 照片分析」。</p>
-        <p role="status" v-if="message" :class="failed?'error':'notice'">{{message}}</p>
-        <div v-for="([name,tip,pack],key) in fields" :key="key" class="photo-op">
+        <div class="line-between">
+          <span class="muted">全站统计 · 已有索引包含回收站，待处理和失败只计在用照片。</span>
+          <div class="actions">
+            <button class="link" :disabled="locked" @click="refreshStats">刷新统计</button>
+            <button class="link" @click="$emit('settings','后台索引')">管理暂停与重试</button>
+          </div>
+        </div>
+        <p role="status" class="index-result" :class="failed?'error':'muted'">{{message}}</p>
+        <div v-for="([name,tip,pack],key) in fields" :key="key" class="photo-op" :data-setting="name">
           <div>
             <strong>{{name}} · {{settings[key]?'已开启':'已关闭'}}</strong>
             <small>{{tip}}</small>
             <small v-if="state.photoStats[key]">
-              {{state.photoStats[key].count}} 条记录 · {{bytes(state.photoStats[key].bytes)}} · 待处理 {{summary.counts[key].pending}} · 失败 {{summary.counts[key].error}}
+              {{state.photoStats[key].count}} 条记录 · {{bytes(state.photoStats[key].bytes)}} · 待处理 {{queue.pending[key]||0}} · 失败 {{queue.failed[key]||0}}
+              <span v-if="queue.site.all||queue.site[key]"> · 已暂停</span>
             </small>
-            <small v-if="pack && !available(key)">{{assets.error?'检查失败':assets.loaded?'待安装':'正在检查'}} · {{packs[pack]}}</small>
+            <small v-if="pack">{{assets.error?'检查失败':available(key)?'已安装':assets.loaded?'待安装':'正在检查'}} ·
+              <button class="link" @click="$emit('settings','照片索引',packs[pack])">查看{{packs[pack]}}</button>
+            </small>
           </div>
           <div class="actions">
             <button :aria-label="(settings[key]?'关闭':'开启')+name" :disabled="locked||(!settings[key]&&!available(key))"
@@ -232,14 +268,13 @@
         <div class="line-between"><h2>照片分析模型</h2>
           <button :disabled="locked" @click="modelAction('status')">{{assets.busy?'处理中…':'刷新模型状态'}}</button>
         </div>
-        <p class="muted">仅本机管理员可管理模型。点击下载后，网盘主机会联网获取固定资源并校验。关闭页面后仍继续，安装不会自动开启分析。图片和查询只在网盘主机处理。</p>
-        <p v-if="assets.loaded && !assets.loaded.localAdmin" class="notice">请在网盘主机上打开本机地址管理模型。</p>
-        <p v-if="assets.error" class="error" role="alert">{{assets.error}}</p>
-        <p v-else-if="modelMessage" class="notice" role="status">{{modelMessage}}</p>
-        <div class="photo-op" v-for="(name,pack) in packs" :key="pack">
+        <p class="muted">点击下载后，网盘主机会联网获取固定资源并校验。关闭页面后仍继续，安装不会自动开启分析。图片和查询只在网盘主机处理。</p>
+        <p class="index-result" :class="assets.error?'error':'muted'" role="status">{{assets.error||modelMessage||(state.remote?'请在网盘主机上打开本机地址管理模型。':'仅本机管理员可管理模型。')}}</p>
+        <div class="photo-op" v-for="(name,pack) in packs" :key="pack" :data-setting="name">
           <div>
             <strong>{{name}} · {{!assets.loaded?'状态未知':assets.loaded[pack]?'已安装':assets.loaded.present[pack]?'缺失或损坏':'未安装'}}</strong>
-            <small v-if="assets.loaded">安装后 {{bytes(assets.loaded.expected[pack])}} · {{pack==='faces'?'人脸':'场景与物体、语义搜索'}}</small>
+            <small>安装后 {{assets.loaded?bytes(assets.loaded.expected[pack]):'—'}} · {{pack==='faces'?'人脸':'场景与物体、语义搜索'}}</small>
+            <small v-if="active(pack)">移除前请先关闭依赖此模型的分析。</small>
             <template v-if="job?.pack===pack">
               <small :class="{error:job.phase==='failed'}" role="status">{{job.message}}</small>
               <template v-if="downloading">
@@ -266,7 +301,7 @@
         </details>
       </section>
       <dialog ref="confirm" aria-labelledby="photo-confirm-title" @cancel.prevent="dismiss">
-        <form v-if="prompt" @submit.prevent="apply">
+        <form v-if="prompt" @submit.prevent="apply" :aria-busy="locked">
           <h2 id="photo-confirm-title">{{prompt.title}}</h2>
           <p v-if="prompt.action==='remove'">移除本机的{{packs[prompt.kind]}}，影响全部账号。保留照片、已有索引和人工标记。再次使用需要重新安装模型。</p>
           <template v-else>
@@ -274,10 +309,11 @@
             <p v-if="prompt.action==='photoRebuild'">服务端对所有账号逐张重新分析，成功后替换对应结果。保留原图和人工修正。回收站中的照片恢复后再处理。</p>
             <p v-else>无法撤销。重新开启后需要再次分析。</p>
           </template>
-          <p v-if="prompt.epoch!==settings.epoch" class="error">设置已变化，请取消并重新检查。</p>
+          <p v-if="prompt.epoch!==settings.epoch&&!locked" class="error" role="alert">设置已变化，请取消并重新检查。</p>
+          <p v-else-if="prompt.error" class="error" role="alert" ref="formError" tabindex="-1">{{prompt.error}}</p>
           <footer>
-            <button type="button" ref="cancel" @click="dismiss">取消</button>
-            <button class="btn danger" :disabled="locked||prompt.epoch!==settings.epoch">{{prompt.title}}</button>
+            <button type="button" ref="cancel" :disabled="locked" @click="dismiss">取消</button>
+            <button class="btn" :class="prompt.action==='photoRebuild'?'primary':'danger'" :disabled="locked||prompt.epoch!==settings.epoch">{{locked?'处理中…':prompt.title}}</button>
           </footer>
         </form>
       </dialog>

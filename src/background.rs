@@ -20,13 +20,29 @@ fn text(kind: &str) -> bool {
 pub fn paused(c: &Connection, uid: i64, kind: &str) -> Result<bool> {
     Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM index_control WHERE paused AND owner IN (0,?1) AND category IN ('all',?2))",params![uid,kind],|r|r.get(0))?)
 }
+fn default_limits() -> Value {
+    json!({"workers":1,"memory":1024,"delay":100,"retry":0})
+}
+fn valid_limits(config: &Value) -> bool {
+    let options = [
+        ("workers", &[1, 2][..]),
+        ("memory", &[512, 1024, 2048][..]),
+        ("delay", &[0, 100, 500][..]),
+        ("retry", &[0, 1, 3][..]),
+    ];
+    config
+        .as_object()
+        .is_some_and(|obj| obj.len() == options.len())
+        && options
+            .into_iter()
+            .all(|(key, choices)| config[key].as_i64().is_some_and(|n| choices.contains(&n)))
+}
 fn limits(c: &Connection) -> Result<Value> {
-    Ok(serde_json::from_str(&setting(
-        c,
-        "indexLimits",
-        r#"{"workers":1,"memory":1024,"delay":100,"retry":0}"#,
-    )?)
-    .unwrap_or_default())
+    let raw = setting(c, "indexLimits", &default_limits().to_string())?;
+    match serde_json::from_str(&raw) {
+        Ok(config) if valid_limits(&config) => Ok(config),
+        _ => err("索引资源设置损坏，请管理员停止服务后运行 --reset-settings"),
+    }
 }
 fn bump(c: &Connection, uid: i64) -> Result<()> {
     c.execute(
@@ -57,15 +73,11 @@ pub fn command(c: &Connection, uid: i64, action: &str, v: &Value) -> Result<Valu
     match action {
         "indexLimits" => {
             let config = &v["limits"];
-            for (key, choices) in [
-                ("workers", &[1, 2][..]),
-                ("memory", &[512, 1024, 2048][..]),
-                ("delay", &[0, 100, 500][..]),
-                ("retry", &[0, 1, 3][..]),
-            ] {
-                if !config[key].as_i64().is_some_and(|n| choices.contains(&n)) {
-                    return err("请检查后台任务资源选项");
-                }
+            if !valid_limits(config) {
+                return err("请检查后台任务资源选项");
+            }
+            if v["previous"] != limits(c)? {
+                return err("索引资源设置已变化，请刷新后重新核对");
             }
             c.execute(
                 "INSERT OR REPLACE INTO settings VALUES('indexLimits',?)",
@@ -396,7 +408,7 @@ pub async fn serve(app: App) {
 
 pub fn summary(c: &Connection, uid: i64) -> Result<Value> {
     let admin = is_admin(c, uid)?;
-    let mut result = json!({"owner":uid,"limits":limits(c)?,"mine":{},"site":{},"pending":{},"failed":{},"problems":[],
+    let mut result = json!({"owner":uid,"limits":limits(c)?,"defaults":default_limits(),"mine":{},"site":{},"pending":{},"failed":{},"problems":[],
  "personal":{},"textEpoch":setting(c,"indexEpoch","initial")?,"photoEpoch":photos::settings(c)?["epoch"],"rev":c.query_row("SELECT coalesce((SELECT rev FROM index_revision WHERE uid=?),0)",[uid],|r|r.get::<_,i64>(0))?});
     let mut controls =
         c.prepare("SELECT owner,category FROM index_control WHERE paused AND owner IN (0,?)")?;

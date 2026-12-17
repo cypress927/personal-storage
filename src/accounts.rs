@@ -110,24 +110,6 @@ pub fn login(c: &mut Connection, v: &Value, h: &HeaderMap) -> Result<(Value, Str
         format!("drive_session={session}; HttpOnly; SameSite=Strict; Path=/; Max-Age=604800"),
     ))
 }
-pub fn preferences(tx: &Connection, uid: i64, v: &Value) -> Result<Value> {
-    if !v["prefs"].is_object() || v["prefs"].to_string().len() > 131072 {
-        return err("偏好格式无效");
-    }
-    let Some(expected) = v.get("previous").filter(|p| p.is_object()) else {
-        return err("请先读取当前个人设置");
-    };
-    let current: String =
-        tx.query_row("SELECT prefs FROM users WHERE id=?", [uid], |r| r.get(0))?;
-    if serde_json::from_str::<Value>(&current).ok().as_ref() != Some(expected) {
-        return err("个人设置已变化，请刷新后重新选择");
-    }
-    tx.execute(
-        "UPDATE users SET prefs=? WHERE id=?",
-        params![v["prefs"].to_string(), uid],
-    )?;
-    Ok(json!({"ok":true}))
-}
 pub fn password(tx: &Connection, uid: i64, h: &HeaderMap, v: &Value) -> Result<Value> {
     let hash: String =
         tx.query_row("SELECT password FROM users WHERE id=?", [uid], |r| r.get(0))?;

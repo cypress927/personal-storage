@@ -21,14 +21,44 @@
 .record{padding-top:12px}
 .task-row{display:flex;flex-direction:column;gap:14px}
 .task-row .file-icon,.record .file-icon{width:36px;height:36px;flex:none}
-.category-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
-.category-grid>div{display:grid;justify-items:start;gap:8px;border-left:1px solid var(--line);padding-left:18px}
-.category-grid>div:first-child{border:0;padding-left:0}
 .meter.full{height:17px;margin:12px 0}
 .menu-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:10px}
 .chosen{padding-left:18px;max-height:160px;overflow:auto;margin:0}
 .grid-view .tile img{width:90%;height:80px;object-fit:contain}
 .task-row>.row{flex-wrap:wrap}
+/* Keep the same nine destinations in three groups. On small screens the
+   groups flow with the page, so navigation can never cover the controls. */
+.admin-panel{overflow-wrap:anywhere;scroll-padding-top:0}
+.admin-panel .admin-tabs.grouped{
+ position:static;display:grid;grid-template-columns:minmax(0,4fr) minmax(0,2.2fr) minmax(0,3.3fr);
+ gap:14px;overflow:visible
+}
+.admin-group{min-width:0}
+.admin-group small{font-weight:550;padding-inline:8px}
+.admin-group>div{display:flex;flex-wrap:wrap;gap:0 4px}
+.admin-group button{padding-inline:8px}
+.admin-panel :is(.line-between,.actions){flex-wrap:wrap}
+.admin-panel :is(button,.btn,code,summary),.admin-panel .admin-list-row>div{
+ max-width:100%;white-space:normal;overflow-wrap:anywhere
+}
+.admin-panel details>summary{color:var(--deep);font-weight:550}
+.admin-panel details>*+*{margin-top:12px}
+.admin-panel .admin-steps pre{white-space:pre-wrap}
+.admin-overview .admin-list-row{padding-block:8px 0}
+.admin-overview h2+.admin-list-row{border:0;padding:0}
+.admin-overview .admin-stats{padding-block:14px}
+@container admin (max-width:920px){
+ .admin-panel .admin-tabs.grouped{grid-template-columns:minmax(0,1fr);gap:0 8px}
+ .admin-group{display:grid;grid-template-columns:5em minmax(0,1fr);align-items:baseline}
+ .admin-group button{padding-inline:6px}
+}
+@container admin (max-width:520px){
+ .admin-group small{padding-inline:0}
+ .admin-group{grid-template-columns:4em minmax(0,1fr);gap:4px}
+ .admin-group>div{column-gap:10px}
+ .admin-panel .admin-tabs.secondary{gap:0 6px}
+ .admin-panel .admin-tabs.secondary button{padding-inline:3px}
+}
 /* Marking a draft or moving focus must not shift the next setting. */
 .admin-settings legend{font-weight:600;color:var(--deep);padding:0 12px 0 0}
 .admin-settings fieldset{border-top:1px solid var(--line);padding-top:8px}
@@ -49,8 +79,6 @@
 }
 @media(max-width:760px){
  .breadcrumbs small{display:none}
- .category-grid{grid-template-columns:1fr 1fr}
- .category-grid>div:nth-child(odd){border:0;padding-left:0}
  .heading .actions .btn:not(.primary) span{display:none}
  .heading .actions .btn:not(.primary):has(span){font-size:0}
  .breadcrumbs{max-width:48vw}

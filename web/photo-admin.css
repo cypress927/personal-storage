@@ -21,3 +21,17 @@
 .photo-ops dialog > form > * { flex-shrink: 0 }
 
 .photo-ops .model-download { display:block; width:100%; margin-top:8px; accent-color:var(--teal) }
+
+/* Site and account queues share the same controls and pause reasons. */
+.index-panel { min-width:0; overflow-wrap:anywhere }
+.index-panel .line-between,.index-summary { flex-wrap:wrap }
+.index-panel :is(button,.btn,select) { max-width:100%; white-space:normal; overflow-wrap:anywhere }
+.index-panel select { width:100%; text-overflow:ellipsis }
+.index-panel label small { color:var(--deep); font-weight:600 }
+.index-summary { display:flex; gap:6px 12px; padding:12px; color:var(--deep); background:var(--mint); border-radius:10px }
+.index-summary.paused { color:var(--ink); background:var(--bg) }
+.index-result { min-height:1.5em }
+.index-kind { border-top:1px solid var(--line); padding-top:12px }
+.index-kind small { display:block; margin-top:4px }
+.index-kind .badge { display:inline-block; margin-inline-start:6px; white-space:normal }
+.index-kind .actions { margin-inline-start:auto }

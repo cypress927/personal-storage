@@ -1,6 +1,8 @@
 dialog.collection-dialog { width:min(740px,calc(100% - 24px)) }
 .collection-dialog > form { gap:14px }
-.collection-dialog .badge, .collection-shares .badge { flex:none }
+.collection-dialog .badge, .collection-shares .badge { flex:none; max-width:100%; white-space:normal }
+.collection-share,.collection-list,.collection-dialog { overflow-wrap:anywhere }
+.collection-share .actions button,.collection-dialog button { max-width:100%; white-space:normal }
 .collection-dialog .actions { gap:4px 12px }
 .collection-ok { background:var(--mint); color:var(--deep); padding:10px 14px; border-radius:9px }
 .collection-list {
@@ -11,7 +13,7 @@ dialog.collection-dialog { width:min(740px,calc(100% - 24px)) }
 .collection-list > * { flex:none; min-width:0 }
 .collection-dialog > form > .line-between:has(.badge) { flex-wrap:wrap }
 .collection-pair { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px }
-.collection-link { display:flex; gap:8px; align-items:center; justify-content:space-between }
+.collection-link { display:flex; flex-wrap:wrap; gap:8px; align-items:center; justify-content:space-between }
 .collection-link button { flex:none }
 .collection-dialog .version-timeline { padding:0; margin:0 0 0 8px; list-style:none }
 .version-timeline li {
@@ -23,7 +25,7 @@ dialog.collection-dialog { width:min(740px,calc(100% - 24px)) }
   content:""; position:absolute; top:6px; left:-7px; width:12px; height:12px;
   border-radius:50%; border:2px solid var(--teal); background:var(--surface);
 }
-.version-timeline li:has(.badge)::before { background:var(--teal) }
+.version-timeline li.current::before { background:var(--teal) }
 .version-timeline .version-note {
   background:var(--bg); padding:8px 12px; white-space:pre-wrap; margin-top:6px; border-radius:8px;
 }
@@ -39,11 +41,17 @@ dialog.collection-dialog { width:min(740px,calc(100% - 24px)) }
 .collection-shares label { display:flex; align-items:center; gap:8px; min-height:var(--touch) }
 .collection-shares label:has(input[readonly]) { flex-direction:column; align-items:stretch }
 .collection-shares > .line-between, .collection-share > .line-between { flex-wrap:wrap }
-.collection-share { padding-top:14px; border-top:1px solid var(--line); display:grid; gap:8px; min-width:0 }
+.collection-share { padding-top:14px; border-top:1px solid var(--line); display:grid; grid-template-columns:minmax(0,1fr); gap:8px; min-width:0 }
+.collection-share .share-active { color:var(--deep); background:var(--mint) }
+.collection-share .share-paused { color:var(--amber); background:var(--bg) }
+.collection-share .share-expired { color:var(--muted); background:var(--bg) }
+.collection-share .actions .danger { margin-left:auto }
+.collection-shares > .line-between > label { flex-wrap:wrap; max-width:100% }
+.collection-shares select { max-width:100%; min-width:0 }
 .collection-share summary { color:var(--deep); padding:6px 0 }
 .collection-share .collection-due { color:var(--amber); padding-left:6px }
 .collection-public.login-card { width:min(100%,550px) }
-.collection-public .collection-list > form { flex-direction:row; align-items:center; justify-content:space-between }
+.collection-public .collection-list > form { flex-direction:row; flex-wrap:wrap; align-items:center; justify-content:space-between }
 .collection-public .collection-list button { flex:none }
 @media(max-width:650px) {
   .collection-pair { grid-template-columns:minmax(0,1fr); gap:10px }

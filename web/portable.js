@@ -96,9 +96,7 @@
       portableImport() {
         if(this.page!=='files'||this.searching){this.fail(new Error('请先打开要导入的文件夹'));return}
         this.close(); this.$refs.portable.open('import')
-      },
-      portablePlayback(value){return this.savePrefs({playback:!!value})},
-      portableClearPlayback(){return this.savePrefs({positions:{}})}
+      }
     }
   };
 
@@ -159,7 +157,7 @@
     props:{drive:{type:Object,required:true}},
     data:()=>({...initial(),generation:0,timer:null}),
     computed:{
-      title(){return this.mode==='preview'?'预览':this.mode==='export'?(this.personal?'个人数据导出':'导出文件'):'从导出包导入'},
+      title(){return this.mode==='preview'?'预览':this.mode==='export'?(this.personal?'导出个人数据':'导出文件'):'导入导出包'},
       src(){return this.file?this.drive.url(this.file.current,true):''},
       activeHit(){return window.validPreviewHit(this.drive,this.file,this.hit)},
       offsets(){return textOffsets(this.text,this.activeHit?.terms)},
@@ -179,10 +177,36 @@
           this.text.slice(start,end),this.text.slice(end,Math.min(this.pageStarts[this.hitPage]??this.text.length,end+64))]
       },
       filteredEntries(){return this.entries.filter(e=>e.path.toLowerCase().includes(this.filter.trim().toLowerCase()))},
+      exportSize(){
+        const {s,map}=this.drive;
+        const selected=new Set(this.items.map(n=>n.id));
+        let files=0,bytes=0;
+        // A selected ancestor and its selected child export only one copy.
+        // A Live Photo has two current originals and no history.
+        const contains=n=>{
+          if(this.personal)return !n.trash||this.extras;
+          if(n.trash)return false;
+          for(let p=n;p;p=map[p.parent])if(selected.has(p.id))return true;
+          return false
+        };
+        for(const v of s.versions){
+          const n=map[v.node];
+          if(!n||!contains(n))continue;
+          const current=v.id===n.current;
+          if(current?this.versions==='history':this.versions==='current')continue;
+          files++;bytes+=v.size;
+          if(current&&n.live){files++;bytes+=n.live.size}
+        }
+        if(this.personal&&this.extras&&this.versions!=='history'){
+          for(const t of s.uploads)if(t.status==='ready'){files++;bytes+=t.size}
+        }
+        return {files,bytes}
+      },
       rows(){return this.records.filter(r=>!r.folder||this.tree)},
       picked(){return this.rows.filter(r=>r.selected)},
       filtered(){return this.rows.filter(r=>r.path.toLowerCase().includes(this.filter.trim().toLowerCase()))},
       visible(){return this.filtered.slice(this.inspectPage*80,this.inspectPage*80+80)},
+      matchedIssues(){return this.filtered.filter(r=>this.conflicts.has(r.path))},
       total(){return this.picked.reduce((sum,r)=>sum+r.data.size,0)},
       targetPath(){return this.drive.pathOf(this.target)},
       folders(){
@@ -316,20 +340,20 @@
         const el=this.$refs.media;
         if(!el||this.recording!==null||!this.drive.prefs.playback||!el.readyState||!Number.isFinite(el.duration))return;
         const version=this.file.current;
-        const positions={...this.drive.prefs.positions};
-        if(el.currentTime>=1 && el.currentTime<el.duration-2)positions[version]=Math.floor(el.currentTime);
-        else delete positions[version];
-        const live=new Set(this.drive.s.versions.map(v=>String(v.id)));
-        const keys=Object.keys(positions).filter(k=>live.has(k)&&k!==String(version));
-        const keep=new Set([...keys.slice(-49),String(version)]);
-        for(const key of Object.keys(positions))if(!keep.has(key))delete positions[key];
-        this.drive.savePrefs({positions},true);
+        const position=el.currentTime>=1&&el.currentTime<el.duration-2?Math.floor(el.currentTime):0;
+        this.drive.savePrefs({positions:(previous={})=>{
+          const live=new Set(this.drive.s.versions.map(v=>String(v.id)));
+          const kept=Object.entries(previous).filter(([k])=>live.has(k)&&k!==String(version));
+          const next=Object.fromEntries(kept.slice(position?-49:-50));
+          if(position&&live.has(String(version)))next[version]=position;
+          return next
+        }},true);
       },
       async togglePlayback(value){
         if(this.recording!==null)return;
         const gen=this.generation;
         this.note='';this.error='';this.recording=value;
-        const saved=await this.drive.portablePlayback(value);
+        const saved=await this.drive.savePrefs({playback:!!value});
         if(gen!==this.generation)return;
         this.recording=null;
         if(saved)this.note=value?'已开启记录播放进度。':'记录播放进度已关闭，已有进度可在个人设置清空。';
@@ -354,12 +378,14 @@
           this.subtitle=URL.createObjectURL(new Blob([text],{type:'text/vtt'}));this.subtitleName=f.name;
         }catch(e){if(gen===this.generation)this.error=e.message}
       },
+      editExport(){
+        clearTimeout(this.timer);
+        if(!this.expires)this.release(this.archive.ticket);
+        this.expires=false;this.archive=null;this.error='';this.requestedParts.clear();this.mkKey=uid()
+      },
       async build(){
         if(this.busy||(this.archive&&!this.expires))return;
-        if(this.expires){
-          clearTimeout(this.timer);
-          this.expires=false;this.archive=null;this.requestedParts.clear();this.mkKey=uid();
-        }
+        if(this.expires)this.editExport();
         const gen=this.generation;
         this.busy=true;this.error='';
         try{
@@ -391,18 +417,31 @@
         }finally{if(gen===this.generation)this.busy=false}
       },
       mark(value){for(const r of this.filtered)r.selected=value},
+      resetImport(){
+        for(const r of this.records){
+          r.selected=r.path.startsWith('files/');
+          if(!r.folder)r.name=r.path.split('/').pop()
+        }
+        this.inspectPage=0;this.filter='';this.error='';this.note='已恢复清单中的名称和初始勾选，导入位置保持不变。'
+      },
       fixConflicts(skip){
         const used=new Set(this.tree ? this.folders:this.drive.s.nodes.filter(n=>!n.trash&&n.parent===this.target).map(n=>n.name));
-        for(const r of this.picked) {
-          if(r.folder)continue;
+        // Reserve names of unfiltered and valid rows before numbering, so
+        // resolving “a” cannot unexpectedly rename a separate “a (2)”.
+        for(const r of this.picked)if(!r.folder)used.add((this.tree?r.dir+'/':'')+r.name);
+        const issues=this.conflicts;
+        let changed=0;
+        for(const r of this.matchedIssues) {
           const dir=this.tree?r.dir+'/':'';
+          if(skip){r.selected=false;changed++;continue}
+          if(issues.get(r.path)!=='同名冲突')continue;
           let name=r.name;
           const dot=name.lastIndexOf('.');
           const base=dot>0?name.slice(0,dot):name, suffix=dot>0?name.slice(dot):'';
-          if(skip&&(!validName(name)||used.has(dir+name))){r.selected=false;continue}
           for(let i=2;used.has(dir+name);i++)name=base+' ('+i+')'+suffix;
-          used.add(dir+name);r.name=name;
+          used.add(dir+name);r.name=name;changed++
         }
+        this.note=(skip?'已跳过 ':'已编号 ')+changed+' 项。确认导入前可重置名称和勾选。'
       },
       async importFiles(){
         if(!this.picked.length||this.problem||this.busy)return;
@@ -516,7 +555,17 @@
       <template v-else-if="mode==='export'">
         <template v-if="!archive">
           <fieldset class="portable-stack" :disabled="busy">
-            <p class="muted">{{personal?'导出本账号的文件与个人偏好。':'已选 '+items.length+' 项，包含所选文件夹中的内容。'}}清单记录名称、标签、描述、收藏状态和每个文件版本的 SHA-256。不会导出密码、会话和分享凭证。</p>
+            <strong>{{personal?'本账号的文件、照片与个人资料':'已选 '+items.length+' 项，包含文件夹中的内容'}}</strong>
+            <details v-if="!personal">
+              <summary>核对所选项目</summary>
+              <div class="portable-list">
+                <div v-for="n in items" :key="n.id" class="portable-line">
+                  <span v-if="drive.map[n.id]">{{drive.pathOf(drive.map[n.id].parent)}} / {{drive.map[n.id].name}}</span>
+                  <span v-else class="error">原项目已移除，请重新选择。</span>
+                </div>
+              </div>
+            </details>
+            <p v-else class="muted">包含账号名称、配额、个人偏好与保存的记录。密码、会话和分享凭证不会导出。</p>
             <label class="line-between">版本范围
               <select v-model="versions">
                 <option value="current">仅当前版本</option>
@@ -525,21 +574,27 @@
               </select>
             </label>
             <label v-if="personal"><input v-model="extras" type="checkbox"> 包含回收站{{versions!=='history'?'和已上传待保存内容':''}}</label>
-            <label class="line-between">按大小分卷
+            <details class="portable-split">
+            <summary>按大小分卷 · {{split?'每卷 '+split+' MiB':'不分卷'}}</summary>
+            <label class="line-between">分卷大小
               <select v-model.number="split">
                 <option :value="0">不分卷</option>
                 <option v-for="n in [1,10,50,100,500,1024,2048,4096]" :key="n" :value="n">每卷 {{n}} MiB</option>
               </select>
             </label>
-            <p class="notice">ZIP 未加密。生成时会校验文件内容并临时占用本机磁盘，关闭面板或 15 分钟后自动释放。{{split?'分卷是同一 ZIP 的连续片段，请下载全部分卷。':''}}</p>
+            </details>
+            <strong>预计 {{exportSize.files}} 份文件 · 内容共 {{drive.bytes(exportSize.bytes)}}</strong>
+            <small>附清单，记录名称、标签、描述、收藏和校验值。实况照片按两份原件导出。</small>
+            <p class="notice">ZIP 未加密。临时包在关闭面板或 15 分钟后释放，已下载的副本由你保管。{{split?'请下载全部分卷。':''}}</p>
           </fieldset>
         </template>
         <template v-else>
           <div class="line-between"><strong>已生成 {{archive.files}} 份文件内容</strong><b>{{drive.bytes(archive.bytes)}}</b></div>
-          <small>清单 SHA-256</small><code>{{archive.sha256}}</code>
+          <details><summary>清单 SHA-256</summary><code>{{archive.sha256}}</code></details>
           <p v-if="expires" class="error">导出包已到期，请重新生成。</p>
           <template v-else>
-            <p class="notice">截至 {{drive.stamp(archive.expires)}} 可重复下载。请在浏览器中确认下载完成。{{archive.parts>1?'请依次保存全部分卷，导入时同时选择。手工解压前请按序拼接成一个 ZIP。':''}}</p>
+            <p class="notice">关闭面板、调整选项或到 {{drive.stamp(archive.expires)}}，临时包将释放。请在浏览器中确认下载完成。{{archive.parts>1?'请保存全部分卷，导入时同时选择。手工解压前需按序拼接为一个 ZIP。':''}}</p>
+            <strong v-if="archive.parts>1" role="status">已请求 {{requestedParts.size}} / {{archive.parts}} 卷 · 剩余 {{archive.parts-requestedParts.size}} 卷</strong>
             <div class="portable-list">
               <a class="portable-line" v-for="i in archive.parts" :key="i" :href="partLink(i)" download @click="requestedParts.add(i)">
                 <b>{{archive.parts===1?'下载导出包':'下载第 '+i+' / '+archive.parts+' 卷'}}</b>
@@ -554,7 +609,7 @@
         <div class="actions">
           <input type="file" ref="picker" hidden multiple @change="readPackage">
           <button :disabled="busy" class="btn soft" @click="$refs.picker.click()">选择导出包或全部分卷</button>
-          <small>在本机读取，确认前不写入网盘。</small>
+          <small>在本机读取，确认前不写入网盘。导入的照片保存在文件空间。</small>
         </div>
         <template v-if="digest">
           <details><summary>清单 SHA-256</summary><code>{{digest}}</code></details>
@@ -567,13 +622,18 @@
             </label>
             <label><input type="checkbox" v-model="tree" @change="inspectPage=0"> 在新文件夹中保留包内目录结构</label>
             <label v-if="tree" class="line-between">新文件夹名称 <input v-model="folderName" maxlength="255"></label>
-            <p class="muted">默认只勾选当前文件。{{tree?'会先创建目录，再上传。':'所有勾选项将放在所选位置，不创建目录。'}}历史版本、回收项和待保存内容按独立新文件导入。不会覆盖现有内容或恢复个人设置、元数据及分享链接。</p>
+            <p class="muted">默认勾选当前文件。{{tree?'先创建目录，再上传。中途停止会保留已建目录。':'所有勾选项都放在所选位置。'}}历史、回收和待保存内容按独立新文件导入。现有文件、个人设置和分享不变，不恢复元数据。</p>
             <div class="actions">
               <input v-model="filter" type="search" placeholder="筛选导入路径" @input="inspectPage=0">
               <button @click="mark(true)">全选匹配项</button>
               <button @click="mark(false)">取消勾选</button>
-              <template v-if="conflicts.size"><button @click="fixConflicts(true)">跳过冲突</button>
-                <button @click="fixConflicts(false)">为同名项编号</button></template>
+              <button @click="resetImport">重置名称和勾选</button>
+            </div>
+            <div class="actions" v-if="conflicts.size">
+              <small>只处理匹配的 {{matchedIssues.length}} / {{conflicts.size}} 项冲突</small>
+              <button :disabled="!matchedIssues.length" @click="fixConflicts(true)">跳过冲突</button>
+              <button :disabled="!matchedIssues.some(r=>conflicts.get(r.path)==='同名冲突')" @click="fixConflicts(false)">为同名项编号</button>
+              <button v-if="filter" @click="filter='';inspectPage=0">清除筛选</button>
             </div>
             <div class="portable-list portable-import">
               <div v-for="r in visible" :key="r.path" class="portable-line" :class="{conflict:conflicts.has(r.path)}">
@@ -588,7 +648,7 @@
               <button @click="inspectPage++" :disabled="(inspectPage+1)*80>=filtered.length">下一页</button>
             </div>
             <strong>已选 {{picked.length}} 项 · 预计占用 {{drive.bytes(total)}} · 可用 {{drive.bytes(drive.free)}}</strong>
-            <p class="notice" v-if="total>drive.free">空间不足的文件会进入“任务与记录”等待处理。</p>
+            <p class="notice" v-if="total>drive.free">空间不足的文件会进入“上传空间”等待处理。</p>
             <p v-if="problem" class="error">{{problem}}</p>
           </fieldset>
         </template>
@@ -598,6 +658,7 @@
     </section>
     <footer>
       <small v-if="mode==='preview'" class="original-request" role="status">{{originalRequested?'已请求下载，请在浏览器中核对。':''}}</small>
+      <button v-if="archive" @click="editExport">调整导出选项</button>
       <button @click="close" :disabled="committing">{{archive?'释放并关闭':'关闭'}}</button>
       <a v-if="mode==='preview'" class="btn primary" :href="drive.url(file.current)" download @click="originalRequested=true">下载原件</a>
       <button v-if="mode==='export'&&(!archive||expires)" class="btn primary" @click="build" :disabled="busy">

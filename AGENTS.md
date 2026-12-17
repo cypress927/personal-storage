@@ -65,6 +65,8 @@
 
 | 要核对的行为 | 先看哪里 | 可复现的场景 |
 | --- | --- | --- |
+| 入口、返回、刷新和缩放是否一致 | [导航与分区](web/navigation.js)、[任务入口](web/tasks.js)、[页面布局](web/workspace.css) | [跨页流程与普通账号边界](tests/journeys.cjs)、[缩放与滚动](tests/layout.cjs) |
+| 设置重置、记录清除和资料保存是否各自独立 | [界面与同名查找](web/preferences.js)、[个人数据写入](src/preferences.rs)、[站点设置](src/settings.rs) | [偏好与资料冲突](tests/smoke.py)、[独立重置与恢复](tests/ops.py) |
 | 操作是否及时响应，等待时能否误触 | [反馈状态](web/feedback.js)、[动效与静态反馈](web/feedback.css)、[请求与读取](web/client.js) | [慢请求和重复提交](tests/feedback.cjs)、[设置草稿、重置与重试](tests/admin_feedback.cjs)、[缩放与滚动](tests/layout.cjs) |
 | 改名后，旧确认还能否生效 | [目录修订](src/files.rs)和[批量改名](src/library.rs) | [父子同批改名、撤销与回收项隔离](tests/library.py) |
 | 重试、撤销和清除记录分别保留什么 | [操作凭据与记录](src/records.rs)，事务收尾在 `library::complete` | [请求重放与备份恢复](tests/smoke.py)、[批量冲突](tests/jobs.py) |

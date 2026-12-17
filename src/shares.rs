@@ -132,7 +132,7 @@ pub fn create(c: &Connection, uid: i64, v: &Value, multiple: bool) -> Result<Val
     Ok(json!({"id":link,"token":secret,"expires":expires}))
 }
 
-fn touch_members(c: &Connection, uid: i64, links: &[i64]) -> Result<Vec<(i64, i64)>> {
+pub(crate) fn touch_members(c: &Connection, uid: i64, links: &[i64]) -> Result<Vec<(i64, i64)>> {
     let mut q = c.prepare(
         "SELECT DISTINCT v.node FROM share_versions x JOIN versions v ON v.id=x.version
          JOIN nodes n ON n.id=v.node WHERE n.uid=? AND n.trash IS NULL
@@ -170,7 +170,9 @@ pub fn revoke_trashed(c: &Connection, uid: i64, root: i64) -> Result<Vec<(i64, i
     revoke(c, uid, &links)
 }
 
-pub fn update(c: &Connection, uid: i64, a: &str, v: &Value) -> Result<Value> {
+// Position zero is the revision shown with the link. All changes to a
+// link's policy touch every member, including that first file.
+pub fn checked_link(c: &Connection, uid: i64, v: &Value) -> Result<(bool, i64)> {
     let id = num(v, "id");
     let row = c
         .query_row(
@@ -193,6 +195,12 @@ pub fn update(c: &Connection, uid: i64, a: &str, v: &Value) -> Result<Value> {
     if v["rev"].as_i64() != Some(rev) {
         return err("分享状态已变化，请刷新后重新确认");
     }
+    Ok((paused, expires))
+}
+
+pub fn update(c: &Connection, uid: i64, a: &str, v: &Value) -> Result<Value> {
+    let id = num(v, "id");
+    let (paused, expires) = checked_link(c, uid, v)?;
     if a == "revokeShare" {
         revoke(c, uid, &[id])?;
     } else {
@@ -218,13 +226,8 @@ pub fn revoke_all(c: &Connection, uid: i64, v: &Value) -> Result<Value> {
     // Validate against a single snapshot. Several links can share a file.
     let mut ids = HashSet::new();
     for item in list(v)? {
-        let id = num(item, "id");
-        if !c.query_row("SELECT EXISTS(SELECT 1 FROM shares s JOIN share_versions x ON x.share=s.id AND x.position=0 JOIN versions v ON v.id=x.version
-              JOIN nodes n ON n.id=v.node WHERE s.id=?1 AND s.uid=?2 AND n.uid=?2 AND n.rev=?3 AND n.trash IS NULL)",
-              params![id,uid,num(item,"rev")], |r|r.get::<_,bool>(0))?{
-            return err("分享列表已变化，未撤销任何链接。请刷新并核对");
-        }
-        ids.insert(id);
+        checked_link(c, uid, item)?;
+        ids.insert(num(item, "id"));
     }
     let ids = Vec::from_iter(ids);
     revoke(c, uid, &ids)?;

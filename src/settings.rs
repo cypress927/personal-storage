@@ -1,6 +1,6 @@
 //! The browser's reset button and the server use the same defaults. A save
 //! replaces one complete, revision-checked draft, never individual switches.
-use crate::core::{err, Error, Result};
+use crate::core::{err, now, Error, Result};
 use crate::{background, search};
 use axum::http::StatusCode;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -94,6 +94,75 @@ pub fn save(c: &Connection, v: &Value) -> Result<()> {
         search::advance_epoch(c)?;
         background::rescan(c)?;
     }
+    Ok(())
+}
+
+/// Called under the instance lock before startup. In particular, do not parse
+/// Site or photo settings here: those values may be what broke the UI.
+pub fn reset_offline(db: &mut Connection) -> Result<()> {
+    println!("将恢复站点常规设置、照片分析开关和索引资源默认值，并暂停全站后台索引。");
+    println!(
+        "保留账号、个人设置与记录、文件、模型、现有索引、备份、各项暂停、清理规则和维护计划。"
+    );
+    println!("输入 RESET SETTINGS 确认，其余输入取消。");
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    if line.trim() != "RESET SETTINGS" {
+        println!("已取消，未更改设置。");
+        return Ok(());
+    }
+    let tx = db.transaction()?;
+    let mut changed = false;
+    let mut text_changed = false;
+    for (key, default) in json!(Site::default()).as_object().unwrap() {
+        if tx.execute(
+            "DELETE FROM settings WHERE key=? AND value<>?",
+            params![key, default.to_string()],
+        )? > 0
+        {
+            changed = true;
+            text_changed |= matches!(key.as_str(), "documents" | "ocr");
+        }
+    }
+    // An unreadable or out-of-range counter can't safely identify a browser
+    // draft. Give it a fresh value once, even when no site option changed.
+    let rev = revision(&tx)
+        .ok()
+        .filter(|r| (0..9_007_199_254_740_991).contains(r));
+    if changed || rev.is_none() {
+        let next = rev
+            .filter(|n| *n < 9_007_199_254_740_990)
+            .map_or_else(now, |n| n + 1);
+        tx.execute(
+            "INSERT OR REPLACE INTO settings VALUES('rev',?)",
+            [next.to_string()],
+        )?;
+    }
+    if text_changed {
+        search::advance_epoch(&tx)?;
+    }
+    // Use the schema defaults, including for malformed rows. Only advance
+    // the epoch when a stale draft would otherwise overwrite this reset.
+    tx.execute(
+        "INSERT INTO photo_settings(id) VALUES(1) ON CONFLICT(id) DO UPDATE SET
+            faces=excluded.faces, scenes=excluded.scenes, semantic=excluded.semantic,
+            geo=excluded.geo, thumbs=excluded.thumbs,
+            epoch=CASE WHEN typeof(epoch)='integer' AND epoch BETWEEN 1 AND 9007199254740989
+                       THEN epoch+1 ELSE unixepoch() END
+         WHERE faces<>excluded.faces OR scenes<>excluded.scenes OR semantic<>excluded.semantic
+            OR geo<>excluded.geo OR thumbs<>excluded.thumbs
+            OR typeof(epoch)<>'integer' OR epoch NOT BETWEEN 1 AND 9007199254740990",
+        [],
+    )?;
+    tx.execute("DELETE FROM settings WHERE key='indexLimits'", [])?;
+    tx.execute(
+        "INSERT INTO index_control(owner,category,paused) VALUES(0,'all',1)
+         ON CONFLICT(owner,category) DO UPDATE SET paused=1 WHERE paused<>1",
+        [],
+    )?;
+    // Startup marks sources dirty after opening the recovered configuration.
+    tx.commit()?;
+    println!("已恢复默认设置，全站后台索引已暂停。启动网盘后请管理员核对设置，再继续全站索引。");
     Ok(())
 }
 

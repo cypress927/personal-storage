@@ -5,7 +5,7 @@ use crate::accounts::{cookie, login, require_admin, user};
 use crate::core::{err, num, txt, Result};
 use crate::{
     access, accounts, admin, background, backup, cleanup, files, jobs, library, live, operations,
-    photos, records, shares, upload, versions, App,
+    photos, preferences, records, shares, upload, versions, App,
 };
 use axum::http::{header, HeaderMap};
 use axum::response::{IntoResponse, Response};
@@ -100,7 +100,7 @@ fn write(
         "collRevoke" => shares::revoke_all(&tx, uid, v)?,
         "collVersion" | "collClean" => versions::command(&tx, uid, a, v)?,
         "batchRename" | "recycleRule" | "clearTrend" => library::command(&tx, uid, a, v)?,
-        "prefs" => accounts::preferences(&tx, uid, v)?,
+        "prefs" | "profileData" | "resetPrefs" => preferences::command(&tx, uid, a, v)?,
         "password" => accounts::password(&tx, uid, h, v)?,
         "clearRecords" => records::clear(&tx, uid)?,
         "createUpload" | "saveUpload" | "cancelUpload" | "retryUpload" | "extendUpload" => {

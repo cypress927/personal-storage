@@ -18,6 +18,9 @@ dialog.portable-preview { width:min(1050px,94vw) }
 .portable-content .line-between input { max-width:65% }
 .portable-content code { padding:10px 14px; display:block; font-size:.92rem; overflow-wrap:anywhere; background:#f2f6f7; border-radius:9px }
 .portable-content details summary { cursor:pointer; color:var(--deep) }
+.portable-content details[open] summary { margin-bottom:10px }
+.portable-content :is(.line-between,.actions) { flex-wrap:wrap }
+.portable-content :is(button,select,input),.portable footer button { min-width:0; max-width:100%; white-space:normal; overflow-wrap:anywhere }
 .portable-content label { display:flex; gap:9px; align-items:center; margin:0 }
 .portable-content label input[type=number] { width:5.8em }
 .portable-view iframe, .portable-canvas, .portable-text, .portable-reading { width:100%; height:56vh; height:56dvh; border:1px solid var(--line); border-radius:10px; background:#f5f8f9; margin:0 }
@@ -43,7 +46,8 @@ dialog.portable-preview { width:min(1050px,94vw) }
 .portable-line.conflict em { color:var(--red); font-style:normal }
 @media(max-width:600px){
  .portable-content,.portable header,.portable footer{padding:12px 15px}
- .portable-import .portable-line{flex-wrap:wrap;gap:7px}
+ .portable-list .portable-line{flex-wrap:wrap;gap:7px}
+ .portable-content .line-between :is(input,select){max-width:100%}
  .portable-import input:not([type=checkbox]){width:100%}
  .portable-view .actions {gap:6px}
  .portable-view .actions button{padding-inline:7px}

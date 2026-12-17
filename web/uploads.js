@@ -153,6 +153,7 @@ const UploadsMixin = (() => {
         if (this.mode || document.querySelector('dialog[open]')) return;
         if (this.page === 'photos') this.addPhotos([...e.dataTransfer.files]);
         else if (this.page === 'files') this.$refs.intake.drop(e.dataTransfer);
+        else if (e.dataTransfer.files.length) this.error = '未上传。请先打开目标文件夹或照片空间，再拖入文件。';
       },
 
       clearQueue() {
@@ -293,7 +294,7 @@ const UploadsMixin = (() => {
             return this.feedback('已保存', this.map[current.node]?.name || current.name);
           }
           if (current && !completed.has(current.status)) this.taskErrors[id] = current.error || e.message;
-          this.error = e.message + ' · 进入任务与记录处理';
+          this.error = e.message + ' · 请进入“任务与记录 › 上传空间”处理';
         } finally {
           delete this.running[id];
           delete this.paused[id];

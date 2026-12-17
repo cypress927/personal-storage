@@ -21,7 +21,8 @@ module.exports=async({page,btn,nav,dialog,url})=>{
   const original=await page.request.get(url+"/api/download?version="+photo.current);
   assert(original.ok());
   const buffer=await original.body();
-  await btn("增量导入与照片归档").click();
+  await btn("导入方式").click();
+  await btn("增量导入与照片归档",dialog).click();
   const picker=page.waitForEvent("filechooser");
   await btn("选择照片",dialog).click();
   await (await picker).setFiles([first,name].map(name=>({name,mimeType:"image/png",buffer})));
@@ -35,6 +36,17 @@ module.exports=async({page,btn,nav,dialog,url})=>{
   await search.fill(name);
   await result.nth(1).waitFor();
   assert.equal(await result.locator("mark").count(),2);
+  // Viewing a photo must not navigate away from the search, expand the
+  // slideshow to unrelated photos or discard a mixed selection.
+  await page.getByLabel("全选",{exact:true}).check();
+  await row(photo.id).press("Enter");
+  await dialog.getByRole("img",{name,exact:true}).waitFor();
+  assert(await btn("下张",dialog).isDisabled());
+  await submit("关闭");
+  assert.equal(await result.count(),2);
+  assert(await page.getByLabel("全选",{exact:true}).isChecked());
+  assert(await row(photo.id).evaluate(el=>el===document.activeElement));
+  await page.getByLabel("全选",{exact:true}).uncheck();
   await scope.getByLabel("所属空间").selectOption("photos");
   await row(photo.id).waitFor();
   assert.equal(await result.count(),1);

@@ -45,8 +45,8 @@
       },
       isPinned(id){return !!this.prefs.places?.includes(id)},
       async pin(id){
-        const remove=this.isPinned(id),items=this.prefs.places||[];
-        if(await this.savePrefs({places:remove?items.filter(i=>i!==id):[...items,id]}))
+        const remove=this.isPinned(id);
+        if(await this.savePrefs({places:(items=[])=>remove?items.filter(i=>i!==id):[...new Set([...items,id])]}))
           this.feedback(remove?'已移出常用位置':'已添加常用位置',this.map[id]?.name||'')
       },
       retryFile(record){
@@ -119,7 +119,7 @@
             const views=this.d.prefs.views||[];
             if(views.some(v=>v.title===title))throw Error('视图名称已存在，请换一个名称');
             const view={id:this.viewId,...this.d.searchRange,title,query:this.d.query,filter:this.d.filter,scope:this.d.scopeId,sort:this.d.sortBy,ascending:this.d.ascending};
-            payload={action:'prefs',prefs:{...this.d.prefs,views:[...views,view]},previous:this.d.prefs}
+            payload=this.d.preferencePayload('views',[...views,view])
           }else if(this.mode==='rule'){
             payload={action:'recycleRule',space:this.ruleSpace,enabled:this.enabled,days:this.days,include:this.include,rev:this.rev,confirm:this.confirm,items:this.items.map(n=>[n.id,n.rev])}
           }else if(this.mode==='trend')payload={action:'clearTrend'};
@@ -187,13 +187,11 @@
         this.d.go('files',v.scope||0);this.d.scopeId=v.scope||0;this.d.restoreRange(v);
         this.d.query=v.query;this.d.filter=v.filter;this.d.sortBy=v.sort;this.d.ascending=v.ascending
       },
-      async remove(v){
-        if(await this.d.savePrefs({views:this.d.prefs.views.filter(x=>x.id!==v.id)}))this.d.feedback('已移除视图，文件保持原样',v.title)
-      }
+      remove(v){this.d.open('removeView',v)}
     },
     template:`<div class="lib-block stack">
       <div v-if="d.photoTools" class="line-between"><h2>照片空间 · {{d.photoTools==='smart'?'智能相册':'重复与相似'}}</h2><button @click="d.go('photos')">返回照片空间</button></div>
-      <div class="lib-grid" v-if="d.photoTools!=='reports'">
+      <div class="lib-grid" v-if="d.photoTools==='smart'||(!d.photoTools&&d.section==='places')">
         <section v-if="!d.photoTools" class="panel card stack"><h2>常用位置</h2><p class="muted">打开文件夹，点击“添加常用位置”即可固定到这里。</p>
           <div class="lib-row" v-for="id in d.prefs.places" :key="id"><button class="link flex1" :disabled="!d.map[id]||!!d.map[id].trash" @click="d.go('files',id)">{{d.map[id]&&!d.map[id].trash?d.pathOf(id):'原位置不可用'}}</button><button @click="d.pin(id)">移除</button></div>
         </section>
@@ -205,11 +203,11 @@
           <div><button class="link" v-if="d.photoTools" @click="d.searchPhotos()">搜索照片</button><button v-else class="link" @click="d.startFilter()">高级搜索</button></div>
         </section>
       </div>
-      <section v-if="d.photoTools!=='smart'" class="panel card stack"><div class="line-between"><h2>重复文件报告</h2><span class="badge">{{d.duplicates.length}} 组</span></div>
-        <p class="muted">按当前版本的 SHA-256 比较。每组只保留一份时可减少 {{d.bytes(duplicatesTotal)}} 的当前文件配额。实际磁盘释放取决于全部引用。</p>
+      <section v-if="d.photoTools==='reports'||d.section==='duplicates'" class="panel card stack"><div class="line-between"><h2>重复文件报告</h2><span class="badge">{{d.duplicates.length}} 组</span></div>
+        <p class="muted">这些原件的内容完全相同。每组保留一份并彻底删除其他副本，可减少 {{d.bytes(duplicatesTotal)}} 的当前文件配额。已去重的副本可能不释放磁盘空间。</p>
         <details v-for="group in d.duplicates" :key="group[0].id">
           <summary>{{group[0].name}} · {{group.length}} 份 · 每份 {{d.bytes(group[0].size)}}</summary>
-          <small style="overflow-wrap:anywhere">SHA-256 · {{group[0].hash}}</small>
+          <small style="overflow-wrap:anywhere">原件 SHA-256 · {{group[0].hash}}<template v-if="group[0].live"> · 实况视频 SHA-256 · {{group[0].live.hash}}</template></small>
           <div class="lib-row" v-for="f in group" :key="f.id">
             <file-icon :file="f"></file-icon><div class="flex1">{{f.name}}<small>{{d.pathOf(f.parent)}} · {{d.stamp(f.modified)}} · 历史 {{d.bytes(f.history)}} · 链接 {{f.shares}}</small></div>
             <button @click="d.enter(f)">预览</button><button class="link" @click="d.locate(f)">打开所在位置</button>
@@ -217,7 +215,7 @@
         </details>
         <small v-if="!d.duplicates.length">没有完全相同的当前文件。</small>
       </section>
-      <file-tasks v-if="d.photoTools!=='smart'" :drive="d" :scope="d.photoTools?'photos':'all'"></file-tasks>
+      <file-tasks v-if="d.photoTools==='reports'||d.section==='similar'" :drive="d" :scope="d.photoTools?'photos':'all'"></file-tasks>
     </div>`
   };
 
@@ -234,81 +232,36 @@
       rulePanel(space){this.d.$refs.library.show('rule',null,space)}
     },
     template:`<section class="panel card stack lib-block">
-      <div class="line-between"><h2>空间分析</h2><button class="link" @click="d.go('library')">重复文件报告 · {{d.duplicates.length}} 组</button></div>
+      <template v-if="d.section==='analysis'">
+      <div class="line-between"><h2>占用分析</h2><button class="link" @click="d.goSection('library','duplicates')">重复文件报告 · {{d.duplicates.length}} 组</button></div>
       <div class="lib-grid">
-        <div class="stack"><h3>大文件</h3>
+        <div class="stack"><h3>大文件</h3><small>两个空间中最大的 5 份当前原件</small>
           <div class="line-between" v-for="f in [...d.s.nodes].filter(n=>!n.trash&&!n.folder).sort((a,b)=>b.size-a.size).slice(0,5)"><button class="link" @click="d.locate(f)">{{f.name}}</button>{{d.bytes(f.size)}}</div>
         </div>
         <div class="stack"><h3>按目录分析</h3><small>含子目录和历史版本，父子目录不可相加。</small>
-          <div class="lib-list"><div v-for="f in sorted" class="line-between"><button class="link" @click="d.go('files',f.id)">{{d.pathOf(f.id)}}</button>{{d.bytes(d.folderBytes[f.id])}}</div></div>
+          <p v-if="!sorted.length">暂无文件夹</p><div class="lib-list"><div v-for="f in sorted" class="line-between"><button class="link" @click="d.go('files',f.id)">{{d.pathOf(f.id)}}</button>{{d.bytes(d.folderBytes[f.id])}}</div></div>
         </div>
       </div>
-      <hr><div class="line-between"><h3>容量趋势</h3><label><input type="checkbox" :disabled="d.pendingAction('prefs')" :checked="d.prefs.trackUsage!==false" @change="d.savePrefs({trackUsage:$event.target.checked})">记录每日用量</label></div>
+      </template>
+      <template v-else-if="d.section==='trend'">
+      <div class="line-between"><h2>容量趋势</h2><label data-setting="记录每日用量"><input type="checkbox" :disabled="d.pendingAction('prefs')" :checked="d.prefs.trackUsage!==false" @change="d.savePrefs({trackUsage:$event.target.checked})">记录每日用量</label></div>
       <small>最近 90 天，按 UTC 日期保留每天最后一次记录。关闭后保留已有记录，超过 90 天自动移除。</small>
       <template v-if="day">
         <div class="lib-bars"><button v-for="(p,i) in d.s.trend" :aria-label="date(p.ts)" :aria-current="p===day" @click="index=i" :title="date(p.ts)+' · '+d.bytes(p.used+p.reserved)" :style="{height:Math.min(100,100*(p.used+p.reserved)/p.quota)+'%'}"></button></div>
         <div class="line-between"><span>{{date(day.ts)}} · 已用 {{d.bytes(day.used)}} · 上传空间 {{d.bytes(day.reserved)}} / {{d.bytes(day.quota)}}</span>
         <button class="danger link" @click="d.$refs.library.show('trend')">清空容量趋势</button></div>
       </template>
+      <p v-else class="muted">暂无每日记录。</p>
+      </template>
+      <template v-else>
+      <h2>自动清理规则</h2><p class="muted">两个空间分别设置。关闭规则会停止后续清理，已经彻底删除的项目无法恢复。</p>
       <template v-for="(rule,space) in rules"><hr><div class="line-between"><h3>{{d.spaceNames[space]}}自动清理规则</h3><span>{{rule.enabled?'保留 '+rule.days+' 天 · 已纳入 '+rule.items.length+' 项':'已关闭'}}</span><button @click="rulePanel(space)">{{space==='photos'?'设置照片规则':'设置规则'}}</button></div>
       <details v-if="rule.enabled"><summary>查看清理计划</summary><p>上次检查 {{rule.last?d.stamp(rule.last):'待执行'}} · 含指定保留版本的回收项将跳过</p>
         <div v-for="id in rule.items" class="lib-row"><button class="link" @click="d.locate(d.map[id])">{{d.map[id].name}}</button>{{d.stamp(d.map[id].trashed_at+rule.days*86400)}} 到期</div></details></template>
-    </section>`
-  };
-
-  window.TaskTools={props,computed:{d},
-    template:`<section class="panel card stack lib-block">
-      <div class="line-between"><h2>任务概览</h2><button class="link" @click="d.exportTasks()">导出任务明细</button></div>
-      <div class="lib-grid">
-        <div><span class="lib-number">{{d.pending.length+d.queue.length}}</span><small>上传及排队</small></div>
-        <div><span class="lib-number">{{d.problems.length+d.indexFailed.length+d.s.plans.length}}</span><small>上传异常、索引失败和待处理计划</small></div>
-        <div><span class="lib-number">{{d.completed.length+d.s.records.length}}</span><small>近期结果</small></div>
-      </div>
-      <div class="actions">
-        <button class="btn" :class="{soft:d.problemsOnly}" @click="d.problemsOnly=!d.problemsOnly">{{d.problemsOnly?'查看全部上传':'只看异常上传'}} · {{d.problems.length}}</button>
-        <button @click="d.go('settings')">上传限速与通知</button>
-        <button v-if="d.user.admin" @click="d.openSetting({section:'维护计划'})">维护计划与报告</button>
-        <button @click="d.go('space')">自动清理规则 · 文件{{d.s.rule.enabled?'开':'关'}} · 照片{{d.s.photoRule.enabled?'开':'关'}}</button>
-      </div>
-      <small>最近 30 天，页面最多列出 500 条操作和 60 条已完成上传。导出包含当前排队、上传、计划、索引失败和操作结果。</small>
-      <details v-if="d.s.failures.length"><summary>失败历史 · {{d.s.failures.length}} 条</summary>
-        <small>仅记录失败时的原因，最多保留最近 100 条。重试时重新核对文件和目标。</small>
-        <div v-for="r in d.s.failures" class="lib-row"><div class="flex1">{{d.labels[r.action]||r.action}} · {{d.map[r.node]?.name||''}} {{d.stamp(r.created)}}<small>{{r.message}}</small></div>
-          <button v-if="d.map[r.node]&&((['move','copy','rename'].includes(r.action)&&!d.map[r.node].trash)||(r.action==='restore'&&d.map[r.node].trash===r.node))" @click="d.retryFile(r)">重新处理</button>
-          <button v-else-if="d.map[r.node]&&!d.map[r.node].trash" @click="d.locate(d.map[r.node])">打开所在位置</button>
-          <button v-else-if="r.action.startsWith('ops')&&d.user.admin" @click="d.openSetting({section:'维护计划'})">维护计划</button>
-        </div>
-      </details>
-      <template v-if="d.queue.length||d.queuePaused">
-        <div class="line-between"><h3>本页队列 · {{d.queue.length}} 项</h3>
-          <button @click="d.queueToggle()">{{d.queuePaused?'继续排队':'暂停排队'}}</button></div>
-        <div class="lib-list"><div v-for="(job,i) in d.queue" :key="job.key" class="lib-row">
-          <span>{{i+1}}</span><div class="flex1">{{job.file.name}}<small>{{d.pathOf(job.parent)}} · {{d.bytes(job.file.size)}}</small><div class="error" v-if="job.issue">{{job.issue}}</div></div>
-          <button :disabled="!i" @click="d.reorder(job)">移至队首</button><button @click="d.reorder(job,true)">移出排队</button>
-        </div></div>
       </template>
     </section>`
   };
-  window.DriveOptions={props,computed:{d},data(){return {limit:this.drive.prefs.uploadLimit||0}},
-    watch:{'drive.prefs.uploadLimit'(v){this.limit=v||0}},
-    template:`<section class="panel card stack lib-block">
-      <h2>上传限速与通知</h2>
-      <form class="lib-setting" @submit.prevent="d.savePrefs({uploadLimit:limit})">
-        <label data-setting="uploadLimit">{{d.personalSettings.uploadLimit}}（KiB/s） <input type="number" min="0" max="1048576" required v-model.number="limit"></label>
-        <button :disabled="d.pendingAction('prefs')||limit===(d.prefs.uploadLimit||0)">保存限速</button>
-      </form>
-      <small>本页所有上传共享限速，从下一片开始生效。设为 0 取消限制。</small>
-      <label class="line-between" data-setting="progress">{{d.personalSettings.progress}}<input type="checkbox" :disabled="d.pendingAction('prefs')" :checked="d.prefs.progress!==false" @change="d.savePrefs({progress:$event.target.checked})"></label>
-      <label class="line-between" data-setting="shareReminders">{{d.personalSettings.shareReminders}}<input type="checkbox" :disabled="d.pendingAction('prefs')" :checked="d.prefs.shareReminders!==false" @change="d.savePrefs({shareReminders:$event.target.checked})"></label>
-      <label class="line-between" data-setting="warnAt">{{d.personalSettings.warnAt}}<select :disabled="d.pendingAction('prefs')" :value="d.prefs.warnAt??90" @change="d.savePrefs({warnAt:+$event.target.value})">
-        <option value="0">关闭</option><option v-for="n in [75,80,90,95,100]" :value="n">达到 {{n}}%</option>
-      </select></label>
-      <small>通知只显示在云盘内。任务结果、失败和需要确认的操作始终可见。</small>
-      <hr><h2>播放</h2>
-      <label class="line-between" data-setting="playback">{{d.personalSettings.playback}}<input type="checkbox" :disabled="d.pendingAction('prefs')" :checked="!!d.prefs.playback" @change="d.portablePlayback($event.target.checked)"></label>
-      <div class="actions"><button data-setting="positions" :disabled="d.pendingAction('prefs')" @click="d.portableClearPlayback()">{{d.personalSettings.positions}}</button><small>关闭后保留已有进度，最多 50 个版本。</small></div>
-    </section>`
-  };
+
   window.AccessPanel={
     props:['state','run'],data(){return {origin:location.origin,ip:'',port:Number(location.port)||7878,consent:false,busy:false,message:'',error:''}},
     methods:{

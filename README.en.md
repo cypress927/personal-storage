@@ -1,4 +1,4 @@
-# Personal Storage · 0.5.0
+# Personal Storage · 0.6.0
 
 [简体中文](README.md) · **English**
 
@@ -6,11 +6,11 @@ Run a personal drive and photo library on your own computer. Keep documents in f
 
 A single Rust executable includes SQLite, the web interface and offline OCR for English and Simplified Chinese. As long as the server is running, it keeps indexing, verifying complete uploads and processing submitted batches after you close the browser or sign out. You can use the drive offline without installing Node.js or running a separate database server. It’s designed for personal use, with separate accounts for family members if needed.
 
-[Quick start](#quick-start) · [Photos](#photo-library) · [Search](#search) · [Background indexing](#background-indexing) · [Uploads and quota](#uploads-and-quota) · [Backup and recovery](#migration-and-recovery) · [Development](#development-and-testing)
+[Quick start](#quick-start) · [Navigation](#finding-your-way-around) · [Reset and recovery](#reset-and-recovery) · [Photos](#photo-library) · [Search](#search) · [Background indexing](#background-indexing) · [Uploads and quota](#uploads-and-quota) · [Backup and recovery](#migration-and-recovery) · [Development](#development-and-testing)
 
-![My Files with a photo selected. The details panel shows a preview, version sizes, sharing status, description and tags.](docs/screenshots/files.png)
+![My Files showing the selected document, available actions and details.](docs/screenshots/drive.png)
 
-The screenshots show the Simplified Chinese interface with a demo account and [sample photos](docs/screenshots/README.md).
+[Privacy controls](docs/screenshots/privacy.png) · [Mobile quota](docs/screenshots/mobile-space.png) · [Mobile tasks](docs/screenshots/mobile-tasks.png) · [Screenshots and credits](docs/screenshots/README.md)
 
 ## Quick start
 
@@ -31,43 +31,62 @@ Run `python3 repo.py` or, on Windows, `py -3 repo.py` to open the interactive me
 
 Open [http://127.0.0.1:7878/](http://127.0.0.1:7878/) and create the administrator account. Upload a file or photo to get started. **The interface is in Simplified Chinese.** This guide includes the Chinese labels for key controls.
 
-> **The server uses `data/` and `models/` beside the executable.** The commands above use `dist/data/` and `dist/models/`. For a long-term installation, copy the executable into a dedicated empty directory before starting it. **0.5.0 changes the database and full backup formats.** The server rejects earlier development databases and full backups. Keep older development builds with their original data and start this version in a separate directory.
+> **The server uses `data/` and `models/` beside the executable.** The commands above use `dist/data/` and `dist/models/`. For a long-term installation, copy the executable into a dedicated empty directory before starting it. Development builds do not migrate data automatically. Keep the previous executable and its entire installation directory while trying this version in a separate empty directory.
 
 ## Running the server
 
 From the directory containing the executable, run `./cloud-drive` on macOS or Linux, or `.\cloud-drive.exe` on Windows. Leave the terminal open. The first person to complete setup becomes the owner, so set up the account on a trusted computer. There are no preset credentials. The initial 50 GB quota is adjustable.
 
 - **Network access.** The server listens on `127.0.0.1` by default. Use `--port 7879` to change ports. From the host computer, open **Admin → System settings → Access** (管理员 → 系统设置 → 访问范围) to listen temporarily on a private IPv4 address as well. HTTP traffic, including credentials and file contents, is unencrypted. Use this only on trusted networks. Allow LAN access for individual links under **Manage shares** (分享管理). Restarting the server or turning LAN access off invalidates remote sessions and LAN sharing permissions.
-- **Shutdown.** From the account menu at the top right, choose **Admin → Overview → Safe shutdown** (管理员 → 概览 → 安全停机), or press Ctrl+C in the terminal. Wait for `已安全停止` before moving the directory. Closing the browser leaves the server running.
-- **Account recovery.** Sessions last seven days. If you forget the owner password, stop the server and run `./cloud-drive --reset-owner`. Type `RESET` to confirm. The terminal prints a new password and the server invalidates existing administrator sessions. Sign in and change the password under **Settings → Change password** (个人设置 → 修改密码).
+- **Shutdown.** Choose **Admin → Overview → Safe shutdown** (管理员 → 概览 → 安全停机), or press Ctrl+C in the terminal. Wait for `已安全停止` before moving the directory. Closing the browser leaves the server running.
+- **Account recovery.** Sessions last seven days. If you forget the owner password, stop the server and run `./cloud-drive --reset-owner`. Type `RESET` to confirm. The terminal prints a new password and the server invalidates existing administrator sessions. Sign in and change the password under **Settings → Account and data → Change password** (个人设置 → 账号与数据 → 修改密码).
 - **Disk access.** Use a writable local directory. Keep sync tools from modifying the data directory while the server is running. The executable does not register a background service or start at login.
 
 ## Finding your way around
+
+The desktop sidebar groups content, organization and management. On mobile, the bottom bar has **My Files**, **Photos**, **Tasks & History** and **More**. Each section of Organize & Find, Tasks & History, Space and Settings has an address such as `#tasks/uploads` or `#settings/privacy`. Use browser Back, Forward, reload or a bookmark to revisit a section.
 
 On short screens or at high zoom, scroll through the toolbar, file list and status area. The sidebar and details panel scroll independently. Long dialogs scroll from the title to the last action. Press Esc to dismiss an idle dialog.
 
 | Task | Where to go |
 | --- | --- |
-| Browse photos | Choose **Photos** (照片空间) in the sidebar or under **More** (更多) on mobile. Upload photos, pair Live Photos, organize albums and people, explore places or search the library. |
-| Find a file or setting | The top search box matches names, descriptions, tags, document text, image text and settings. Search for `去重` to find deduplication settings and maintenance tools. |
+| Browse photos | Choose **Photos** (照片空间) in the sidebar or the mobile bottom bar. Upload photos, pair Live Photos, organize albums and people, explore places or search the library. |
+| Find a file or setting | Search from My Files to match names, descriptions, tags, document text and image text. The **Features and settings** (功能与设置) group lists entries available to your account. An administrator can search for `并行处理` to focus the parallel processing control without changing it. |
 | Edit a description | Select **Add description** (添加描述) in the details panel or use **More**. Save an empty description to clear it. Descriptions allow up to 2,000 characters and survive renames and version changes. Copies can be edited independently. |
-| Organize files | In **My Files** (我的文件), click to select and double-click or press Enter to open. On mobile, tap the row to open it. Use checkboxes for multiple items. **More** lets you rename, move, copy, favorite, tag, inspect versions or share. |
-| Upload or download | Select several files or drag them into a folder. **Upload folder** (上传文件夹) creates a new folder before receiving files. Download a folder or selection as a ZIP. |
-| Resolve a conflict | Open **Tasks & History** (任务与记录) to find the upload, saved plan or background file task. Check the reason, rename the item, choose another destination or free space, then retry. Saving a plan leaves the original in place. |
-| Undo a change | Review the old name and location in recent activity to undo an unchanged rename or move. Restore items from **Trash** (回收站). Permanent deletion is irreversible. |
+| Organize files | In **My Files** (我的文件), click to select and double-click or press Enter to open. On mobile, tap the row to open it. Select one item and open **More** to rename, copy, favorite, tag or inspect versions. With several checkboxes selected, **More** offers batch rename, copy and export where available. |
+| Upload or download | Select several files or drag them into a folder. **Import options → Upload folder** (导入方式 → 上传文件夹) creates a new folder before receiving files. Download a folder or selection as a ZIP. |
+| Resolve a conflict | Under **Tasks & History** (任务与记录), open **Upload space** (上传空间) for transfers or **File tasks** (文件任务) for saved plans and batches. Check the reason, rename the item, choose another destination or free space, then retry. |
+| Undo a change | Review the old name and location under **Tasks & History → Activity** (任务与记录 → 操作记录) to undo an unchanged rename or move. Restore items from **Trash** (回收站). Permanent deletion is irreversible. |
 | Update a file | Choose **Upload new version** (上传新版本) in file details. Download, restore or delete previous versions. Restoring keeps the current version in history. Share links stay pinned to the version originally shared. |
 | Control sharing | In **Manage shares**, set an access code and expiration, or pause, resume or revoke a link. Moving a member to Trash immediately revokes the link. Restoring the file leaves that link revoked. |
-| Reset preferences | **Settings** (个人设置) controls the file view and recent activity. You can clear recent items or reset preferences. |
-| Reduce motion | **Settings → Interface motion** (个人设置 → 界面动效) follows your system by default. Choose **Reduce motion** (减少动态效果) to keep text and icons without animations. Search for `界面动效` to jump to this control. |
-| Keep file positions stable | Desktop views reserve room for details. Turn off **Auto-show details** (自动显示详情栏) in Settings to use the full width. You can still open details from **More** (更多 → 查看详情). |
+| Reset preferences | **Settings → Browsing and motion → Reset preferences** (个人设置 → 浏览与动效 → 重置偏好) restores display, upload speed and notification defaults. Your pinned folders, saved views and history stay intact. |
+| Reduce motion | **Settings → Browsing and motion → Interface motion** (个人设置 → 浏览与动效 → 界面动效) follows your system by default. Choose **Reduce motion** (减少动态效果) to keep text and icons without animations. Search for `界面动效` to jump to this control. |
+| Keep file positions stable | Desktop views reserve room for details. Turn off **Auto-show details** (自动显示详情栏) under Settings → Browsing and motion (个人设置 → 浏览与动效) to use the full width. You can still open details from **More** (更多 → 查看详情). |
 | Restore site defaults | **Admin → System settings → Restore defaults** (管理员 → 系统设置 → 恢复默认值) fills in a draft. Review and confirm to apply changes, or discard the draft with **Undo changes** (撤销修改). |
 | Manage accounts | **Admin → Accounts and quotas** (管理员 → 账号与配额) lets you change quotas, reset passwords and enable or disable accounts. Disabling ends sessions and revokes shares. To delete an account, disable it and confirm its name. The owner account cannot be deleted. |
 
 Preview support for images, audio, video, PDFs and text depends on your browser. Browser folder uploads rely on relative paths and skip empty folders. ZIP downloads preserve empty folders already in the drive. Your browser manages local downloads and exported copies.
 
+## Reset and recovery
+
+| Your goal | Where to go | What stays intact |
+| --- | --- | --- |
+| Restore personal defaults | **Settings → Browsing and motion → Reset preferences** (个人设置 → 浏览与动效 → 重置偏好) restores list view, automatic details, system motion, unlimited upload speed, progress and share expiry reminders, and a 90% quota warning. | Recording choices and history for recent items, playback and daily usage, plus pinned folders and saved views. |
+| Stop recording or clear history | **Settings → History and privacy** (个人设置 → 记录与隐私) controls recent items and playback separately. Manage daily usage in **Space → Usage trends** (空间 → 容量趋势). | Turning recording off keeps existing entries. Clearing one history leaves other histories and originals intact. |
+| Remove a shortcut or saved search | **Organize & Find → Locations and views** (整理与查找 → 位置与视图). | The original folder, photos and files. |
+| Restore indexing resources | In **Admin → Background indexing** (管理员 → 后台索引), choose **Restore defaults** (恢复默认值), review the draft and select **Save resource settings** (保存资源设置). Reload if another page saved newer settings. | Existing indexes, personal pauses and category pauses. |
+
+### If the settings page is unavailable
+
+Stop the server and wait for it to exit. From the directory containing the executable, run `./cloud-drive --reset-settings` on macOS or Linux, or `.\cloud-drive.exe --reset-settings` on Windows. Check the data directory displayed in the terminal. Type `RESET SETTINGS` to confirm. Any other input cancels the command.
+
+This restores defaults for general site settings, photo analysis switches and indexing resources. It **pauses site-wide background indexing**. Document and image text search, location and thumbnails default to on. Face, scene and semantic analysis default to off. Existing indexes remain available to enabled searches. The command preserves accounts, personal data, originals, models, backups, Trash rules and maintenance schedules.
+
+The command works only on an existing instance and exits without starting the server. Restart it, check **Admin → System settings** and **Photo indexes**, then select **Admin → Background indexing → Resume all indexing** (管理员 → 后台索引 → 继续全部索引). Individual category and account pauses remain in effect. If the database is missing or incompatible, or a restore is incomplete, preserve the directory and check the installation and backups.
+
 ## Photo library
 
-![Ten photos grouped by capture month, with controls for favorites and batch selection.](docs/screenshots/photos.jpg)
+![Photos grouped by month with sorting, multi-selection and slideshow controls.](docs/screenshots/photos.png)
 
 **Where photos go.** Images you import or file by month in **My Files** (我的文件) stay in folders. To add pictures to the separate library, open **Photos → Upload photos** (照片空间 → 上传照片) or drag them into Photos. The server checks the file header and dimensions for JPEG, PNG, WebP, GIF, BMP, HEIC and HEIF images. Photos can share a filename and still have separate identities.
 
@@ -113,28 +132,28 @@ For a single pack, use `faces` or `clip` in place of `all`. Omit `--dist` if the
 
 | Task | How it works |
 | --- | --- |
-| Rename in bulk | Select several items, add a prefix, suffix or number, or replace text. Edit individual names in the preview. The server checks every name and revision together, so you can swap names. Preview an undo in **Tasks & History** if the items have stayed unchanged. |
-| Run a batch | Submit one confirmed list to move, copy, trash, restore or permanently delete items, including emptying Trash. The server checks and processes each item even after you close the page. Under **Tasks & History → Background file tasks** (任务与记录 → 后台文件任务), pause or resume the batch, resolve a conflict, skip the item or stop remaining work. Completed changes stay in place and retries skip successes. The panel shows the last 20 batch results. |
-| Pin folders and save views | Choose **Pin folder** (添加常用位置) in a folder or **Save view** (保存视图) in search results. Open or remove either in **Organize & Find** (整理与查找). A view reruns your keywords, filters, scope and sort order against current data. |
-| Find duplicates | **Organize & Find** groups current files by SHA-256 and shows paths, version storage and share links for manual review. |
-| Find similar images | Start a report in **Organize & Find** for both spaces or **Photos → Duplicates and similar images** (照片空间 → 重复与相似) for the library alone. The host groups pictures by brightness patterns and average color even after you close the page. Rerunning replaces the report for that scope. Pause, resume, stop, retry failures or clear groups. Matches can be wrong. Reports never merge or delete files automatically. |
-| Import changes | In the destination folder, choose **Incremental import and photo archiving** (增量导入与照片归档). Your browser computes SHA-256 in chunks and skips files whose path, name and content all match. Name conflicts wait for your decision. You can explicitly save changed files as new versions. |
+| Rename in bulk | Select several items, choose **More → Batch rename** (更多 → 批量重命名), then add a prefix, suffix or number, or replace text. Edit individual names in the preview. The server checks every name and revision together, so you can swap names. Preview an undo in **Tasks & History → Activity** if the items have stayed unchanged. |
+| Run a batch | Submit one confirmed list to move, copy, trash, restore or permanently delete items, including emptying Trash. The server checks and processes each item even after you close the page. Under **Tasks & History → File tasks** (任务与记录 → 文件任务), pause or resume the batch, resolve a conflict, skip the item or stop remaining work. Completed changes stay in place and retries skip successes. The panel shows the last 20 batch results. |
+| Pin folders and save views | Choose **Pin folder** (添加常用位置) in a folder or **Save view** (保存视图) in search results. Open or remove either in **Organize & Find → Locations and views** (整理与查找 → 位置与视图). A view reruns your keywords, filters, scope and sort order against current data. |
+| Find duplicates | **Organize & Find → Duplicate files** (整理与查找 → 重复文件) groups current files by SHA-256 and shows paths, version storage and share links for manual review. |
+| Find similar images | Start a report in **Organize & Find → Similar images** (整理与查找 → 相似图片) for both spaces or **Photos → Duplicates and similar images** (照片空间 → 重复与相似) for the library alone. The host groups pictures by brightness patterns and average color even after you close the page. Rerunning replaces the report for that scope. Pause, resume, stop, retry failures or clear groups. Matches can be wrong. Reports never merge or delete files automatically. |
+| Import changes | In the destination folder, choose **Import options → Incremental import and photo archiving** (导入方式 → 增量导入与照片归档). Your browser computes SHA-256 in chunks and skips files whose path, name and content all match. Name conflicts wait for your decision. You can explicitly save changed files as new versions. |
 | File photos by month | The importer reads capture dates from EXIF in the first 1 MiB of each JPEG. Review the year and month groups. Choose a month for undated photos or skip them. The importer creates missing folders before queuing uploads. Those folders remain if you cancel. |
-| Manage uploads | In **Tasks & History**, pause the queue, move a waiting file to the front or remove it. Active uploads have their own pause control. **Settings → Upload limits and notifications** (个人设置 → 上传限速与通知) caps the page’s total upload speed in KiB/s. Set it to zero for unlimited speed. Review failures together and recheck destinations before retrying. |
+| Manage uploads | In **Tasks & History → Upload space**, pause the queue, move a waiting file to the front or remove it. Active uploads have their own pause control. **Settings → Uploads and reminders → Upload speed limit** (个人设置 → 上传与提醒 → 上传限速) caps the page’s total upload speed in KiB/s. Set it to zero for unlimited speed. Review failures together and recheck destinations before retrying. |
 | Preview files | Rotate and zoom images, read text, page through PDFs, browse ZIP contents and read extracted Office text without the original layout. Audio and video support local VTT and SRT subtitles. Playback history is off by default. Disable or clear it in Settings. |
 | Manage versions | Compare UTF-8 text line by line, add notes and mark versions to keep. Preview cleanup by age or count. Cleanup skips the current version, protected versions and versions used by unexpired shares. Permanently deleting a file deletes every version. |
 | Share specific versions | Select multiple files and choose a version for each under **Share link** (分享链接). Recipients see files in selection order with each Live Photo video immediately after its still. In **Manage shares** (分享管理), inspect the list, revoke links in bulk, or pause and resume sharing. By default, the app reminds you three days before expiry. Moving any member to Trash revokes the entire link. |
-| Review tasks | **Tasks & History** shows uploads, plans, background file tasks, indexing, failures and recent outcomes. **Export task details** (导出任务明细) downloads task details as JSON, omitting passwords, access codes and link tokens. The page shows up to 500 actions and 100 failures. |
+| Review tasks | **Tasks & History → Activity** (任务与记录 → 操作记录) shows failures and recent outcomes. **Export task details** (导出任务明细) downloads task details as JSON, omitting passwords, access codes and link tokens. The page shows up to 500 actions and 100 failures. |
 
 ### Export and reimport
 
-- Choose **Download ZIP** (打包下载) for a folder archive. For versions, a manifest or a split archive, select items and choose **Export files** (导出文件). **Settings → Export personal data** (个人设置 → 导出个人数据) can also include preferences, items in Trash and verified uploads awaiting save. Choose current versions, historical versions or both. The manifest includes SHA-256 hashes for individual files and has its own checksum.
-- Split volumes are consecutive pieces of a single ZIP. Select all pieces together in **Import export package** (导入导出包). To extract manually, concatenate the pieces in numerical order first. Closing the export panel or reaching the 15-minute limit removes the temporary server copy. Downloads stay with you.
+- Choose **Download ZIP** (打包下载) for a folder archive. For versions, a manifest or a split archive, select items and choose **More → Export files** (更多 → 导出文件). **Settings → Account and data → Export personal data** (个人设置 → 账号与数据 → 导出个人数据) can also include preferences, pinned folders, saved views, recent items, playback positions, items in Trash and verified uploads awaiting save. Choose current versions, historical versions or both. The manifest includes SHA-256 hashes for individual files and has its own checksum.
+- Split volumes are consecutive pieces of a single ZIP. Select all pieces together in **Import options → Import export package** (导入方式 → 导入导出包). To extract manually, concatenate the pieces in numerical order first. Closing the export panel or reaching the 15-minute limit removes the temporary server copy. Downloads stay with you.
 - Select files, preview conflicts and skip or number duplicates before importing. Verified files enter the regular upload flow. Historical versions become separate files. Existing originals stay intact. Import leaves out version relationships, original tags and descriptions, and account settings. To preserve the full instance, use a full backup or move the entire installation directory.
 
 ## Search
 
-![A search for 秋色 (autumn colors) across both spaces highlights matches in an album name, filenames and the text of a field note.](docs/screenshots/search.png)
+![A compound search highlights matches in document text and links to the original folders.](docs/screenshots/results.png)
 
 The top search box normally searches active items in both spaces. Searching from Photos or Trash starts in that space or view. Above the results, change the space, choose active items, trashed items or both, or narrow the search to a folder and its subfolders or a specific album.
 
@@ -177,8 +196,8 @@ You can search names, descriptions and tags immediately. If indexing is incomple
 The host indexes document text, image text and coordinates, locations, faces, scenes, objects and semantic features. Progress is stored in SQLite. Indexing continues without a signed-in user and resumes after a server restart. Missing entries for items in Trash wait until you restore them. If results change during a search, a refresh prompt lets you keep your current selection until you’re ready.
 
 - **Tasks & History → Background indexing** (任务与记录 → 后台索引) shows progress and failure reasons for your account. Retry one failed item or all failures. Pause all indexing or just one category. The current item finishes, existing results stay searchable and your pause survives a restart.
-- **Admin → Background indexing** (管理员 → 后台索引) controls indexing across all accounts. Resuming it site-wide preserves each account’s own pauses. Start similar-image reports separately. Manage submitted batches under **Background file tasks**.
-- **Indexing resources** (索引资源设置) lets the administrator choose sequential processing or parallel document and image processing, set the interval between tasks and configure automatic retries and memory budget. Image inference runs one item at a time. The budget limits image dimensions and the V8 heap. Models, runtime libraries and the server use additional memory. Total process and system memory use can exceed this budget.
+- **Admin → Background indexing** (管理员 → 后台索引) controls indexing across all accounts. Resuming it site-wide preserves each account’s own pauses. Start similar-image reports separately. Manage submitted batches under **Tasks & History → File tasks**.
+- **Indexing resources** (索引资源设置) defaults to sequential processing, a 100 ms interval, a 1 GiB memory budget and manual retries. The administrator can choose sequential processing or parallel document and image processing, set the interval between tasks and configure automatic retries and memory budget. Image inference runs one item at a time. The budget limits image dimensions and the V8 heap. Models, runtime libraries and the server use additional memory. Total process and system memory use can exceed this budget.
 
 Document and image text search are enabled by default in **Admin → System settings** (管理员 → 系统设置). Rebuild or clear them in **Admin → Storage maintenance → Text indexes** (管理员 → 存储维护 → 文字索引). **Admin → Photo indexes** (管理员 → 照片索引) has the corresponding photo controls. These changes apply to all accounts.
 
@@ -195,10 +214,12 @@ Indexes and optional models are outside personal quotas. SQLite can reuse cleare
 **Available quota = limit − current files and photos − previous versions − Trash − upload reservations.** The app displays decimal units and counts every byte.
 
 1. **Reserve space.** Each upload task records the file name, destination and automatic save option and reserves the full file size. If you lack quota, the task waits before accepting any chunks. Keep the tab open while files are queued in the browser or still sending bytes.
-2. **Resume an upload.** Chunks go into temporary storage. After a refresh or restart, open **Tasks & History → Uploads** (任务与记录 → 上传空间) and select the original file again. The browser checks the chunks already received before sending the rest. By default, you have 24 hours to resume an inactive upload. You can extend that period. The server removes expired uploads at startup and every 10 minutes.
+2. **Resume an upload.** Chunks go into temporary storage. After a refresh or restart, open **Tasks & History → Upload space** (任务与记录 → 上传空间) and select the original file again. The browser checks the chunks already received before sending the rest. By default, you have 24 hours to resume an inactive upload. You can extend that period. The server removes expired uploads at startup and every 10 minutes.
 3. **Save or resolve a conflict.** After the final chunk arrives, the server verifies the upload even if you close the browser. It tries to save once if automatic saving was enabled for that task, the default for ordinary uploads. Live Photos still require confirmation of the pair. If a name conflicts, the destination changes or someone updates the target version, the original remains intact and the verified upload stays available until you save or discard it. Saving converts the reservation into used space, so it can succeed even with zero quota left.
 4. **Understand deduplication.** Two identical 1 GB files use 2 GB of your quota. Whole-file deduplication is on by default. The server checks the size, SHA-256 hash and actual bytes before storing a single copy. Accounts can share the underlying bytes while retaining separate permissions. Upload and verification still need temporary disk space for a full copy.
 5. **Reclaim space.** Trash shows the estimated quota you will recover before you confirm permanent deletion. Admins can also see how many bytes the server expects to free on disk. A file version or verified upload can keep the same content in use. Existing backups remain unchanged.
+
+Choosing **Handle later** (稍后处理) in the upload save dialog closes it and keeps the upload in Upload space. For a rename or move, choose **Add to pending** (加入待处理) to save a plan. Revisit, update or cancel plans in **Tasks & History → File tasks** (任务与记录 → 文件任务). Canceling a plan leaves the original item in place.
 
 In **Admin → System settings** (管理员 → 系统设置), you can change automatic saving, upload retention, version history, deduplication for new writes and the default lifetime of new share links. Turning off deduplication leaves shared content intact. Turning off version history keeps existing versions and requires confirmation before overwriting a version.
 
@@ -222,7 +243,7 @@ The server looks for data beside its executable, regardless of the directory you
 - **Verify file contents** (校验文件内容) recomputes each SHA-256 hash.
 - **Consolidate duplicates** (整理已有重复内容) merges identical content stored separately. Account quotas stay the same. Verification, consolidation and backups can delay other operations.
 
-The server keeps activity records and the information it uses to prevent duplicate operations for 30 days. Clearing completed tasks leaves duplicate protection and admin records in place until expiry. **Admin → Activity log** (管理员 → 管理记录) includes changes to photo indexing, rebuilds, index removal, site-wide pauses and retries, and indexing resource settings. Personal pauses and retries appear only in the account’s own history. Trash cleanup is off by default. Verified uploads awaiting a decision and manual backups have no automatic expiry.
+The server keeps activity records and the information it uses to prevent duplicate operations for 30 days. Clearing completed activity under **Tasks & History → Activity** leaves duplicate protection and admin records in place until expiry. **Admin → Activity log** (管理员 → 管理记录) includes changes to photo indexing, rebuilds, index removal, site-wide pauses and retries, and indexing resource settings. Personal pauses and retries appear only in the account’s own history. Trash cleanup is off by default. Verified uploads awaiting a decision and manual backups have no automatic expiry.
 
 **Start over.** Shut down safely and rename the entire `data/` directory to preserve your old instance. Restart to return to first-time setup. Before switching back, stop the server and save any new data.
 
@@ -230,12 +251,12 @@ The server keeps activity records and the information it uses to prevent duplica
 
 ### Space and scheduled tasks
 
-- **Space** (空间) lists large files, folder sizes including previous versions, duplicate reports and 90 days of usage history. Parent totals already include subfolders. Each UTC day retains its last sample. Switching off tracking stops new samples. You can clear existing samples manually or let them expire after 90 days.
+- **Space → Quota details** (空间 → 配额明细) breaks down current files, photos, previous versions, Trash and upload reservations. **Usage analysis** (占用分析) shows large files and folder sizes including previous versions. **Usage trends** (容量趋势) shows up to 90 days of history. Parent totals already include subfolders. Each UTC day retains its last sample. Switching off tracking stops new samples. You can clear existing samples manually or let them expire after 90 days.
 - **Trash** (回收站) is shared. My Files and Photos each have a shortcut that selects their own items. Switch scope at the top. Emptying Trash affects only the items you confirmed. Anything added later stays in Trash. Restoring a photo restores membership in surviving albums. Deleted albums and revoked links stay deleted.
-- **Automatic cleanup** under Space has separate rules for My Files and Photos (文件空间自动清理规则 and 照片空间自动清理规则). Both are off by default. Choose a retention period of 1–3,650 days. A new rule applies to items moved to Trash after you save it. You can also review the list and include existing items. The server checks hourly and skips an entire item if it contains a protected version. Restoring an item removes it from the schedule. Disabling a rule leaves Trash intact.
+- **Space → Automatic cleanup rules** (空间 → 自动清理规则) has separate rules for My Files and Photos (文件空间自动清理规则 and 照片空间自动清理规则). Both are off by default. Choose a retention period of 1–3,650 days. A new rule applies to items moved to Trash after you save it. You can also review the list and include existing items. The server checks hourly and skips an entire item if it contains a protected version. Restoring an item removes it from the schedule. Disabling a rule leaves Trash intact.
 - **Storage maintenance** shows available disk space reported by the operating system and objects pending cleanup. The server checks free space before receiving chunks, exporting and preparing backups. It tries to reserve 8 MiB for the database and cleanup. Other writes, concurrent operations and database growth can still fill the disk.
 - **Admin → Maintenance schedules** (管理员 → 维护计划) lets you enable, pause or disable periodic checks and scheduled backups independently. The server checks for due tasks every minute and runs at most one catch-up per missed schedule. Each check handles up to 64 objects and usually reads up to 64 MiB, finishing even a larger single object. It can skip objects verified in the last seven days if their size and modification time match. Manual full checks always recompute hashes.
-- **Backup rotation** runs after a successful scheduled backup and keeps the configured number of copies. Manual backups are independent. Compare a backup with the live instance or another backup to see file changes and storage totals. A restore rehearsal verifies the contents in an isolated copy and removes it afterward. Downloadable health reports omit usernames, file names and paths.
+- **Backup rotation** runs after a successful scheduled backup and keeps the configured number of copies. Manual backups are independent. Under **Admin → Backup and migration → Backup verification** (管理员 → 备份与迁移 → 备份验证), compare a backup with the live instance or another backup to see file changes and storage totals. A restore rehearsal verifies the contents in an isolated copy and removes it afterward. Downloadable health reports omit usernames, file names and paths.
 - **Before upgrading**, make a manual backup and run **Upgrade check** (升级检查) to confirm the current program can restore it. Shut down safely, replace the executable in a separate copy and verify that copy. To roll back, stop the server, preserve the new directory and any new writes, then launch the complete old copy. The app never downloads or installs upgrades automatically.
 
 ## Migration and recovery
@@ -256,7 +277,7 @@ The SQLite snapshot preserves completed indexes and image text coordinates, incl
 
 ### Restore a full backup
 
-Startup, owner password reset and restoration check the same database schema. If the database is missing but objects or staged uploads remain, startup stops. Preserve the directory and check that the copy is complete.
+Startup, offline password and settings resets, and restoration all check the same database schema. If the database is missing but objects or staged uploads remain, startup stops. Preserve the directory and check that the copy is complete.
 
 Stop the server. Place a trusted backup from the same version in `data/backups/`, keeping its original file name. Allow enough space for both the old and restored instances. Run these commands beside the executable, substituting the actual ZIP name.
 
@@ -298,6 +319,6 @@ Use `--offline` with cached dependencies. Browser tests need Node.js, Playwright
 
 Standard verification runs without optional photo models. The [model guide](docs/照片分析模型.md#来源与复测) explains separate tests for real downloads and inference.
 
-**Scope and compatibility.** This version was tested on Apple Silicon macOS. Native Linux and Windows builds of this version remain unverified. The app loads each account’s directory, version and photo metadata into the browser, which suits personal collections. Cross-device sync, automatic phone backups and automatic upgrades are outside this release.
+**Scope and compatibility.** Development and testing for this version use Apple Silicon macOS. Native Linux and Windows builds of this version remain unverified. The app loads each account’s directory, version and photo metadata into the browser, which suits personal collections. Cross-device sync, automatic phone backups and automatic upgrades are outside this release.
 
-Further documentation in Chinese includes [build instructions](docs/构建.md), the [design document](docs/网盘设计方案.md), an [offline HTML copy](docs/网盘设计方案.html), [background tasks and match navigation](docs/后台任务与搜索定位.md) and the [photo model guide](docs/照片分析模型.md). The design document distinguishes shipped features from future plans.
+Further documentation in Chinese includes the [product design principles](docs/面向人类的产品设计原则.md), the [0.6.0 redesign](docs/面向人类的产品重设计.md), [build instructions](docs/构建.md), the [design document](docs/网盘设计方案.md), an [offline HTML copy](docs/网盘设计方案.html), [background tasks and match navigation](docs/后台任务与搜索定位.md) and the [photo model guide](docs/照片分析模型.md). The design document distinguishes shipped features from future plans.

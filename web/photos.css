@@ -16,6 +16,13 @@
 .ph-tabs button:hover{background:var(--bg)}
 .ph-tabs [aria-pressed=true],.ph-tabs [aria-pressed=true]:hover{background:var(--mint);color:var(--deep);font-weight:650}
 .ph-controls .actions>*{padding:5px 10px;min-height:37px;font-size:.94rem}
+.ph-controls{margin-bottom:4px}
+.ph-time,.ph-time-options{margin-bottom:12px}
+.ph-time-options{padding:12px;background:white;border-radius:12px;border:1px solid var(--line)}
+.ph-time-options select{width:100%;min-width:0}
+.photo-page [aria-expanded=true]{background:var(--mint);color:var(--deep)}
+#ph-more{flex:1 0 100%;min-width:0;border-top:1px solid var(--line);padding-top:8px}
+#ph-more .danger{margin-left:auto}
 .ph-actions{padding:8px 12px;border:1px solid var(--line);background:white;border-radius:12px}
 .ph-actions label{display:inline-flex;align-items:center;gap:7px;min-height:38px;margin-right:5px;color:var(--text)}
 .ph-actions strong{color:var(--deep)}
@@ -54,6 +61,7 @@
 .ph-dialog.ph-preview{width:min(96vw,1140px)}
 .ph-dialog.ph-expanded{height:100vh;height:100dvh;width:100vw;max-height:100dvh;max-width:100%;border-radius:0;padding-bottom:var(--safe-bottom)}
 .ph-dialog form>*{flex:none;min-width:0}
+.ph-dialog .ph-body{display:flex;flex-direction:column;gap:16px;min-inline-size:0}
 .ph-dialog :is(.line-between,.actions,.ph-info) > *{min-width:0}
 .ph-dialog :is(p,strong,label,small,h3,.btn){overflow-wrap:anywhere;white-space:normal}
 .ph-live-panel{--video-height:clamp(132px,45dvh,410px);display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
