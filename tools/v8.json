@@ -1,0 +1,25 @@
+{
+  "version": "142.2.0",
+  "assets": {
+    "librusty_v8_release_aarch64-apple-darwin.a.gz": {
+      "size": 30969696,
+      "sha256": "5ef27b3395f13b399ebeffa73e9cbf9af1030f531f1ebf7ce9b226bc31b4a385"
+    },
+    "librusty_v8_release_aarch64-unknown-linux-gnu.a.gz": {
+      "size": 30759718,
+      "sha256": "db8abac17f114d15f5b4c1aa81ccfdff037763e856c4cd9212e56b621102c92f"
+    },
+    "librusty_v8_release_x86_64-apple-darwin.a.gz": {
+      "size": 30676949,
+      "sha256": "bbb7c899e69dc9c535812e66fa6df959903f1b648e74facb38c69f639e09c18e"
+    },
+    "librusty_v8_release_x86_64-unknown-linux-gnu.a.gz": {
+      "size": 31857180,
+      "sha256": "c479a87e8f304cd83cf3f4ee0b6a57d8e1c3458b479dca12bd20674d5eb9a3ed"
+    },
+    "rusty_v8_release_x86_64-pc-windows-msvc.lib.gz": {
+      "size": 414645355,
+      "sha256": "e3baf2873a12aade44522432fd324bc5eaae1a470c5d82b773d8a6d0f1c0fd2b"
+    }
+  }
+}

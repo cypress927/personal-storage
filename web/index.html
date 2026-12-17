@@ -66,7 +66,7 @@
       <select v-else aria-label="搜索范围" v-model.number="scopeId" @change="scopeId&&(spaceScope='files')"><option :value="0">不限文件夹</option><option v-for="f in folders" :value="f.id">{{pathOf(f.id)}} 及子目录</option></select>
       <button v-if="filter" class="link filter-label" @click="startFilter" :title="summary">{{summary}}</button>
       <span v-else>名称、描述、标签、正文和照片信息</span>
-      <button v-if="indexChanged" class="link" @click="scheduleSearch()">新内容已就绪，刷新结果</button>
+      <button v-if="indexChanged" class="link" @click="refresh()">索引状态有更新，刷新结果</button>
       <button v-else class="link" @click="go('tasks')">{{indexPaused?'索引已暂停':toIndex.length?'待索引 '+toIndex.length+' 项':indexFailed.length?'提取失败 '+indexFailed.length+' 项':'已索引 '+indexedCount+' 项'}}</button>
       <small v-if="!s.settings.ocr||!s.settings.documents">{{!s.settings.ocr?'图片文字搜索已关闭 ':''}}{{!s.settings.documents?'文档内容搜索已关闭':''}}</small>
      </div>
@@ -121,9 +121,13 @@
        <thead><tr><th><input type="checkbox" aria-label="全选" :checked="rows.length===selection.length" :indeterminate="selection.length>0&&rows.length!==selection.length" @change="selectAll"></th>
         <th @click="sortColumn('name')">名称 {{arrow('name')}}</th><th @click="sortColumn('size')">大小 {{arrow('size')}}</th><th @click="sortColumn('modified')">{{page==='trash'?'删除时间':'修改时间'}} {{arrow('modified')}}</th><th>操作</th>
        </tr></thead>
-       <tbody><tr v-for="f in rows" :data-node="f.id" :key="f.id" :class="{selected:selection.includes(f.id)}" tabindex="0" @click="select(f)" @dblclick="enter(f)" @keydown.enter.self="enter(f)" @contextmenu.prevent="more(f)">
+       <tbody><tr v-for="f in rows" :data-node="f.id" :key="f.id" :class="{selected:selection.includes(f.id)}" tabindex="0" @click="select(f)" @dblclick="enter(f)" @keydown.enter.self.prevent="enter(f)" @contextmenu.prevent="more(f)">
         <td @click.stop><input type="checkbox" :aria-label="'选择 '+f.name" :value="f.id" v-model="selection"></td>
-        <td><div class="filename"><file-icon :file="f"></file-icon><span :title="f.name"><mark-hits :text="f.name" :words="searching?words:null"></mark-hits></span><ic v-if="f.fav" n="Star"></ic><ic v-if="f.shares" n="Link"></ic></div>
+        <td><div class="filename">
+          <search-image v-if="previewHit(f)?.boxes.length" :key="f.current" :src="f.photo&&s.photoSettings.thumbs?thumb(f):url(f.current,true)"
+            :alt="'图片文字匹配 '+previewHit(f).boxes.length+' 处'" :hit="previewHit(f)"></search-image>
+          <file-icon v-else :file="f"></file-icon>
+          <span :title="f.name"><mark-hits :text="f.name" :words="searching?words:null"></mark-hits></span><ic v-if="f.fav" n="Star"></ic><ic v-if="f.shares" n="Link"></ic></div>
           <small v-if="searching||page==='trash'||f.photo" class="origin-tag">{{spaceNames[f.space]}}{{f.live?' · 实况':''}}{{f.trash?' · 已回收':''}}</small>
           <div v-if="searching" class="result-info">
             <div v-for="(text,k) in matches[f.id]" :key="k" class="excerpt"><small>{{hitTitle(k,f)}}</small><mark-hits :text="text" :words="words"></mark-hits></div>
@@ -134,9 +138,10 @@
        </tr></tbody>
       </table>
       <div v-else-if="rows.length" class="grid-view">
-       <div v-for="f in rows" :key="f.id" class="tile" :data-node="f.id" tabindex="0" @keydown.enter.self="enter(f)" :class="{selected:selection.includes(f.id)}" @click="select(f)" @dblclick="enter(f)" @contextmenu.prevent="more(f)">
+       <div v-for="f in rows" :key="f.id" class="tile" :data-node="f.id" tabindex="0" @keydown.enter.self.prevent="enter(f)" :class="{selected:selection.includes(f.id)}" @click="select(f)" @dblclick="enter(f)" @contextmenu.prevent="more(f)">
         <input type="checkbox" :value="f.id" v-model="selection" @click.stop :aria-label="'选择 '+f.name">
-        <img v-if="!f.trash&&kind(f)==='image'" loading="lazy" :src="url(f.current,true)" alt=""><file-icon v-else :file="f"></file-icon>
+        <search-image v-if="previewHit(f)?.boxes.length" :key="f.current" :src="f.photo&&s.photoSettings.thumbs?thumb(f):url(f.current,true)" :alt="'图片文字匹配 '+previewHit(f).boxes.length+' 处'" :hit="previewHit(f)"></search-image>
+        <img v-else-if="!f.trash&&kind(f)==='image'" loading="lazy" :src="url(f.current,true)" alt=""><file-icon v-else :file="f"></file-icon>
         <span :title="f.name"><mark-hits :text="f.name" :words="searching?words:null"></mark-hits></span>
         <small v-if="searching||page==='trash'||f.photo">{{spaceNames[f.space]}}{{f.live?' · 实况':''}}{{f.trash?' · 已回收':''}}</small>
         <template v-if="searching">
@@ -160,7 +165,11 @@
     </section>
     <aside v-if="selected" class="panel details" :class="{open:mobileDetail}">
      <div class="line-between"><h2>{{selected.folder?'文件夹详情':'文件详情'}}</h2><button class="icon-btn" @click="unselect" aria-label="关闭详情"><ic n="X"></ic></button></div>
-     <div class="preview"><img v-if="!selected.trash&&kind(selected)==='image'" :src="url(selected.current,true)" alt=""><file-icon v-else :file="selected"></file-icon></div>
+     <div class="preview">
+      <search-image v-if="previewHit(selected)?.boxes.length" :key="selected.current" :src="url(selected.current,true)" :alt="selected.name" :hit="previewHit(selected)"></search-image>
+      <img v-else-if="!selected.trash&&kind(selected)==='image'" :src="url(selected.current,true)" alt=""><file-icon v-else :file="selected"></file-icon>
+     </div>
+     <button class="link" v-if="previewHit(selected)?.boxes.length" @click="enter(selected)">查看图片文字 · {{previewHit(selected).boxes.length}} 处</button>
      <div class="line-between"><h3>{{selected.name}}</h3><button v-if="!selected.trash" class="icon-btn" :title="selected.fav?'取消收藏':'收藏'" @click="favorite(selected)"><ic :class="{gold:selected.fav}" n="Star"></ic></button></div>
      <small>{{pathOf(selected.parent)}}</small>
      <button class="link" v-if="searching" @click="showLocation(selected)">打开所在位置</button>
@@ -196,6 +205,7 @@
    <div class="page-scroll" :key="page">
     <template v-if="page==='tasks'">
      <task-tools :drive="drive"></task-tools>
+     <file-tasks :drive="drive"></file-tasks>
      <section v-if="s.plans.length" class="panel card stack"><h2>待处理 · 文件操作</h2>
       <div v-for="p in s.plans" class="task-row" :key="p.id">
         <b>{{labels[p.action]}} · {{map[p.node]?.name}}</b>
@@ -209,7 +219,7 @@
       <div v-if="queue.length" class="notice">本页还有 {{queue.length}} 项排队，尚未创建上传任务。关闭或刷新页面后，这些文件需要重新选择。
        <button class="link" @click="clearQueue">取消排队</button>
       </div>
-      <p class="muted">已校验的文件保留到保存或主动放弃。新任务的上传断点保留 {{s.settings.resumeHours}} 小时。</p>
+      <p class="muted">完整接收后服务端自动校验，按创建任务时的设置尝试保存。关页后未传完的文件需重新选择，断点保留 {{s.settings.resumeHours}} 小时。已校验的文件保留到保存或主动放弃。</p>
       <div v-for="t in shownPending" :key="t.id" class="task-row">
        <div class="row"><file-icon :file="t"></file-icon><div class="flex1"><b>{{t.name}}</b><div class="muted">{{t.path}} · {{bytes(t.received)}} / {{bytes(t.size)}}</div></div><span class="badge">{{status(t)}}</span></div>
        <div v-if="t.status==='uploading'" class="meter"><i :style="{width:(100*t.received/(t.size||1))+'%'}"></i></div>
@@ -223,8 +233,8 @@
         <button v-if="t.status==='waiting'" class="btn primary" @click="retryUpload(t)">重试申请空间</button>
         <button v-if="t.status==='importing'&&!running[t.id]" class="btn primary" @click="resumeTask(t)">重试校验</button>
         <template v-if="t.status==='uploading'">
-         <button class="btn" v-if="running[t.id]" @click="paused[t.id]=true">暂停上传</button>
-         <template v-else><button class="btn primary" @click="resumeTask(t)">{{t.received===t.size?'重试校验':'继续上传'}}</button><button class="btn" @click="extend(t)">延长断点</button></template>
+         <button class="btn" v-if="running[t.id]&&t.received<t.size" @click="paused[t.id]=true">暂停上传</button>
+         <template v-else-if="!running[t.id]"><button class="btn primary" @click="resumeTask(t)">{{t.received===t.size?'重试校验':'继续上传'}}</button><button class="btn" v-if="t.received<t.size" @click="extend(t)">延长断点</button></template>
          <small v-if="t.received<t.size">到期 {{stamp(t.updated+3600*t.resumeHours)}}</small>
         </template>
         <button class="link danger" v-if="!running[t.id]&&t.status!=='importing'" @click="open('cancelUpload',t)">{{t.status==='ready'?'放弃上传':'取消上传'}}</button>
@@ -234,15 +244,11 @@
      </section>
      <section class="panel card stack">
       <div class="line-between"><h2>文字索引</h2><small>已完成 {{indexedCount}} · 待处理 {{toIndex.length}} · 失败 {{indexFailed.length}}</small></div>
-      <p class="muted">打开云盘时逐项提取文档内容和图片文字。关闭页面会暂停，重新打开后继续。默认搜索正常项目，可切换至回收站，未完成或失败的文字不作为排除依据。</p>
-      <p v-if="indexBusy" role="status">正在处理 {{map[indexBusy]?.name}}</p>
-      <div class="notice" v-if="indexPaused">{{indexPaused}} <button class="link" @click="retryIndex">重试</button></div>
-      <div v-for="n in indexFailed" :key="n.id" class="record line-between">
-       <span>{{n.name}} · {{n.indexError}}</span><button class="link" :disabled="!!indexBusy" @click="indexOne(n,true)">重试提取</button>
-      </div>
+      <p class="muted">由本机服务提取文档正文、图片文字和位置。暂停、继续与重试请使用下方的后台索引。</p>
       <div class="actions" v-if="user.admin"><button @click="openSetting({section:'系统设置'})">系统设置</button><button @click="openSetting({section:'存储维护'})">存储维护</button></div>
      </section>
      <photo-tasks :drive="drive"></photo-tasks>
+     <background-panel :state="s" :run="run"></background-panel>
      <section class="panel card stack"><h2>最近操作</h2>
       <div v-for="t in completed" :key="t.id" class="record line-between"><span>{{status(t)}} · {{t.name}}</span><small>{{stamp(t.updated)}}</small><button class="link" v-if="map[t.node]&&!map[t.node].trash" @click="locate(map[t.node])">打开位置</button></div>
       <div v-for="(r,i) in s.records" :key="i" class="record line-between">
@@ -342,7 +348,7 @@
     <div v-if="mode==='saveUpload'" class="stack">
      <span class="badge">已校验 · 尚未保存 · {{bytes(target.size)}}</span>
      <p>{{target.name}} · 原位置 {{target.path}}</p>
-     <p v-if="conflict(target)||taskErrors[target.id]" class="notice">{{conflict(target)||taskErrors[target.id]}}</p>
+     <p v-if="conflict(target)||target.error||taskErrors[target.id]" class="notice">{{conflict(target)||target.error||taskErrors[target.id]}}</p>
      <p>完整内容会保留到保存或主动放弃。改名或换位置后无需重传。</p>
      <label v-if="!target.target&&form.same"><input type="checkbox" :checked="!form.asNew" @change="form.asNew=!$event.target.checked">作为同名文件「{{form.same.name}}」的新版本保存</label>
      <label v-if="target.target"><input type="checkbox" v-model="form.asNew">另存为独立新文件</label>
@@ -362,8 +368,10 @@
       <option :value="0">我的文件</option><option v-for="f in folders" :key="f.id" :value="f.id">{{pathOf(f.id)}}</option>
      </select></label>
      <label v-if="form.items.length<2">{{mode==='mkdir'?'文件夹名称':'新名称'}}<input v-model="form.name" autofocus required autocomplete="off" maxlength="255"></label>
-     <p v-if="form.items.length>1">将依次处理 {{form.items.length}} 项。冲突时保留未完成项。</p>
+     <p v-if="form.items.length>1">将依次处理 {{form.items.length}} 项。</p>
     </template>
+    <p v-if="form.pendingJob" class="notice">确认后重试本项，成功后继续处理原批次的剩余项目。</p>
+    <p v-else-if="mode==='purgeAll'||(form.items.length>1&&['move','copy','restore','trash','purge'].includes(mode))" class="muted">确认后由服务端继续执行，关页不影响进度。冲突时暂停，可在“任务与记录 → 后台文件任务”处理。</p>
     <label v-if="mode==='description'">描述<textarea v-model="form.description" maxlength="2000" rows="5" placeholder="记录用途、来源或方便日后查找的关键词"></textarea><small>最多 2000 字，留空保存可清除。描述仅自己可见。</small></label>
     <template v-if="mode==='tags'"><label>标签<input v-model="form.tags" placeholder="用空格分隔多个标签"></label></template>
     <template v-if="mode==='password'"><label>当前密码<input type="password" required autocomplete="current-password" v-model="form.current"></label>
@@ -391,7 +399,7 @@
     <p v-if="mode==='resetPrefs'">恢复个人偏好默认值，移除最近使用、播放进度、常用位置和保存的视图。文件、索引和自动清理规则不变。</p>
     <p v-if="mode==='cancelUpload'" class="notice">放弃 {{target.name}} 的上传内容并释放占用。已保存的文件不会改变。</p>
     <footer><button type="button" autofocus @click="close">{{mode==='saveUpload'?'稍后处理':'取消'}}</button>
-     <button type="button" v-if="['move','rename','copy','restore'].includes(mode)&&!form.restoreOriginal&&!target?.photo" :disabled="busy" @click="defer">稍后处理</button>
+     <button type="button" v-if="['move','rename','copy','restore'].includes(mode)&&!form.restoreOriginal&&!target?.photo&&!form.pendingJob" :disabled="busy" @click="defer">稍后处理</button>
      <button class="btn" :class="danger?'danger':'primary'" :disabled="busy||syncing||(['purge','purgeAll'].includes(mode)&&!form.estimate)">{{busy?'处理中…':mode==='saveUpload'?'重试保存':modalTitle}}</button></footer>
    </template>
    <div class="error" v-if="modalError" role="alert">{{modalError}}</div>

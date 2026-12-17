@@ -197,68 +197,14 @@
       </form></dialog>`
   };
 
-  // Small perceptual fingerprints stay in the open view and are never
-  // used to merge objects. Compare each picture to its group representative.
-  async function fingerprint(d,f,signal){
-    if(f.size>32*1024*1024)throw Error('图片超过 32 MiB');
-    const res=await fetch(d.url(f.current),{signal,cache:'no-store'});
-    if(!res.ok)throw Error('无法读取');
-    const bitmap=await createImageBitmap(await res.blob());
-    const canvas=document.createElement('canvas');canvas.width=9;canvas.height=8;
-    const ctx=canvas.getContext('2d');
-    try{
-      ctx.fillStyle='#fff';ctx.fillRect(0,0,9,8);ctx.drawImage(bitmap,0,0,9,8)
-    }finally{bitmap.close()}
-    const pixels=ctx.getImageData(0,0,9,8).data;
-    const tone=[0,0,0],bits=[];
-    for(let i=0;i<pixels.length;i+=4){
-      for(let j=0;j<3;j++)tone[j]+=pixels[i+j]/72;
-      if(i%36===32)continue;
-      bits.push(pixels[i]+2*pixels[i+1]+pixels[i+2]>pixels[i+4]+2*pixels[i+5]+pixels[i+6]?1:0)
-    }
-    return {tone,bits}
-  }
-  function similar(a,b){
-    if(a.tone.some((v,i)=>Math.abs(v-b.tone[i])>36))return false;
-    let diff=0;
-    for(let i=0;i<64;i++)if(a.bits[i]!==b.bits[i]&&++diff>8)return false;
-    return true
-  }
   window.LibraryPage={
     props,
-    data:()=>({controller:null,progress:'',groups:[],issues:[],done:false}),
     computed:{
       d,
       views(){return (this.d.prefs.views||[]).filter(v=>!this.d.photoTools||v.spaceScope==='photos')},
-      images(){return this.d.s.nodes.filter(f=>!f.trash&&(!this.d.photoTools||f.photo)&&(f.photo||this.d.kind(f)==='image'))},
-      reports(){return this.groups.map(g=>g.items.filter(f=>live(this.d.map[f.id])&&this.d.map[f.id].current===f.current)).filter(g=>g.length>1)},
       duplicatesTotal(){return this.d.duplicates.reduce((s,g)=>s+sum(g)-g[0].size,0)},
     },
-    beforeUnmount(){this.controller?.abort()},
     methods:{
-      async analyze(){
-        const signal=(this.controller=new AbortController()).signal;
-        const groups=[],known=new Map(),images=this.images;
-        this.groups=[];this.issues=[];this.done=false;
-        try{
-          for(let i=0;i<images.length;i++){
-            if(signal.aborted)return;
-            const file=images[i];this.progress='正在比对 '+(i+1)+' / '+images.length;
-            try{
-              let group=known.get(file.hash);
-              if(!group){
-                const sig=await fingerprint(this.d,file,signal);
-                group=groups.find(g=>similar(g.sig,sig));
-                if(!group){group={sig,items:[]};groups.push(group)}
-                known.set(file.hash,group)
-              }
-              group.items.push(file)
-            }catch(e){if(!signal.aborted)this.issues.push(file.name+' · '+e.message)}
-          }
-          if(!signal.aborted){this.groups=groups.filter(g=>g.items.length>1);this.done=true}
-        }finally{this.controller=null;this.progress=''}
-      },
-      clear(){this.controller?.abort();this.groups=[];this.done=false;this.issues=[];this.d.feedback('已停止分析并清除本页分组')},
       restore(v){
         if(v.scope&&!live(this.d.map[v.scope]))return;
         this.d.go('files',v.scope||0);this.d.scopeId=v.scope||0;this.d.restoreRange(v);
@@ -294,17 +240,7 @@
         </details>
         <small v-if="!d.duplicates.length">没有完全相同的当前文件。</small>
       </section>
-      <section v-if="d.photoTools!=='smart'" class="panel card stack"><div class="line-between"><h2>相似图片</h2><small>{{images.length}} 张可分析图片</small></div>
-        <p>在浏览器内按明暗变化和平均颜色分组，可能有误差。结果只在本页保留，不会自动删除或合并任何文件。</p>
-        <div class="actions"><button v-if="!controller" :disabled="!images.length" @click="analyze">分析相似图片</button>
-          <button v-if="controller||done" @click="clear">{{controller?'停止分析':'清除分组'}}</button>
-          <span role="status">{{progress||(done?'找到 '+reports.length+' 组':'')}}</span></div>
-        <details v-if="issues.length"><summary>跳过 {{issues.length}} 张，查看原因</summary><p v-for="err in issues">{{err}}</p></details>
-        <div v-for="(group,i) in reports"><h3>第 {{i+1}} 组 · {{group.length}} 张</h3>
-          <div v-for="f in group" class="lib-row"><img :src="d.url(f.current,true)" loading="lazy" alt=""><div class="flex1">{{f.name}}<small>{{d.pathOf(f.parent)}} · {{d.bytes(f.size)}}</small></div>
-            <button @click="d.enter(f)">预览</button><button class="link" @click="d.locate(f)">打开所在位置</button></div>
-        </div>
-      </section>
+      <file-tasks v-if="d.photoTools!=='smart'" :drive="d" :scope="d.photoTools?'photos':'all'"></file-tasks>
     </div>`
   };
 

@@ -129,6 +129,11 @@ pub fn consolidate(c: &Connection, root: &Path) -> Result<Value> {
                      WHERE excluded.error='' AND content_index.error<>''",
                     params![&*id, key],
                 )?;
+                c.execute("INSERT OR IGNORE INTO ocr_layout(uid,object,layout)
+                    SELECT l.uid,?1,l.layout FROM ocr_layout l
+                    JOIN content_index src ON src.uid=l.uid AND src.kind='ocr' AND src.object=l.object
+                    JOIN content_index dst ON dst.uid=l.uid AND dst.kind='ocr' AND dst.object=?1
+                    WHERE l.object=?2 AND src.body=dst.body",params![&*id,key])?;
                 c.execute("DELETE FROM content_index WHERE object=?", [&key])?;
                 merged += 1;
                 bytes += size as u128;
@@ -140,6 +145,7 @@ pub fn consolidate(c: &Connection, root: &Path) -> Result<Value> {
     let message = if merged == 0 {
         "没有需要合并的重复内容。".to_string()
     } else {
+        background::reuse_after_merge(c)?;
         format!("已合并 {merged} 个重复内容对象，预计可回收 {bytes} 字节。文件、版本和个人配额保持不变。")
     };
     Ok(json!({"message":message}))

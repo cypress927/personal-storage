@@ -119,7 +119,10 @@ module.exports=async ({page,btn,nav,dialog,url,shot})=>{
   await nav("整理与查找");
   await btn("分析相似图片").click();
   await page.locator(".lib-row",{hasText:"sim-1.png"}).waitFor();
+  await nav("我的文件");await nav("整理与查找");
+  await page.locator(".lib-row",{hasText:"sim-1.png"}).waitFor();
   await btn("清除分组").click();
+  await page.locator(".lib-row",{hasText:"sim-1.png"}).waitFor({state:"detached"});
   assert.equal(await page.locator(".lib-row",{hasText:"sim-1.png"}).count(),0);
   await nav("任务与记录");
   await btn("维护计划与报告").click();

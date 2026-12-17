@@ -77,6 +77,17 @@ class Client:
     def node(self, node_id):
         return next(n for n in self.state()["nodes"] if n["id"] == node_id)
 
+    def wait_index(self, nid, photo=None):
+        end = time.monotonic()+25
+        while time.monotonic()<end:
+            n=self.node(nid)
+            state=n["photo"]["index"][photo] if photo else n["index"]
+            if state=="ready":
+                return n
+            assert state=="pending", n
+            time.sleep(.1)
+        raise AssertionError("索引超时")
+
     def edit(self, action, node_id, **fields):
         return self.action(action, id=node_id, rev=self.node(node_id)["rev"], **fields)
 
@@ -298,16 +309,11 @@ def search_checks(binary):
             complete = client.action("finishUpload", id=t["id"])
             return client.action("saveUpload", id=t["id"], rev=complete["rev"])["node"]
 
-        def source(n, client=api):
-            f = client.node(n)
-            return dict(id=n, name=f["name"], version=f["current"], epoch=client.state()["indexEpoch"])
-
         terms = {"terms":[{"value":v, "match":"contains"} for v in ["星球", "VOYAGE", "再次更新"]]}
         idx = upload("正文.docx", doc)
         api.edit("description", idx, description="原始描述")
-        first = source(idx)
-        assert api.request("/api/index", first) == {"error":""}
-        assert api.request("/api/index", first) == {"error":""}
+        api.wait_index(idx)
+        api.request("/api/index", {"id":idx, "text":"forged"}, expected=404)
         clone = api.edit("copy", idx, parent=0, name="另一个.docx")["id"]
         assert api.node(clone)["description"] == "原始描述"
         api.edit("description", clone, description="")
@@ -317,14 +323,13 @@ def search_checks(binary):
         assert api.state()["admin"]["indexed"] == 1
         other = Client(api.port)
         member = {"name":"other","password":secrets.token_hex(16)}
-        api.action("addUser",quota=SIZE,**member)
+        api.action("addUser",quota=SIZE*100,**member)
         other.action("login",**member)
         assert other.request("/api/search",terms) == []
-        other.request("/api/index", first, expected=409)
+        api.action("indexPause",category="documents",paused=True)
         api.edit("trash",clone)
         assert [x["id"] for x in api.request("/api/search",terms)] == [idx]
         api.edit("rename",idx,name="新内容.txt")
-        api.request("/api/index",first,expected=409)
         # The recycled copy still owns its index. Only an explicit inclusive
         # search may see it. Purging the final matching reference prunes it.
         assert api.request("/api/search", terms) == []
@@ -336,15 +341,14 @@ def search_checks(binary):
         assert api.request("/api/search", inclusive) == []
         assert api.state()["admin"]["indexed"] == 0
         upload("新内容.txt","再次更新".encode(),target=idx,target_rev=api.node(idx)["rev"])
-        source2 = source(idx)
-        assert api.request("/api/index",source2)["error"] == ""
+        api.action("indexPause",category="documents",paused=False)
+        api.wait_index(idx)
         assert api.request("/api/search",terms)[0]["hits"] == [2]
         old = api.state()
         api.action("adminSettings",settingsRev=old["admin"]["settingsRev"],
                    **dict(old["settings"],documents=False))
         assert api.state()["admin"]["indexStats"] == old["admin"]["indexStats"]
         assert api.request("/api/search",terms)==[]
-        api.request("/api/index",source2,expected=409)
         assert api.node(idx)["index"] == "off"
         stale_epoch=api.state()["indexEpoch"]
         api.action("rebuildIndex",engine="ocr",epoch=stale_epoch)
@@ -353,30 +357,27 @@ def search_checks(binary):
         assert api.node(idx)["index"] == "ready"
         assert api.request("/api/search",terms)[0]["hits"] == [2]
         api.action("clearIndex",engine="documents",epoch=stale_epoch,expected=409)
-        # Both accounts own the same bytes. Only the owner indexed the text
-        # file, and the two browsers supplied different OCR for the same PNG.
+        # Both accounts own the same bytes. Generation is paused for
+        # documents globally and the OCR engine still works independently.
+        api.action("indexPause",category="documents",paused=True,**{"global": True})
         pending = upload("未处理.txt", "等待提取".encode())
         other_doc = upload("新内容.txt", "再次更新".encode(), other)
-        png = bytes.fromhex(
-            "89504e470d0a1a0a0000000d4948445200000001000000010804000000b51c0c02"
-            "0000000b4944415478da6364f80f00010501012718e3660000000049454e44ae426082"
-        )
-        image = upload("截屏.png", png)
-        other_image = upload("截屏.png", png, other)
-        for client, node, text in [(api, image, "晨间航班"), (other, other_image, "夜间列车")]:
-            payload = dict(source(node, client), text=text)
-            assert client.request("/api/index", payload) == {"error": ""}
+        from background import label
+        image = upload("截屏.png", label())
+        other_image = upload("截屏.png", label(), other)
+        api.wait_index(image)
+        other.wait_index(other_image)
 
         query = {"terms": [{"value": word, "match": "contains"}
-                           for word in ("再次更新", "晨间航班", "夜间列车", "等待提取")]}
+                           for word in ("再次更新", "HEL", "等待提取")]}
 
         def matches(client):
             rows = client.request("/api/search", query)
-            return {r["id"]: (r["hits"], r["snippet"]) for r in rows if r["hits"]}
+            return {r["id"]: r["hits"] for r in rows if r["hits"]}
 
-        doc_result = {idx: ([0], "再次更新")}
-        owner_results = {**doc_result, image: ([1], "晨间航班")}
-        member_results = {other_image: ([2], "夜间列车")}
+        doc_result = {idx: [0]}
+        owner_results = {**doc_result, image: [1]}
+        member_results = {other_image: [1]}
         assert matches(api) == owner_results and matches(other) == member_results
         before = api.state()
         api.action("adminSettings", settingsRev=before["admin"]["settingsRev"],
@@ -388,14 +389,14 @@ def search_checks(binary):
         assert api.node(pending)["index"] == other.node(other_doc)["index"] == "pending"
         backup = api.action("backup")["name"]
 
-        # Discard both live indexes so only the backup can supply the matches.
+        # The old result survives a rebuild. Only an explicit clear removes it.
         api.action("rebuildIndex", engine="documents", epoch=api.state()["indexEpoch"])
-        assert api.node(idx)["index"] == "pending"
+        assert api.node(idx)["index"] == "ready" and matches(api) == doc_result
+        api.action("adminSettings",settingsRev=api.state()["admin"]["settingsRev"],
+                   **dict(api.state()["settings"],documents=False))
+        api.action("clearIndex",engine="documents",epoch=api.state()["indexEpoch"])
         api.action("clearIndex", engine="ocr", epoch=api.state()["indexEpoch"])
         assert api.state()["admin"]["indexed"] == 0
-        assert api.request("/api/index", source(pending)) == {"error": ""}
-        assert api.state()["admin"]["indexed"] == 1
-        assert matches(api) == {pending: ([3], "等待提取")}
         print("通过：压缩 DOCX 搜索、描述复制、账号隔离、关闭不清除、重新开启立即命中、按类别重建")
     subprocess.run([binary, "--restore",backup],cwd=binary.parent,check=True,timeout=30)
     with server(binary) as api:

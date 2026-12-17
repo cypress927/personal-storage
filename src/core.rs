@@ -222,6 +222,7 @@ pub fn snapshot(c: &Connection, root: &Path, h: &HeaderMap) -> Result<Value> {
     library::annotate(c, uid, &mut data)?;
     access::annotate(c, h, uid, &mut data)?;
     photos::annotate(c, uid, &mut data)?;
+    background::annotate(c, uid, &mut data)?;
     live::annotate(c, uid, &mut data)?;
     data["collections"] = collections::state(c, uid)?;
     let mut s=c.prepare("SELECT action,created,CASE WHEN action IN ('move','rename','batchRename') THEN result END,n.node,n.name,json_extract(result,'$.count'),json_extract(result,'$.message'),json_extract(result,'$.ok')

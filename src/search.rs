@@ -3,7 +3,7 @@
 use crate::*;
 use std::collections::HashMap;
 
-fn format(name: &str) -> String {
+pub(crate) fn format(name: &str) -> String {
     let ext = name
         .rsplit_once('.')
         .map(|(_, s)| s.to_ascii_lowercase())
@@ -14,11 +14,6 @@ fn format(name: &str) -> String {
         _ => String::new(),
     }
 }
-fn enabled(c: &Connection, kind: &str) -> Result<bool> {
-    Ok(!kind.is_empty()
-        && setting(c, if kind == "ocr" { "ocr" } else { "documents" }, "true")? == "true")
-}
-
 pub fn annotate(c: &Connection, uid: i64, data: &mut Value) -> Result<()> {
     let mut statement = c.prepare(
         "SELECT n.id,i.kind,i.error FROM nodes n JOIN versions v ON v.id=n.current
@@ -85,13 +80,18 @@ pub fn maintain(c: &Connection, action: &str, v: &Value) -> Result<Value> {
     if txt(v, "epoch") != setting(c, "indexEpoch", "initial")? {
         return err("索引已更新，请刷新后再确认");
     }
-    c.execute(
-        "DELETE FROM content_index WHERE (kind='ocr')=?",
-        [engine == "ocr"],
-    )?;
+    if active {
+        background::rebuild(c, engine)?;
+    } else {
+        c.execute("DELETE FROM index_tasks WHERE category=?", [engine])?;
+        c.execute(
+            "DELETE FROM content_index WHERE (kind='ocr')=?",
+            [engine == "ocr"],
+        )?;
+    }
     advance_epoch(c)?;
     Ok(
-        json!({"message":if active{"已请求重建。打开各账号的云盘后将重新提取文字。"}else{"已清除选定的文字索引。文件和描述保留，搜索仍处于关闭状态。"}}),
+        json!({"message":if active{"已在后台安排重建，成功后替换已有索引。"}else{"已清除选定的文字索引。文件和描述保留，搜索仍处于关闭状态。"}}),
     )
 }
 
@@ -107,97 +107,6 @@ pub fn prune(c: &Connection, uid: i64) -> Result<()> {
            OR lower(n.name) LIKE '%.'||i.kind)
     )",[uid])?;
     Ok(())
-}
-
-struct Source {
-    object: String,
-    kind: String,
-    uid: i64,
-}
-
-fn source(c: &Connection, h: &HeaderMap, v: &Value) -> Result<Source> {
-    let uid = user(c, h)?;
-    if txt(v, "epoch") != setting(c, "indexEpoch", "initial")? {
-        return err("索引配置已变更，请刷新");
-    }
-    let row = c
-        .query_row(
-            "SELECT n.name,v.object FROM nodes n JOIN versions v ON n.current=v.id AND v.node=n.id
-       WHERE n.id=? AND n.uid=? AND n.current=? AND n.trash IS NULL",
-            params![num(v, "id"), uid, num(v, "version")],
-            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
-        )
-        .optional()?;
-    let Some((name, object)) = row else {
-        return err("文件已变化，请刷新后再试");
-    };
-    let kind = format(&name);
-    if name != txt(v, "name") || !enabled(c, &kind)? {
-        return err("文件名已变化或内容搜索已关闭，请刷新");
-    }
-    Ok(Source { uid, kind, object })
-}
-
-// Serialize duplicate attempts. Heavy parsing runs outside the metadata lock.
-static INDEX: Mutex<()> = Mutex::new(());
-fn process(app: &App, h: HeaderMap, v: Value) -> Result<Value> {
-    let _slot = INDEX.lock().unwrap();
-    let src = {
-        let c = app.db.lock().unwrap();
-        let src = source(&c, &h, &v)?;
-        let done = c
-            .query_row(
-                "SELECT error FROM content_index WHERE uid=? AND object=? AND kind=?",
-                params![src.uid, src.object, src.kind],
-                |r| r.get::<_, String>(0),
-            )
-            .optional()?;
-        if let Some(error) = done {
-            if error.is_empty() || v["retry"] != true {
-                return Ok(json!({"error":error}));
-            }
-        }
-        src
-    };
-    let result = if src.kind == "ocr" {
-        if let Some(e) = v["failure"].as_str() {
-            Err(e.chars().take(160).collect())
-        } else if let Some(s) = v["text"].as_str().filter(|s| s.len() <= 512 * 1024) {
-            Ok(s.trim().to_owned())
-        } else {
-            return err("图片识别结果无效或超过 512 KiB");
-        }
-    } else {
-        let path = upload::object_path(&app.root, &src.object)?;
-        if path.is_symlink() {
-            return err("索引对象路径异常");
-        }
-        documents::extract(&path, &src.kind)
-    };
-    let (body, error) = match result {
-        Ok(s) => (s, String::new()),
-        Err(e) => (String::new(), e),
-    };
-    let c = app.db.lock().unwrap();
-    let current = source(&c, &h, &v)?;
-    if current.uid != src.uid || current.object != src.object || current.kind != src.kind {
-        return err("文件已变化，已放弃过期的索引结果");
-    }
-    c.execute(
-        "INSERT INTO content_index(uid,object,kind,body,error) VALUES(?,?,?,?,?)
-        ON CONFLICT(uid,object,kind) DO UPDATE SET body=excluded.body,error=excluded.error",
-        params![src.uid, src.object, src.kind, body, error],
-    )?;
-    Ok(json!({"error":error}))
-}
-
-pub async fn index(
-    State(app): State<App>,
-    h: HeaderMap,
-    Json(v): Json<Value>,
-) -> Result<Json<Value>> {
-    writable(&h)?;
-    blocking(app, move |app| process(app, h, v)).await.map(Json)
 }
 
 fn snippet(s: &str, pos: usize, term: &str) -> String {
@@ -218,6 +127,87 @@ fn snippet(s: &str, pos: usize, term: &str) -> String {
     out.push_str(&s[before..after]);
     if after < s.len() {
         out.push('…')
+    }
+    out
+}
+
+// The engine records UTF-16 offsets in the original text. Match positions
+// refer to bytes of the lowercased string, whose length can differ in Unicode.
+#[derive(serde::Deserialize)]
+struct Layout {
+    width: u32,
+    height: u32,
+    boxes: Vec<[u32; 6]>,
+}
+
+fn regions(text: &str, layout: &str, mut spans: Vec<(usize, usize)>) -> Vec<[f64; 4]> {
+    let Ok(Layout {
+        width,
+        height,
+        boxes,
+    }) = serde_json::from_str(layout)
+    else {
+        return vec![];
+    };
+    if width == 0 || height == 0 || boxes.is_empty() {
+        return vec![];
+    }
+    let mut offsets = vec![0usize];
+    let mut at = 0;
+    for ch in text.chars() {
+        let next = at + ch.to_lowercase().map(char::len_utf8).sum::<usize>();
+        if ch.len_utf16() == 2 {
+            offsets.push(at);
+        }
+        offsets.push(next);
+        at = next;
+    }
+    spans.sort_unstable();
+    let mut ranges: Vec<(usize, usize)> = vec![];
+    for (start, end) in spans {
+        if let Some(last) = ranges.last_mut().filter(|last| last.1 > start) {
+            last.1 = last.1.max(end)
+        } else {
+            ranges.push((start, end))
+        }
+    }
+    let mut out = vec![];
+    let (w, h) = (width as f64, height as f64);
+    let mut cursor = 0;
+    for (start, end) in ranges {
+        let mut line: Option<[u32; 4]> = None;
+        let mut emit = |[x, y, r, b]: [u32; 4]| {
+            out.push([
+                x as f64 / w,
+                y as f64 / h,
+                (r - x) as f64 / w,
+                (b - y) as f64 / h,
+            ])
+        };
+        while let Some(&[a, z, x, y, r, b]) = boxes.get(cursor) {
+            let (Some(&left), Some(&right)) = (offsets.get(a as usize), offsets.get(z as usize))
+            else {
+                break;
+            };
+            if left >= end {
+                break;
+            }
+            cursor += 1;
+            if right <= start || r <= x || b <= y || r > width || b > height {
+                continue;
+            }
+            if let Some([lx, ly, lr, lb]) = line {
+                if y < lb && b > ly && x >= lx && x.saturating_sub(lr) < (b - y).saturating_mul(3) {
+                    line = Some([lx, y.min(ly), lr.max(r), b.max(lb)]);
+                    continue;
+                }
+                emit([lx, ly, lr, lb]);
+            }
+            line = Some([x, y, r, b]);
+        }
+        if let Some(last) = line {
+            emit(last)
+        }
     }
     out
 }
@@ -251,7 +241,7 @@ fn query(app: &App, h: HeaderMap, v: Value) -> Result<Value> {
         return Ok(json!([]));
     }
     let mut stmt = c.prepare(
-        "SELECT n.id,n.current,n.name,i.kind,i.body FROM nodes n
+        "SELECT n.id,n.current,n.name,i.kind,i.body,i.object FROM nodes n
        JOIN versions v ON v.id=n.current AND v.node=n.id
        JOIN content_index i ON n.uid=i.uid AND v.object=i.object
        WHERE n.uid=?1 AND (n.trash IS NULL OR ?4) AND i.error=''
@@ -269,6 +259,7 @@ fn query(app: &App, h: HeaderMap, v: Value) -> Result<Value> {
         let lower = text.to_lowercase();
         let mut hits = Vec::new();
         let mut excerpts: Vec<String> = Vec::new();
+        let mut spans = Vec::new();
         for (i, (term, mode, highlight)) in patterns.iter().enumerate() {
             let pos = match *mode {
                 "prefix" => lower.starts_with(term).then_some(0),
@@ -278,6 +269,13 @@ fn query(app: &App, h: HeaderMap, v: Value) -> Result<Value> {
             };
             if let Some(pos) = pos {
                 hits.push(i);
+                if *highlight && kind == "ocr" {
+                    if *mode == "contains" {
+                        spans.extend(lower.match_indices(term).map(|(p, s)| (p, p + s.len())));
+                    } else {
+                        spans.push((pos, pos + term.len()));
+                    }
+                }
                 if *highlight && !excerpts.iter().any(|s| s.to_lowercase().contains(term)) {
                     // Preserve original capitalization. Unicode case conversion
                     // can change byte offsets, so check both boundaries.
@@ -293,7 +291,21 @@ fn query(app: &App, h: HeaderMap, v: Value) -> Result<Value> {
                 }
             }
         }
-        matches.push(json!({"id":row.get::<_,i64>(0)?,"version":row.get::<_,i64>(1)?,"hits":hits,"snippet":excerpts.join(" · ")}));
+        let boxes = if spans.is_empty() {
+            vec![]
+        } else {
+            let layout: Option<String> = c
+                .query_row(
+                    "SELECT layout FROM ocr_layout WHERE uid=? AND object=?",
+                    params![uid, row.get::<_, String>(5)?],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            layout
+                .map(|s| regions(&text, &s, spans))
+                .unwrap_or_default()
+        };
+        matches.push(json!({"id":row.get::<_,i64>(0)?,"version":row.get::<_,i64>(1)?,"hits":hits,"snippet":excerpts.join(" · "),"boxes":boxes}));
     }
     Ok(Value::Array(matches))
 }
@@ -305,4 +317,25 @@ pub async fn search(
 ) -> Result<Json<Value>> {
     writable(&h)?;
     blocking(app, move |app| query(app, h, v)).await.map(Json)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn regions_follow_utf16_and_split_wrapped_lines() {
+        // Surrogate pair, expanding lowercase mapping, two Han characters.
+        let text = "🗺İ白云";
+        let layout = json!({"width":100,"height":100,
+            "boxes":[[0,2,0,0,8,9],[2,3,9,0,12,9],[3,4,13,0,21,9],[4,5,0,10,9,20]]});
+        let lower = text.to_lowercase();
+        let start = lower.find('白').unwrap();
+        let span = (start, lower.len());
+        assert_eq!(
+            regions(text, &layout.to_string(), vec![span, span]),
+            vec![[0.13, 0.0, 0.08, 0.09], [0.0, 0.1, 0.09, 0.1]]
+        );
+        assert!(regions(text, "{}", vec![span]).is_empty());
+    }
 }

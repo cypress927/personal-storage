@@ -102,9 +102,51 @@
     }
   };
 
+  // Only the positive content predicates that actually matched this version
+  // are eligible for navigation. Metadata-only terms do not mark the body.
+  function textOffsets(text, terms) {
+    if(!text||!terms?.length)return new Uint32Array();
+    const alternatives=terms.slice().sort((a,b)=>b.value.length-a.value.length).map(({match,value})=>{
+      const escaped=value.replace(/[.*+?^\x24{}()|[\]\\]/g,'\\$&');
+      return (['prefix','exact'].includes(match)?'^':'')+escaped+(['suffix','exact'].includes(match)?'$':'')
+    });
+    const pattern=new RegExp(alternatives.join('|'),'giu');
+    let offsets=new Uint32Array(128),length=0;
+    for(const found of text.matchAll(pattern)){
+      if(length===offsets.length){
+        const next=new Uint32Array(length*2);
+        next.set(offsets);offsets=next
+      }
+      offsets[length++]=found.index;
+      offsets[length++]=found.index+found[0].length
+    }
+    return offsets.subarray(0,length)
+  }
+
+  // Keep the complete text selectable without creating millions of DOM nodes
+  // for e.g. a one-character search in a large log. Every result is reachable.
+  const MatchedText={
+    props:{text:String,offsets:Uint32Array,index:Number,hidden:Boolean},
+    render(){
+      const {text,offsets,index,hidden}=this;
+      if(!text)return '没有可显示的正文';
+      if(hidden||!offsets.length)return text;
+      const start=Math.max(0,index-256),end=Math.min(offsets.length/2,index+257);
+      const body=[];
+      let at=0;
+      for(let i=start;i<end;i++){
+        const from=offsets[2*i],to=offsets[2*i+1];
+        body.push(text.slice(at,from),Vue.h('mark',{key:i,class:{'text-current':index===i}},text.slice(from,to)));
+        at=to
+      }
+      body.push(text.slice(at));
+      return body
+    }
+  };
+
   const initial = () => ({
     mode:'',file:null,kind:'',text:'',error:'',note:'',busy:false,filter:'',
-    rotation:0, zoom:1, natural:null, viewport:null,page:1,pages:0,
+    hit:null,matchIndex:0,matchHidden:false,page:1,pages:0,pageStarts:[],locationError:'',
     subtitle:'',subtitleName:'',entries:[],entryCount:0,
     personal:false,extras:false,versions:'current',split:0,items:[],archive:null,
     records:[],digest:'',target:0,tree:false,folderName:'导入的文件',mkKey:'',
@@ -112,21 +154,28 @@
   });
 
   window.PortablePanel = {
+    components:{SearchImage:window.SearchImage,MatchControls:window.MatchControls,MatchedText},
     props:{drive:{type:Object,required:true}},
-    data:()=>({...initial(),generation:0,observer:null,timer:null}),
+    data:()=>({...initial(),generation:0,timer:null}),
     computed:{
       title(){return this.mode==='preview'?'预览':this.mode==='export'?(this.personal?'个人数据导出':'导出文件'):'从导出包导入'},
       src(){return this.file?this.drive.url(this.file.current,true):''},
-      imageLayout(){
-        if(!this.natural||!this.viewport)return null;
-        const swap=this.rotation%180!==0;
-        const [w,h]=this.natural;
-        const fit=Math.min(this.viewport[0]/(swap?h:w), this.viewport[1]/(swap?w:h), 1);
-        const width=w*fit*this.zoom, height=h*fit*this.zoom;
-        return {
-          frame:{width:(swap?height:width)+'px',height:(swap?width:height)+'px'},
-          img:{width:width+'px',height:height+'px',transform:'translate(-50%,-50%) rotate('+this.rotation+'deg)'}
-        };
+      activeHit(){return window.validPreviewHit(this.drive,this.file,this.hit)},
+      offsets(){return textOffsets(this.text,this.activeHit?.terms)},
+      hitPage(){
+        const position=this.offsets[2*this.matchIndex];
+        let lo=0,hi=this.pageStarts.length;
+        while(lo<hi){
+          const mid=(lo+hi)>>1;
+          if(this.pageStarts[mid]<=position)lo=mid+1;
+          else hi=mid
+        }
+        return lo
+      },
+      pdfExcerpt(){
+        const start=this.offsets[2*this.matchIndex],end=this.offsets[2*this.matchIndex+1];
+        return [this.text.slice(Math.max(this.pageStarts[this.hitPage-1],start-48),start),
+          this.text.slice(start,end),this.text.slice(end,Math.min(this.pageStarts[this.hitPage]??this.text.length,end+64))]
       },
       filteredEntries(){return this.entries.filter(e=>e.path.toLowerCase().includes(this.filter.trim().toLowerCase()))},
       rows(){return this.records.filter(r=>!r.folder||this.tree)},
@@ -172,6 +221,7 @@
         Object.assign(this,initial(),{mode});
         if(mode==='preview') {
           this.file=arg;
+          this.hit=this.drive.previewHit(arg);
           const type=this.drive.kind(arg);
           if(['image','video','audio'].includes(type))this.kind=type;
           else this.loadPreview(gen);
@@ -189,7 +239,6 @@
         if(this.committing)return;
         if(this.mode==='preview')this.savePosition();
         ++this.generation;
-        this.observer?.disconnect();this.observer=null;
         clearTimeout(this.timer);this.timer=null;
         this.clearSubtitle();
         if(this.archive)this.release(this.archive.ticket);
@@ -212,21 +261,27 @@
         this.busy=true;
         if(ext(this.file.name)==='pdf')this.kind='pdf';
         try{
-          const data=await request('/api/portable/preview',{version:this.file.current});
+          const data=await request('/api/portable/preview',{version:this.file.current,locate:!!this.activeHit});
           if(gen!==this.generation)return;
           this.kind=data.kind;this.text=data.text||'';this.pages=data.pages||0;
+          this.pageStarts=data.pageStarts||[];this.locationError=data.locationError||'';
           this.entries=data.entries||[];this.entryCount=data.total||0;
+          if(this.offsets.length)this.locateText()
         }catch(e){if(gen===this.generation)this.error=e.message}
         finally{if(gen===this.generation)this.busy=false}
       },
-      imageReady(e){
-        const img=e.target;
-        this.natural=[img.naturalWidth,img.naturalHeight];
-        const box=this.$refs.canvas;
-        const update=()=>{this.viewport=[Math.max(1,box.clientWidth-28),Math.max(1,box.clientHeight-28)]};
-        update();
-        this.observer=Vue.markRaw(new ResizeObserver(update));
-        this.observer.observe(box)
+      locateText(step=0){
+        const total=this.offsets.length/2;
+        if(!total)return;
+        this.matchHidden=false;
+        this.matchIndex=(this.matchIndex+step+total)%total;
+        if(this.kind==='pdf')this.setPage(this.hitPage);
+        else this.$nextTick(()=>{
+          const text=this.$refs.text,hit=text?.querySelector('.text-current');
+          if(!hit)return;
+          const box=hit.getBoundingClientRect(),area=text.getBoundingClientRect();
+          text.scrollTop+=box.top+box.height/2-area.top-text.clientHeight/2
+        })
       },
       setPage(n){this.page=Math.max(1,Math.min(this.pages||1000000,Math.trunc(Number(n))||1))},
       mediaReady(e){
@@ -375,21 +430,16 @@
     </header>
     <section class="portable-content">
       <div v-if="mode==='preview'" class="portable-view">
-        <template v-if="kind==='image'">
-          <div class="actions">
-            <button @click="zoom=Math.max(0.25,zoom/1.25)" :disabled="zoom<=0.25">缩小</button>
-            <span>{{Math.round(100*zoom)}}%</span>
-            <button @click="zoom=Math.min(8,zoom*1.25)" :disabled="zoom>=8">放大</button>
-            <button @click="rotation=(rotation+270)%360">左转</button>
-            <button @click="rotation=(rotation+90)%360">右转</button>
-            <button @click="rotation=0;zoom=1" class="link">适应窗口</button>
-          </div>
-          <div class="portable-canvas" ref="canvas">
-            <div :style="imageLayout?.frame">
-              <img :src="src" :alt="file.name" :style="imageLayout?.img" @load="imageReady" @error="error='图片加载失败，请下载原件后查看。'">
-            </div>
+        <template v-if="activeHit&&!busy&&['pdf','text'].includes(kind)">
+          <match-controls v-if="offsets.length" :count="offsets.length/2" :index="matchIndex"
+            :hidden="matchHidden" :locate="hitPage?'定位至第 '+hitPage+' 页':'定位正文'"
+            @step="locateText" @locate="locateText()" @toggle="matchHidden=!matchHidden"></match-controls>
+          <small class="muted" v-else>{{locationError||'未能在预览中定位文字'}}。搜索摘要 · {{activeHit.snippet}}</small>
+          <div class="pdf-match" v-if="hitPage&&!matchHidden">
+            <strong>第 {{hitPage}} 页</strong> {{pdfExcerpt[0]}}<mark>{{pdfExcerpt[1]}}</mark>{{pdfExcerpt[2]}}
           </div>
         </template>
+        <search-image v-if="kind==='image'" preview :key="file.current" :src="src" :alt="file.name" :hit="activeHit"></search-image>
         <template v-else-if="kind==='pdf'">
           <div class="actions">
             <button @click="setPage(page-1)" :disabled="page<=1">上一页</button>
@@ -398,7 +448,8 @@
             <button @click="setPage(page+1)" :disabled="pages>0&&page>=pages">下一页</button>
             <small>翻页依赖浏览器内置 PDF 阅读器。</small>
           </div>
-          <iframe :src="src+'#page='+page" :key="page" title="PDF 预览"></iframe>
+          <p v-if="busy&&activeHit" role="status" class="notice">正在定位 PDF 正文…</p>
+          <iframe v-else :src="src+'#page='+page" :key="page" title="PDF 预览"></iframe>
         </template>
         <template v-else-if="kind==='video'||kind==='audio'">
           <component :is="kind" ref="media" :src="src" controls preload="metadata" @loadedmetadata="mediaReady" @error="error='浏览器无法播放此格式，请下载原件。'">
@@ -424,7 +475,7 @@
         </template>
         <template v-else-if="kind==='text'">
           <small class="muted">正文预览 · 只读，文档排版、插图与样式请下载原件查看。</small>
-          <pre class="portable-text">{{text||'没有可显示的正文'}}</pre>
+          <pre class="portable-text" ref="text"><matched-text :text="text" :offsets="offsets" :index="matchIndex" :hidden="matchHidden"></matched-text></pre>
         </template>
         <p v-else-if="busy" role="status" class="notice">正在读取预览…</p>
       </div>

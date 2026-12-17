@@ -1,8 +1,10 @@
 //! Read-only document extraction. Archive entry names are selectors, never
 //! paths on disk. A failure must not publish a partial or misleading index.
 use encoding_rs::{Encoding, GB18030, UTF_8};
+use pdf_extract::{MediaBox, OutputDev, OutputError, PlainTextOutput, Transform};
 use quick_xml::{events::Event, Reader};
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::fs::File;
 use std::io::{Cursor, Read};
 use std::path::Path;
@@ -92,7 +94,10 @@ fn parse(bytes: &[u8], format: Format) -> Parsed<String> {
     let mut out = Text::default();
     match format {
         Format::Plain => out.append(&decode(bytes)?)?,
-        Format::Pdf => pdf(bytes, &mut out)?,
+        Format::Pdf => {
+            let doc = pdf_extract::Document::load_mem(bytes).map_err(|_| BAD_DOCUMENT)?;
+            return pdf_text(doc).map(|(text, _)| text);
+        }
         Format::Xml | Format::Html => markup(&decode(bytes)?, format, &mut out, &mut vec![])?,
         _ => office(bytes, format, &mut out)?,
     }
@@ -119,34 +124,108 @@ impl Text {
     }
 }
 
-// Limit PDF output while the parser writes it, including repeated text runs.
-impl std::fmt::Write for Text {
+// Mark page starts during the same bounded extraction used by the index.
+// Offsets are counted in UTF-16 units for String.slice in the browser.
+struct PdfWriter<'a> {
+    text: &'a mut Text,
+    position: &'a Cell<usize>,
+    new_page: &'a Cell<bool>,
+}
+
+impl std::fmt::Write for PdfWriter<'_> {
     fn write_str(&mut self, value: &str) -> std::fmt::Result {
-        self.append(value).map_err(|_| std::fmt::Error)
+        // The PDF text renderer can concatenate runs at the same coordinates
+        // across pages. Never turn the last word and first word into one hit.
+        if self.new_page.replace(false) {
+            let bytes = self.text.0.len();
+            self.text.boundary().map_err(|_| std::fmt::Error)?;
+            if self.text.0.len() != bytes {
+                self.position.set(self.position.get() + 1);
+            }
+        }
+        self.text.append(value).map_err(|_| std::fmt::Error)?;
+        self.position
+            .set(self.position.get() + value.encode_utf16().count());
+        Ok(())
     }
 }
 
-impl pdf_extract::ConvertToFmt for &mut Text {
+impl pdf_extract::ConvertToFmt for PdfWriter<'_> {
     type Writer = Self;
     fn convert(self) -> Self {
         self
     }
 }
 
-fn pdf(bytes: &[u8], out: &mut Text) -> Parsed<()> {
-    let mut doc = pdf_extract::Document::load_mem(bytes).map_err(|_| BAD_DOCUMENT)?;
+struct PdfPages<'a> {
+    output: PlainTextOutput<PdfWriter<'a>>,
+    position: &'a Cell<usize>,
+    new_page: &'a Cell<bool>,
+    starts: Vec<usize>,
+}
+
+impl OutputDev for PdfPages<'_> {
+    fn begin_page(
+        &mut self,
+        page: u32,
+        media: &MediaBox,
+        art: Option<(f64, f64, f64, f64)>,
+    ) -> Result<(), OutputError> {
+        self.starts.push(self.position.get());
+        self.new_page.set(true);
+        self.output.begin_page(page, media, art)
+    }
+    fn end_page(&mut self) -> Result<(), OutputError> {
+        self.output.end_page()
+    }
+    fn output_character(
+        &mut self,
+        transform: &Transform,
+        width: f64,
+        spacing: f64,
+        size: f64,
+        value: &str,
+    ) -> Result<(), OutputError> {
+        self.output
+            .output_character(transform, width, spacing, size, value)
+    }
+    fn begin_word(&mut self) -> Result<(), OutputError> {
+        self.output.begin_word()
+    }
+    fn end_word(&mut self) -> Result<(), OutputError> {
+        self.output.end_word()
+    }
+    fn end_line(&mut self) -> Result<(), OutputError> {
+        self.output.end_line()
+    }
+}
+
+pub fn pdf_text(mut doc: pdf_extract::Document) -> Parsed<(String, Vec<usize>)> {
     if doc.is_encrypted() {
         doc.decrypt("").map_err(|_| "PDF 需要密码，无法提取正文")?;
     }
-    let mut output = pdf_extract::PlainTextOutput::new(&mut *out);
+    let mut out = Text::default();
+    let position = Cell::new(0);
+    let new_page = Cell::new(false);
+    let mut output = PdfPages {
+        output: PlainTextOutput::new(PdfWriter {
+            text: &mut out,
+            position: &position,
+            new_page: &new_page,
+        }),
+        position: &position,
+        new_page: &new_page,
+        starts: Vec::new(),
+    };
     pdf_extract::output_doc(&doc, &mut output).map_err(|err| match err {
         pdf_extract::OutputError::FormatError(_) => TOO_MUCH_TEXT,
         _ => BAD_DOCUMENT,
     })?;
+    let starts = output.starts;
     if out.0.trim().is_empty() {
         return Err("PDF 没有可提取的文字，可能是扫描件");
     }
-    Ok(())
+    Ok((out.0, starts))
 }
 
 fn numbered(name: &str, prefix: &str) -> bool {
@@ -447,10 +526,19 @@ mod tests {
             "Resources" => dictionary! { "Font" => dictionary! { "F1" => font } },
             "MediaBox" => vec![0.into(), 0.into(), 300.into(), 300.into()]
         });
+        let body2 = doc.add_object(Stream::new(
+            dictionary! {},
+            b"BT /F1 14 Tf 20 250 Td (Receipt003) Tj ET".to_vec(),
+        ));
+        let page2 = doc.add_object(dictionary! {
+            "Type" => "Page", "Parent" => pages, "Contents" => body2,
+            "Resources" => dictionary! { "Font" => dictionary! { "F1" => font } },
+            "MediaBox" => vec![0.into(), 0.into(), 300.into(), 300.into()]
+        });
         doc.objects.insert(
             pages,
             dictionary! {
-                "Type" => "Pages", "Count" => 1, "Kids" => vec![page.into()]
+                "Type" => "Pages", "Count" => 2, "Kids" => vec![page.into(),page2.into()]
             }
             .into(),
         );
@@ -458,6 +546,13 @@ mod tests {
         doc.trailer.set("Root", root);
         let mut bytes = Vec::new();
         doc.save_to(&mut bytes).unwrap();
-        assert!(parse(&bytes, Format::Pdf).unwrap().contains("Invoice002"));
+        let indexed = parse(&bytes, Format::Pdf).unwrap();
+        let (body, starts) = pdf_text(Document::load_mem(&bytes).unwrap()).unwrap();
+        assert_eq!(indexed, body);
+        assert!(!body.contains("Invoice002Receipt003"));
+        assert_eq!(starts.len(), 2);
+        assert_eq!(starts[0], 0);
+        assert!(body[..starts[1]].contains("Invoice002"));
+        assert!(body[starts[1]..].contains("Receipt003"));
     }
 }

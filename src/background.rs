@@ -1,0 +1,563 @@
+//! Durable index intents. A source change and its dirty marker commit together.
+//! Only the dispatcher takes work. It releases SQL before decoding or inference,
+//! then checks the source, ticket and settings again in the publishing transaction.
+use crate::*;
+use std::time::Duration;
+const TYPES: [&str; 6] = ["documents", "geo", "ocr", "faces", "scenes", "semantic"];
+fn text(kind: &str) -> bool {
+    matches!(kind, "ocr" | "documents")
+}
+pub fn paused(c: &Connection, uid: i64, kind: &str) -> Result<bool> {
+    Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM index_control WHERE paused AND owner IN (0,?1) AND category IN ('all',?2))",params![uid,kind],|r|r.get(0))?)
+}
+fn limits(c: &Connection) -> Result<Value> {
+    Ok(serde_json::from_str(&setting(
+        c,
+        "indexLimits",
+        r#"{"workers":1,"memory":1024,"delay":100,"retry":0}"#,
+    )?)
+    .unwrap_or_default())
+}
+fn bump(c: &Connection, uid: i64) -> Result<()> {
+    c.execute(
+        "INSERT INTO index_revision VALUES(?,1) ON CONFLICT(uid) DO UPDATE SET rev=rev+1",
+        [uid],
+    )?;
+    Ok(())
+}
+pub fn command(c: &Connection, uid: i64, action: &str, v: &Value) -> Result<Value> {
+    let cat = txt(v, "category");
+    let site = v["global"] == true;
+    if site || action == "indexLimits" {
+        require_admin(c, uid)?
+    }
+    let owner = if site { 0 } else { uid };
+    match action {
+        "indexLimits" => {
+            let config = &v["limits"];
+            for (key, choices) in [
+                ("workers", &[1, 2][..]),
+                ("memory", &[512, 1024, 2048][..]),
+                ("delay", &[0, 100, 500][..]),
+                ("retry", &[0, 1, 3][..]),
+            ] {
+                if !config[key].as_i64().is_some_and(|n| choices.contains(&n)) {
+                    return err("请检查后台任务资源选项");
+                }
+            }
+            c.execute(
+                "INSERT OR REPLACE INTO settings VALUES('indexLimits',?)",
+                [config.to_string()],
+            )?;
+        }
+        "indexPause" => {
+            if !TYPES.contains(&cat) && !matches!(cat, "all" | "similar") {
+                return err("无效的索引类别");
+            }
+            let Some(value) = v["paused"].as_bool() else {
+                return err("请明确指定暂停或继续");
+            };
+            c.execute(
+                "INSERT OR REPLACE INTO index_control(owner,category,paused) VALUES(?,?,?)",
+                params![owner, cat, value],
+            )?;
+        }
+        "indexRetry" => {
+            let id = num(v, "id");
+            let count=c.execute("UPDATE index_tasks SET issue='',attempts=0,again=0,ticket=lower(hex(randomblob(16))) WHERE issue<>'' AND (?1='all' OR category=?1)
+      AND version IN (SELECT current FROM nodes WHERE (?2=0 OR uid=?2) AND trash IS NULL AND (?3=0 OR id=?3))",params![cat,owner,id])?;
+            if count == 0 {
+                return err("没有可重试的失败项，请刷新任务状态");
+            }
+        }
+        _ => return err("无效的后台任务操作"),
+    }
+    bump(c, uid)?;
+    Ok(json!({"ok":true}))
+}
+
+pub fn rescan(c: &Connection) -> Result<()> {
+    c.execute("INSERT OR IGNORE INTO index_dirty SELECT id FROM nodes WHERE folder=0 AND current IS NOT NULL",[])?;
+    Ok(())
+}
+fn enabled(c: &Connection) -> Result<Value> {
+    let mut cfg = photos::settings(c)?;
+    let opts = settings(c)?;
+    for k in ["documents", "ocr"] {
+        cfg[k] = opts[k].clone()
+    }
+    cfg["textEpoch"] = setting(c, "indexEpoch", "initial")?.into();
+    Ok(cfg)
+}
+
+// A rebuild has its own ticket. Existing values remain searchable until the
+// replacement commits. Trashed sources wait for restore, even across restarts.
+pub fn rebuild(c: &Connection, cat: &str) -> Result<i64> {
+    let mut q =
+        c.prepare("SELECT current,name,parent FROM nodes WHERE folder=0 AND current IS NOT NULL")?;
+    let mut rows = q.query([])?;
+    let mut insert=c.prepare("INSERT OR REPLACE INTO index_tasks(version,category,format,rebuild,ticket) VALUES(?,?,?,1,lower(hex(randomblob(16))))")?;
+    let mut total = 0;
+    while let Some(r) = rows.next()? {
+        let fmt = search::format(&r.get::<_, String>(1)?);
+        if if text(cat) {
+            fmt.is_empty() || (cat == "ocr") != (fmt == "ocr")
+        } else {
+            r.get::<_, i64>(2)? != -1
+        } {
+            continue;
+        }
+        insert.execute(params![
+            r.get::<_, i64>(0)?,
+            cat,
+            if text(cat) { fmt.as_str() } else { cat }
+        ])?;
+        total += 1;
+    }
+    Ok(total)
+}
+// A consolidation can satisfy previously pending (even failed) work with
+// another object's result. An explicit rebuild still needs a new result.
+pub fn reuse_after_merge(c: &Connection) -> Result<()> {
+    c.execute(
+        "DELETE FROM index_tasks AS t WHERE t.rebuild=0 AND t.category IN ('documents','ocr')
+        AND EXISTS(SELECT 1 FROM versions v JOIN nodes n ON n.id=v.node AND n.current=v.id
+         JOIN content_index i ON i.uid=n.uid AND i.object=v.object AND i.kind=t.format
+         WHERE v.id=t.version AND i.error='' AND (i.kind<>'ocr' OR EXISTS
+          (SELECT 1 FROM ocr_layout l WHERE l.uid=i.uid AND l.object=i.object)))",
+        [],
+    )?;
+    Ok(())
+}
+fn discover(c: &Connection, cfg: &Value) -> Result<bool> {
+    let mut read=c.prepare("SELECT n.id,n.current,n.name,n.parent,n.uid,v.object FROM index_dirty d JOIN nodes n ON n.id=d.node JOIN versions v ON v.id=n.current LIMIT 128")?;
+    let mut items = read.query([])?;
+    let mut create=c.prepare("INSERT OR IGNORE INTO index_tasks(version,category,format,ticket) VALUES(?,?,?,lower(hex(randomblob(16))))")?;
+    let mut content=c.prepare("SELECT EXISTS(SELECT 1 FROM content_index i WHERE uid=? AND object=? AND kind=? AND error=''
+        AND (kind<>'ocr' OR EXISTS(SELECT 1 FROM ocr_layout l WHERE l.uid=i.uid AND l.object=i.object)))")?;
+    let mut expire = c.prepare(
+        "DELETE FROM index_tasks WHERE version=? AND category IN ('documents','ocr')
+        AND (format<>? OR (rebuild=0 AND ?))",
+    )?;
+    let mut photo = c.prepare(
+        "SELECT EXISTS(SELECT 1 FROM photo_analysis WHERE node=? AND kind=? AND error='')",
+    )?;
+    let mut processed = vec![];
+    while let Some(row) = items.next()? {
+        let id = row.get::<_, i64>(0)?;
+        let ver = row.get::<_, i64>(1)?;
+        let fmt = search::format(&row.get::<_, String>(2)?);
+        let cat = if fmt == "ocr" { "ocr" } else { "documents" };
+        let ready = !fmt.is_empty()
+            && content.query_row(
+                params![row.get::<_, i64>(4)?, row.get::<_, String>(5)?, fmt],
+                |r| r.get::<_, bool>(0),
+            )?;
+        // A rename keeps a request unless it changes the extractor.
+        expire.execute(params![ver, fmt, ready])?;
+        if !fmt.is_empty() && cfg[cat] == true && !ready {
+            create.execute(params![ver, cat, fmt])?;
+        }
+        if row.get::<_, i64>(3)? == -1 {
+            for k in ["faces", "scenes", "semantic", "geo"] {
+                if cfg[k] == true && !photo.query_row(params![id, k], |r| r.get::<_, bool>(0))? {
+                    create.execute(params![ver, k, k])?;
+                }
+            }
+        }
+        processed.push(id);
+    }
+    let mut remove = c.prepare("DELETE FROM index_dirty WHERE node=?")?;
+    for id in &processed {
+        remove.execute([id])?;
+    }
+    Ok(processed.len() == 128)
+}
+
+#[derive(Debug)]
+struct Work {
+    uid: i64,
+    id: i64,
+    version: i64,
+    name: String,
+    object: String,
+    kind: String,
+    fmt: String,
+    ticket: String,
+    epoch: Value,
+    attempts: i64,
+    rebuild: bool,
+}
+fn epoch(cfg: &Value, cat: &str) -> Value {
+    cfg[if text(cat) { "textEpoch" } else { "epoch" }].clone()
+}
+fn next(c: &Connection, cfg: &Value, categories: &[&str]) -> Result<Option<Work>> {
+    let mut stmt=c.prepare("SELECT n.uid,n.id,n.current,n.name,v.object,t.format,t.ticket,t.attempts,t.rebuild
+ FROM index_tasks t JOIN versions v ON v.id=t.version JOIN nodes n ON n.id=v.node AND n.current=t.version JOIN users u ON u.id=n.uid
+ WHERE t.category=?1 AND t.again>=0 AND t.again<=?2 AND n.trash IS NULL AND NOT u.disabled
+ AND NOT EXISTS (SELECT 1 FROM index_dirty d WHERE d.node=n.id)
+ AND NOT EXISTS (SELECT 1 FROM index_control WHERE paused AND owner IN(0,n.uid) AND category IN ('all',?1)) ORDER BY t.again,t.version LIMIT 1")?;
+    for &kind in categories {
+        if cfg[kind] != true {
+            continue;
+        }
+        if let Some(item) = stmt
+            .query_row(params![kind, now()], |r| {
+                Ok(Work {
+                    uid: r.get(0)?,
+                    id: r.get(1)?,
+                    version: r.get(2)?,
+                    name: r.get(3)?,
+                    object: r.get(4)?,
+                    kind: kind.into(),
+                    fmt: r.get(5)?,
+                    ticket: r.get(6)?,
+                    attempts: r.get(7)?,
+                    rebuild: r.get(8)?,
+                    epoch: epoch(cfg, kind),
+                })
+            })
+            .optional()?
+        {
+            return Ok(Some(item));
+        }
+    }
+    Ok(None)
+}
+impl Work {
+    fn current(&self, c: &Connection) -> Result<bool> {
+        let cfg = enabled(c)?;
+        if cfg[&self.kind] != true || epoch(&cfg, &self.kind) != self.epoch {
+            return Ok(false);
+        }
+        Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM index_tasks t JOIN versions v ON t.version=v.id JOIN nodes n ON v.node=n.id AND n.current=v.id JOIN users u ON n.uid=u.id
+    WHERE t.ticket=? AND t.version=? AND n.id=? AND n.uid=? AND v.object=? AND n.name=? AND n.trash IS NULL AND NOT u.disabled)",params![self.ticket,self.version,self.id,self.uid,self.object,self.name],|r|r.get(0))?)
+    }
+    fn compute(&self, root: &Path, memory: i64) -> Result<Value> {
+        match self.kind.as_str() {
+            "geo" => photos::gps(root, &self.object, &self.name),
+            "documents" => {
+                let path = upload::object_path(root, &self.object)?;
+                if !fs::symlink_metadata(&path)?.is_file() {
+                    return err("文档对象路径异常");
+                }
+                documents::extract(&path, &self.fmt)
+                    .map(|s| json!({"text":s}))
+                    .map_err(|e| Error(StatusCode::CONFLICT, e))
+            }
+            k => inference::predict(root, k, &self.object, "", memory),
+        }
+    }
+    fn publish(&self, c: &Connection, mut value: Value) -> Result<()> {
+        let kind = self.kind.as_str();
+        if text(kind) {
+            let body = value["text"].take();
+            let Some(body) = body.as_str() else {
+                return err("无法提取文字");
+            };
+            if kind == "ocr" && body.len() > 524288 {
+                return err("图片文字超过 512 KiB");
+            }
+            c.execute("INSERT INTO content_index(uid,object,kind,body,error) VALUES(?,?,?,?,'') ON CONFLICT(uid,object,kind) DO UPDATE SET body=excluded.body,error=''",params![self.uid,self.object,self.fmt,body])?;
+            if kind == "ocr" {
+                c.execute(
+                    "INSERT OR REPLACE INTO ocr_layout(uid,object,layout) VALUES(?,?,?)",
+                    params![self.uid, self.object, value.to_string()],
+                )?;
+            }
+            // One immutable object can have multiple current filenames.
+            c.execute("DELETE FROM index_tasks WHERE category=? AND format=? AND version IN (SELECT v.id FROM versions v JOIN nodes n ON v.node=n.id WHERE n.uid=? AND v.object=?)",params![kind,self.fmt,self.uid,self.object])?;
+        } else {
+            if self.rebuild {
+                c.execute(
+                    "DELETE FROM photo_analysis WHERE node=? AND kind=?",
+                    params![self.id, kind],
+                )?;
+                if kind == "faces" {
+                    c.execute(
+                        "DELETE FROM photo_faces WHERE node=? AND manual=0",
+                        [self.id],
+                    )?;
+                    c.execute(
+                        "UPDATE photo_faces SET embedding=NULL WHERE node=?",
+                        [self.id],
+                    )?;
+                }
+            }
+            let data = match kind {
+                "semantic" => value["vector"].take(),
+                "scenes" => value["scenes"].take(),
+                _ => value,
+            };
+            let v = json!({"id":self.id,"version":self.version,"epoch":self.epoch,"kind":kind,"value":data});
+            photos::publish(c, self.uid, &v)?;
+            if self.rebuild && kind == "faces" {
+                photos::clean_empty(c, self.uid)?
+            }
+            c.execute("DELETE FROM index_tasks WHERE ticket=?", [&self.ticket])?;
+        }
+        bump(c, self.uid)
+    }
+    fn run(&self, app: &App, limits: &Value) -> Result<()> {
+        let result = self.compute(&app.root, num(limits, "memory"));
+        let mut c = app.db.lock().unwrap();
+        if !self.current(&c)? {
+            return Ok(());
+        }
+        let outcome = result.and_then(|value| {
+            let tx = c.transaction()?;
+            self.publish(&tx, value)?;
+            tx.commit()?;
+            Ok(())
+        });
+        if let Err(e) = outcome {
+            let again = if self.attempts < num(limits, "retry") {
+                now() + 5 * (self.attempts + 1)
+            } else {
+                -1
+            };
+            c.execute(
+                "UPDATE index_tasks SET issue=?,attempts=attempts+1,again=? WHERE ticket=?",
+                params![
+                    e.1.chars().take(240).collect::<String>(),
+                    again,
+                    self.ticket
+                ],
+            )?;
+            bump(&c, self.uid)?;
+        }
+        Ok(())
+    }
+}
+
+fn plan(app: &App) -> Result<(Vec<Work>, Value, bool)> {
+    let (cfg, limits, more) = {
+        let mut c = app.db.lock().unwrap();
+        let cfg = enabled(&c)?;
+        let limits = limits(&c)?;
+        let tx = c.transaction()?;
+        let more = discover(&tx, &cfg)?;
+        tx.commit()?;
+        (cfg, limits, more)
+    };
+    let mut kinds = vec!["ocr"];
+    if cfg["faces"] == true && models::model_dir(&app.root, "faces").is_ok() {
+        kinds.push("faces")
+    }
+    if (cfg["semantic"] == true || cfg["scenes"] == true)
+        && models::model_dir(&app.root, "clip").is_ok()
+    {
+        kinds.extend(["scenes", "semantic"])
+    }
+    let c = app.db.lock().unwrap();
+    let mut work = Vec::new();
+    if let Some(item) = next(&c, &cfg, &["documents", "geo"])? {
+        work.push(item)
+    }
+    if work.len() < num(&limits, "workers") as usize {
+        if let Some(item) = next(&c, &cfg, &kinds)? {
+            work.push(item)
+        }
+    }
+    Ok((work, limits, more))
+}
+
+pub async fn serve(app: App) {
+    loop {
+        inference::retire(false);
+        let delay = match blocking(app.clone(), plan).await {
+            Ok((work, limits, more)) => {
+                let delay = if work.is_empty() && !more {
+                    650
+                } else {
+                    num(&limits, "delay") as u64
+                };
+                let mut batch = tokio::task::JoinSet::new();
+                for item in work {
+                    let limits = limits.clone();
+                    batch.spawn(blocking(app.clone(), move |a| item.run(a, &limits)));
+                }
+                while let Some(done) = batch.join_next().await {
+                    if let Ok(Err(e)) = done {
+                        eprintln!("索引任务异常 {}", e.1)
+                    }
+                }
+                delay
+            }
+            Err(e) => {
+                eprintln!("后台索引等待重试 {}", e.1);
+                2000
+            }
+        };
+        tokio::time::sleep(Duration::from_millis(delay)).await;
+    }
+}
+
+pub fn summary(c: &Connection, uid: i64) -> Result<Value> {
+    let admin = is_admin(c, uid)?;
+    let mut result = json!({"owner":uid,"limits":limits(c)?,"mine":{},"site":{},"pending":{},"failed":{},"problems":[],
+ "personal":{},"textEpoch":setting(c,"indexEpoch","initial")?,"photoEpoch":photos::settings(c)?["epoch"],"rev":c.query_row("SELECT coalesce((SELECT rev FROM index_revision WHERE uid=?),0)",[uid],|r|r.get::<_,i64>(0))?});
+    let mut controls =
+        c.prepare("SELECT owner,category FROM index_control WHERE paused AND owner IN (0,?)")?;
+    let mut rows = controls.query([uid])?;
+    while let Some(row) = rows.next()? {
+        let group = if row.get::<_, i64>(0)? == 0 {
+            "site"
+        } else {
+            "mine"
+        };
+        result[group][row.get::<_, String>(1)?] = true.into();
+    }
+    let mut q=c.prepare("SELECT category,sum(again>=0),sum(again<0),sum(again>=0 AND uid=?1) FROM index_tasks JOIN nodes ON current=version WHERE trash IS NULL AND (uid=?1 OR ?2) GROUP BY category")?;
+    let mut rows = q.query(params![uid, admin])?;
+    while let Some(r) = rows.next()? {
+        let k: String = r.get(0)?;
+        result["personal"][&k] = r.get::<_, i64>(3)?.into();
+        result["pending"][&k] = r.get::<_, i64>(1)?.into();
+        result["failed"][k] = r.get::<_, i64>(2)?.into();
+    }
+    let mut q=c.prepare("SELECT n.id,t.category,t.issue,t.rebuild FROM index_tasks t JOIN nodes n ON n.current=t.version WHERE n.uid=? AND n.trash IS NULL AND t.again<0")?;
+    let mut rows = q.query([uid])?;
+    while let Some(r) = rows.next()? {
+        result["problems"].as_array_mut().unwrap().push(json!({"id":r.get::<_,i64>(0)?,"kind":r.get::<_,String>(1)?,"error":r.get::<_,String>(2)?,"rebuild":r.get::<_,bool>(3)?}));
+    }
+    Ok(result)
+}
+pub fn annotate(c: &Connection, uid: i64, data: &mut Value) -> Result<()> {
+    let status = summary(c, uid)?;
+    let mut nodes: std::collections::HashMap<_, _> = data["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .map(|n| (num(n, "id"), n))
+        .collect();
+    for issue in status["problems"].as_array().unwrap() {
+        let Some(n) = nodes.get_mut(&num(issue, "id")) else {
+            continue;
+        };
+        let k = txt(issue, "kind");
+        if text(k) && n["index"] == "pending" {
+            n["index"] = "failed".into();
+            n["indexError"] = issue["error"].clone()
+        }
+        if !text(k) && n["photo"]["index"][k] == "pending" {
+            n["photo"]["index"][k] = "error".into();
+            n["photo"]["errors"][k] = issue["error"].clone()
+        }
+    }
+    data["background"] = status;
+    Ok(())
+}
+pub async fn status(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>> {
+    blocking(app, move |a| {
+        let c = a.db.lock().unwrap();
+        let uid = user(&c, &h)?;
+        Ok(Json(summary(&c, uid)?))
+    })
+    .await
+}
+pub async fn embedding(
+    State(app): State<App>,
+    h: HeaderMap,
+    Json(v): Json<Value>,
+) -> Result<Json<Value>> {
+    writable(&h)?;
+    let query = txt(&v, "query").trim().to_owned();
+    if query.is_empty() || query.chars().count() > 256 {
+        return err("请输入不超过 256 字的语义描述");
+    }
+    blocking(app, move |a| {
+        let (uid, cfg, limit) = {
+            let c = a.db.lock().unwrap();
+            (
+                user(&c, &h)?,
+                photos::settings(&c)?,
+                num(&limits(&c)?, "memory"),
+            )
+        };
+        if cfg["semantic"] != true {
+            return err("语义搜索已关闭");
+        }
+        let result = inference::predict(&a.root, "text", "", &query, limit)?;
+        let c = a.db.lock().unwrap();
+        if user(&c, &h)? != uid || photos::settings(&c)?["epoch"] != cfg["epoch"] {
+            return err("语义设置已变化，请重试");
+        }
+        Ok(Json(result))
+    })
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture() -> Result<Connection> {
+        let c = Connection::open_in_memory()?;
+        c.execute_batch(SCHEMA)?;
+        c.execute_batch(
+            "INSERT INTO users(id,name,password,quota) VALUES(1,'owner','',100);
+             INSERT INTO objects VALUES('a','a',1),('b','b',1);
+             INSERT INTO nodes(id,uid,name,current,modified) VALUES(1,1,'one.png',1,0);
+             INSERT INTO versions(id,node,object,size,created) VALUES(1,1,'a',1,0),(2,1,'b',1,0);",
+        )?;
+        Ok(c)
+    }
+
+    fn take(c: &Connection) -> Result<Work> {
+        let cfg = enabled(c)?;
+        discover(c, &cfg)?;
+        Ok(next(c, &cfg, &["ocr"])?.expect("missing OCR task"))
+    }
+
+    #[test]
+    fn in_flight_work_cannot_publish_after_invalidation() -> Result<()> {
+        for sql in [
+            "UPDATE users SET disabled=1",
+            "UPDATE nodes SET current=2",
+            "UPDATE nodes SET name='one.txt'",
+            "UPDATE nodes SET trash=id",
+            "UPDATE versions SET object='b' WHERE id=1",
+            "DELETE FROM nodes",
+            "DELETE FROM users",
+            "INSERT INTO settings VALUES('ocr','false')",
+        ] {
+            let c = fixture()?;
+            let old = take(&c)?;
+            assert!(old.current(&c)?);
+            c.execute_batch(sql)?;
+            assert!(!old.current(&c)?, "{sql}");
+        }
+        let c = fixture()?;
+        let old = take(&c)?;
+        rebuild(&c, "ocr")?;
+        assert!(!old.current(&c)?);
+        let new = take(&c)?;
+        assert!(new.current(&c)?);
+        search::advance_epoch(&c)?;
+        assert!(!new.current(&c)?);
+        Ok(())
+    }
+
+    #[test]
+    fn missing_coordinates_are_backfilled_once_for_duplicate_content() -> Result<()> {
+        let c = fixture()?;
+        c.execute_batch(
+            "INSERT INTO nodes(id,uid,name,current,modified) VALUES(2,1,'two.png',3,0);
+             INSERT INTO versions(id,node,object,size,created) VALUES(3,2,'a',1,0);
+             INSERT INTO content_index VALUES(1,'a','ocr','existing','');",
+        )?;
+        let item = take(&c)?;
+        item.publish(
+            &c,
+            json!({"text":"a","width":10,"height":8,"boxes":[[0,1,0,0,4,4]]}),
+        )?;
+        rescan(&c)?;
+        let cfg = enabled(&c)?;
+        discover(&c, &cfg)?;
+        assert!(next(&c, &cfg, &["ocr"])?.is_none());
+        let total: i64 = c.query_row("SELECT count(*) FROM ocr_layout", [], |r| r.get(0))?;
+        assert_eq!(total, 1);
+        Ok(())
+    }
+}

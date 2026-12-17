@@ -1,44 +1,7 @@
-'use strict';
-// Each worker loads one engine. All assets are from a fixed, verified local
-// manifest. Serial inference bounds peak memory and avoids duplicated loads.
-let queue=Promise.resolve();
-self.onmessage=({data:{id,mode,payload}})=>{
-  queue=queue.then(async()=>{
-    try {
-      const value = mode==='faces' ? await faces(payload) :
-        mode==='image' ? await classify(payload) : await text(payload);
-      self.postMessage({id,value});
-    } catch (error) {
-      self.postMessage({id,error:String(error.message||error).slice(0,240)});
-    }
-  });
-};
-
-async function pixels(blob, square) {
-  if (typeof createImageBitmap==='undefined' || typeof OffscreenCanvas==='undefined')
-    throw Error('此浏览器不支持后台图片解码，请使用新版本浏览器重试');
-  let bitmap;
-  try { bitmap=await createImageBitmap(blob) }
-  catch { throw Error('无法解码原图，请确认格式完整或更换支持该格式的浏览器重试') }
-  try {
-    const ratio=Math.min(1,1280/Math.max(bitmap.width,bitmap.height));
-    const w=square||Math.max(1,Math.round(bitmap.width*ratio));
-    const h=square||Math.max(1,Math.round(bitmap.height*ratio));
-    const surface=new OffscreenCanvas(w,h);
-    const ctx=surface.getContext('2d',{willReadFrequently:true});
-    ctx.fillStyle='white';
-    ctx.fillRect(0,0,w,h);
-    ctx.imageSmoothingQuality='high';
-    ctx.drawImage(bitmap,0,0,w,h);
-    return ctx.getImageData(0,0,w,h);
-  } finally { bitmap.close() }
-}
-
 let ready=false;
 async function faces(blob) {
   if(!ready) {
-    if (!self.faceapi) {
-      importScripts('/models/face-api.min.js');
+    {
       // A worker has no DOM. The detector consumes a tensor, and only ever
       // creates offscreen canvases. Do not shim window or document.
       const unused=class {};
@@ -47,6 +10,7 @@ async function faces(blob) {
         CanvasRenderingContext2D:unused, createCanvasElement:()=>new OffscreenCanvas(1,1),
         fetch:self.fetch.bind(self)
       });
+      faceapi.tf.env().setPlatform('local',{fetch,now:()=>Date.now(),encode:s=>new TextEncoder().encode(s),decode:b=>new TextDecoder().decode(b)});
       await faceapi.tf.setBackend('cpu');
     }
     const nets=faceapi.nets;
@@ -79,15 +43,15 @@ let session, vocab, prompts;
 const labels=['人像','多人合影','婴儿','婚礼','聚会','运动','演唱会','宠物猫','狗','鸟','鱼','马','动物','花卉','树木','森林','草地','日落','夜景','蓝天白云','彩虹','海边','湖泊','河流','瀑布','雪景','雪山','沙漠','公园','城市','乡村','街道','建筑','桥梁','古建筑','室内','厨房','卧室','沙发','美食','水果','生日蛋糕','咖啡','汽车','自行车','摩托车','火车','飞机','船','电脑','手机','书本','屏幕截图','文件文档','票据','二维码','绘画','太空'];
 async function clip() {
   if(session) return;
-  if (!self.ort) {
-    importScripts('/models/ort.wasm.min.js');
+  {
     ort.env.wasm.numThreads=1;
-    ort.env.wasm.wasmPaths=location.origin+'/models/';
+    ort.env.wasm.wasmPaths='/models/';
+    ort.env.wasm.wasmBinary=assets['ort-wasm-simd-threaded.wasm'];
   }
   const response=await fetch('/models/vocab.txt');
   if(!response.ok) throw Error('找不到中文词表，请检查本机模型');
   vocab=new Map((await response.text()).split(/\r?\n/).map((s,i)=>[s,i]));
-  session=await ort.InferenceSession.create('/models/clip.onnx',{executionProviders:['wasm']});
+  session=await ort.InferenceSession.create(assets['clip.onnx'],{executionProviders:['wasm']});
 }
 
 // BERT Chinese tokenization. Han and punctuation tokens stand alone. Other
@@ -146,7 +110,7 @@ async function text(query) {
   await clip();
   return (await run([query])).texts[0];
 }
-async function classify({blob,withScenes}) {
+async function classify(blob,withScenes) {
   const {data}=await pixels(blob,224);
   await clip();
   const area=224*224, input=new Float32Array(3*area);

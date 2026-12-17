@@ -7,7 +7,7 @@ const nav = [
   ['library','FolderOpen','整理与查找']
 ];
 const labels = {
-  ...window.jobLabels,photoSettings:'更新照片索引设置',photoClear:'清除照片索引',photoRebuild:'重建照片索引',photoTransfer:'跨空间整理',photoAlbum:'更新相册',photoMeta:'更新拍摄信息',photoPerson:'更新人物',photoFace:'更新人物标记',livePair:'保存实况照片',
+  ...window.jobLabels,indexPause:'调整索引暂停状态',indexRetry:'安排索引重试',indexLimits:'保存索引资源设置',photoSettings:'更新照片索引设置',photoClear:'清除照片索引',photoRebuild:'重建照片索引',photoTransfer:'跨空间整理',photoAlbum:'更新相册',photoMeta:'更新拍摄信息',photoPerson:'更新人物',photoFace:'更新人物标记',livePair:'保存实况照片',
   collShare:'创建分享链接',collVersion:'保存版本设置',collClean:'清理历史版本',collRevoke:'批量撤销链接',
   batchRename:'批量重命名',ensurePaths:'准备导入目录',clearTrend:'清空容量趋势',autoPurge:'自动清理回收站',
   recycleRule:'保存自动清理规则',lanShare:'更新局域网分享',
@@ -49,7 +49,7 @@ const fileType = f => {
   const ext = f?.name.split('.').pop().toLowerCase();
   if(f?.folder)return 'folder';
   for(const [type, exts] of Object.entries({
-    image:['png','gif','webp','jpeg','jpg'], video:['mp4','webm'],audio:['mp3','wav','ogg'],
+    image:['png','gif','webp','jpeg','jpg','bmp'], video:['mp4','webm'],audio:['mp3','wav','ogg'],
     pdf:['pdf'],text:['txt','md','log','csv','json'],sheet:['xlsx','xls','ods'],
     archive:['zip','tar','rar','gz','7z']
   })) if(exts.includes(ext))return type;
@@ -121,7 +121,7 @@ const app=Vue.createApp({
         '账号与配额':['添加账号','停用账号','删除账号','重置密码'],
         '存储维护':['检查与清理','整理已有重复内容','校验文件内容','重建文字索引','清除文字索引','删除旧实例副本'],
         '备份与迁移':['创建备份','删除备份','恢复','迁移'],
-        '概览':['安全停机'],'照片索引':['人脸','场景与物体','语义搜索','地理位置','缩略图','照片分析模型']
+        '后台索引':['索引资源设置','暂停全部索引','并行处理','分析内存预算','失败后自动重试'],'概览':['安全停机'],'照片索引':['人脸','场景与物体','语义搜索','地理位置','缩略图','照片分析模型']
       };
       return Object.entries(sections).filter(([s])=>['个人设置','空间','整理与查找'].includes(s)||this.user.admin)
         .flatMap(([s,entries])=>[s,...entries].filter(v=>v.includes(q)).map(v=>({section:s,title:v})));
@@ -178,7 +178,7 @@ const app=Vue.createApp({
         this.s=data;this.loaded=true;this.error='';
         this.clock=Math.floor(Date.now()/1000);
         if(!data.user){this.close();return}
-        this.queueIndex();if(this.searching)this.scheduleSearch();
+        if(this.searching)this.scheduleSearch();
         const active=new Set(this.pending.map(t=>t.id));
         for(const id of files.keys())if(!active.has(id)&&!this.running[id])files.delete(id);
         for(const id of Object.keys(this.taskErrors))if(!active.has(+id))delete this.taskErrors[id];
@@ -262,9 +262,10 @@ const app=Vue.createApp({
       if(f.trash){this.mobileDetail=true;return}
       if(f.folder)this.go('files',f.id);
       else if(f.photo){
+        const hit=this.previewHit(f);
         if(this.searching)this.showLocation(f);
         else this.locate(f);
-        this.$nextTick(()=>this.$refs.photos?.beginView(f))
+        this.$nextTick(()=>this.$refs.photos?.beginView(f,false,hit))
       }else this.portablePreview(f);
       if(this.prefs.recents)this.savePrefs({recent:[f.id,...(this.prefs.recent||[]).filter(i=>i!==f.id)].slice(0,100)})
     },
@@ -295,9 +296,13 @@ const app=Vue.createApp({
       const d=this.form;
       this.busy=true;
       try{
-        for(const n of d.items){
+        if(d.items.length>1){
+          await this.run({action:'jobDefer',op:this.mode,parent:d.parent,key:'defer-'+d.key,
+            items:d.items.map(n=>({id:n.id,rev:n.rev,name:n.name}))});
+        }else{
+          const n=d.items[0];
           await this.run({action:'defer',op:this.mode,id:n.id,rev:n.rev,parent:d.parent,
-            name:d.items.length===1?d.name:n.name,plan:d.plan,key:'defer-'+d.key+'-'+n.id})
+            name:d.name,plan:d.plan,key:'defer-'+d.key+'-'+n.id})
         }
         this.close();this.feedback('已留在任务与记录','原文件未改变')
       }catch(e){this.fail(e)}finally{this.busy=false}
@@ -374,22 +379,19 @@ const app=Vue.createApp({
           this.mode='link';this.form.token=result.token;return
         }else if(a==='revokeShare'||a==='deleteVersion'||a==='restoreVersion'||a==='tags'||a==='description'){
           await this.run({action:a,id:f.id,rev:f.rev,tags:d.tags,description:d.description,version:d.version});
+        }else if(d.pendingJob||d.items.length>1||a==='purgeAll'){
+          await window.submitFileBatch(this,a==='purgeAll'?'purge':a,d);
+          if(this.form!==d)return;
         }else{
-          const action=a==='purgeAll'?'purge':a;
-          const multi=d.items.length>1;
-          while(d.items.length){
-            const n=d.items[0];
-            const payload={action,id:n.id,rev:n.rev,key:d.key+'-'+n.id,plan:d.plan};
-            if(['rename','move','copy','restore'].includes(action))payload.name=multi?n.name:d.name;
-            if(['move','copy','restore'].includes(action)){
-              payload.parent=d.restoreOriginal||n.photo?n.parent:d.parent;payload.parentRev=this.map[payload.parent]?.rev||0;
-            }
-            const result=await this.run(payload);d.items.shift();
-            if(result.lostAlbums)d.lostAlbums=(d.lostAlbums||0)+result.lostAlbums;
-            if(multi&&d.items.length===1)d.name=d.items[0].name;
+          const n=d.items[0];
+          const payload={action:a,id:n.id,rev:n.rev,key:d.key+'-'+n.id,plan:d.plan};
+          if(['rename','move','copy','restore'].includes(a))payload.name=d.name;
+          if(['move','copy','restore'].includes(a)){
+            payload.parent=n.photo?n.parent:d.parent;payload.parentRev=this.map[payload.parent]?.rev||0;
           }
+          const result=await this.run(payload);
           this.unselect();
-          if(d.lostAlbums)this.feedback('已恢复，部分相册已删除',d.lostAlbums+' 个相册关联无法恢复')
+          if(result.lostAlbums)this.feedback('已恢复，部分相册已删除',result.lostAlbums+' 个相册关联无法恢复')
         }
         this.close()
       }catch(e){this.modalError=e.message}
@@ -404,7 +406,8 @@ const app=Vue.createApp({
       return '';
     },
     status(t){
-      if(t.status==='uploading'&&!this.running[t.id])return t.received===t.size?'等待校验':'已暂停';
+      if(t.status==='uploading'&&t.received===t.size)return t.error?'校验待重试':'等待校验';
+      if(t.status==='uploading'&&!this.running[t.id])return '已暂停';
       return {waiting:'等待空间',uploading:'上传中',ready:'已校验，尚未保存',importing:'正在校验',saved:'已保存',cancelled:'已放弃',expired:'断点已过期'}[t.status]
     },
     pick(target=null){
@@ -489,6 +492,11 @@ const app=Vue.createApp({
         }
         // Only retain the replacement after every accepted byte has matched.
         if(reselected)files.set(id,reselected);
+        // Explicitly hand an older API-created upload to the server before
+        // sending the last part, keeping the original save policy intact.
+        if(!t.delegated&&t.status==='uploading'){
+          await send({action:'jobResumeUpload',id,rev:t.rev,autoSave:t.autoSave});
+        }
         let offset=t.received;
         while(offset<t.size){
           if(this.paused[id]){this.feedback('已暂停上传',t.name);return}
@@ -505,13 +513,20 @@ const app=Vue.createApp({
         this.feedback('正在校验',t.name);
         const result=await this.run({action:'finishUpload',id});
         files.delete(id);
-        if(result.status==='saved')return;
-        const ready=this.s.uploads.find(x=>x.id===id);
-        if(auto)await this.saveReady(ready,{});
-        else this.feedback('已上传，等待保存',t.name)
+        if(result.status==='saved'){this.feedback('已保存',this.map[result.node]?.name||t.name);return}
+        if(result.error)throw Error(result.error);
+        // Once the final byte reaches the server, the persisted save policy
+        // belongs to the task. Never make a second browser-side attempt.
+        this.feedback(auto?'已校验，请在上传空间确认保存':'已上传，等待保存',t.name)
       }catch(e){
-        this.taskErrors[id]=e.message;
         await this.refresh();
+        const current=this.s.uploads.find(x=>x.id===id);
+        if(!this.error&&current?.status==='saved'){
+          files.delete(id);delete this.taskErrors[id];
+          this.feedback('已保存',this.map[current.node]?.name||current.name);
+          return
+        }
+        this.taskErrors[id]=current?.error||e.message;
         this.error=e.message+' · 进入任务与记录处理'
       }finally{delete this.running[id];delete this.paused[id]}
     },
@@ -539,6 +554,7 @@ const app=Vue.createApp({
 });
 for(const [name,component] of Object.entries({
   'photo-library':window.PhotoLibrary,'space-dialog':window.SpaceDialog,
+  'background-panel':window.BackgroundPanel,
   'photo-settings':window.PhotoSettings,'photo-tasks':window.PhotoTasks,
   'library-page':window.LibraryPage,'library-panel':window.LibraryPanel,'intake-panel':window.IntakePanel,
   'space-analysis':window.SpaceAnalysis,'task-tools':window.TaskTools,'drive-options':window.DriveOptions,
@@ -547,6 +563,7 @@ for(const [name,component] of Object.entries({
 }))app.component(name,component);
 app.component('search-filters',window.SearchFilters);
 app.component('mark-hits',window.MarkHits);
+app.component('file-tasks',window.FileTasks);
 app.component('admin-panel',window.AdminPanel);
 app.component('ic',{props:['n'],render(){
   return Vue.h('svg',{class:'icon',viewBox:'0 0 24 24','aria-hidden':true},

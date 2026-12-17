@@ -163,6 +163,9 @@ fn detach_runtime(c: &Connection) -> Result<()> {
     if present("recycle_rules")? {
         c.execute("UPDATE recycle_rules SET enabled=0", [])?;
     }
+    if present("file_jobs")? {
+        c.execute_batch("DELETE FROM file_jobs WHERE kind<>'similar'; UPDATE file_jobs SET state='paused',rev=rev+1 WHERE state='running'; DELETE FROM upload_finish;")?;
+    }
     if present("ops_jobs")? {
         c.execute_batch(
             "DELETE FROM ops_verified;

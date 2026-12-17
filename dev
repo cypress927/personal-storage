@@ -1,6 +1,16 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")"
+case "${1-} ${2-}" in
+  "cargo build"|"cargo clippy"|"cargo check"|"cargo test"|"cargo run"|"cargo doc"|"cargo bench"|"cargo rustc")
+    # Cargo's own --offline flag does not apply to build scripts.
+    exec python3 -B -c 'import sys, repo
+try:
+    sys.exit(repo.development_cargo(sys.argv[1:]))
+except (OSError, ValueError) as exc:
+    sys.exit(str(exc))' "$@"
+    ;;
+esac
 root=$(pwd -P)
 work="$root/.work"
 mkdir -p "$work/home" "$work/tmp" "$work/cache" "$work/cargo" "$work/target"

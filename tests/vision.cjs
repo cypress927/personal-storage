@@ -41,7 +41,7 @@ const errors=[];
     return result;
   };
   assert.equal((await model()).status(),401);
-  assert.equal((await page.request.get(url+'/models/vocab.txt')).status(),401);
+  assert.equal((await page.request.get(url+'/models/vocab.txt')).status(),404);
   await action('setup',{name:'owner',password:randomUUID()});
   const {admin}=await state();
   await action('adminSettings',{...admin.settings,settingsRev:admin.settingsRev,ocr:false});
@@ -53,7 +53,8 @@ const errors=[];
   const damaged=Buffer.from(original);
   damaged[0]^=1;
   fs.writeFileSync(script,damaged);
-  assert.equal((await page.request.get(url+'/models/face-api.min.js')).status(),409);
+  assert.equal((await page.request.get(url+'/models/face-api.min.js')).status(),404);
+  assert.equal((await (await model()).json()).faces,false);
   fs.writeFileSync(script,original);
   await page.goto(url+'/#admin/0');
   await btn('照片索引').click();
@@ -69,6 +70,7 @@ const errors=[];
   assert.equal((await page.request.post(url+'/api/models',{
     headers,data:{pack:'faces',action:'remove',confirm:true}
   })).status(),409);
+  await page.goto('about:blank');
   for (const [name,sample] of [['astronaut.png',samples[0]],['chelsea.png',samples[1]],['again.png',samples[0]]]) {
     const n=await action('createUpload',{parent:-1,name,size:sample.length});
     const part=await page.request.post(url+'/api/part?id='+n.id+'&offset=0',{headers,data:sample});
@@ -76,14 +78,18 @@ const errors=[];
     const saved=await action('finishUpload',{id:n.id});
     await action('saveUpload',{id:n.id,rev:saved.rev});
   }
-  // An interrupted worker should produce an explicit retry, not an endless loop.
-  await page.evaluate(()=>{
-    const original=DriveVision.faces;
-    DriveVision.faces=async()=>{DriveVision.faces=original;throw Error('模拟一次解码失败')};
-  });
-  await page.locator('.sidebar .nav-item').filter({hasText:'任务与记录'}).click();
-  await page.getByText('模拟一次解码失败').waitFor({timeout:90000});
-  await btn('重试失败项').click();
+  // The browser never dispatches work or fetches the model. Wait for all
+  // results while the application isn't loaded in any tab.
+  const end=Date.now()+90000;
+  for(;;){
+    const all=(await state()).nodes;
+    const status=all.flatMap(n=>Object.values(n.photo.index));
+    assert(!status.includes('error'),JSON.stringify(all.map(n=>n.photo.errors)));
+    if(status.every(s=>s==='ready'))break;
+    assert(Date.now()<end,JSON.stringify(status));
+    await page.waitForTimeout(300)
+  }
+  await page.goto(url+'/#tasks/0');
   await page.waitForFunction(()=>document.querySelector('.photo-ops')?.textContent.includes('待处理 0 · 失败 0'),
     null,{timeout:90000});
   const nodes=(await state()).nodes;

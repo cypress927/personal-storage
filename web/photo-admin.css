@@ -19,3 +19,5 @@
 .photo-ops details > * + * { display: block; margin-top: 12px }
 .photo-ops summary { color: var(--teal); font-weight: 600 }
 .photo-ops dialog > form > * { flex-shrink: 0 }
+
+.photo-ops .model-download { display:block; width:100%; margin-top:8px; accent-color:var(--teal) }

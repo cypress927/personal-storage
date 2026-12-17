@@ -64,8 +64,8 @@ pub fn state(c: &Connection, root: &Path) -> Result<Value> {
     let mut indexed = 0_i64;
     for engine in ["documents", "ocr"] {
         let (count, bytes): (i64, i64) = c.query_row(
-            "SELECT count(*),coalesce(sum(length(CAST(body AS blob))),0)
-            FROM content_index WHERE (kind='ocr')=?",
+            "SELECT count(*),coalesce(sum(length(CAST(body AS blob))+coalesce(length(layout),0)),0)
+            FROM content_index LEFT JOIN ocr_layout USING(uid,object,kind) WHERE (kind='ocr')=?",
             [engine == "ocr"],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
@@ -126,6 +126,7 @@ pub fn command(c: &Connection, root: &Path, uid: i64, a: &str, v: &Value) -> Res
                         continue;
                     }
                     if v[k].as_bool() != Some(setting(c, k, "true")? == "true") {
+                        background::rescan(c)?;
                         search::advance_epoch(c)?
                     }
                 }

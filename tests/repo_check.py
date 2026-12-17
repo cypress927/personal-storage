@@ -1,5 +1,7 @@
 """Exercise a private copy of repo.py. Never invokes Cargo or the real clean."""
 import base64
+import hashlib
+import json
 from contextlib import redirect_stdout
 import importlib.util
 import io
@@ -75,7 +77,7 @@ class RepositoryTests(unittest.TestCase):
             finally:
                 if compiler is None:
                     run.assert_not_called()
-                elif args[0] == "verify":
+                elif args and args[0] == "verify":
                     run.assert_called()
                 else:
                     run.assert_called_once()
@@ -107,6 +109,115 @@ class RepositoryTests(unittest.TestCase):
             self.assertEqual(self.invoke("clean"), 0)
             self.assertFalse(self.repo.TARGET.exists())
             self.assertFalse(self.output.exists())
+
+    def test_menu_cancel_and_help_do_not_clean(self):
+        write(self.stale)
+        write(self.output)
+        with patch("builtins.input", side_effect=["?", "1", "2", "0", "11", "0"]):
+            self.assertEqual(self.invoke(), 0)
+        self.assertEqual(self.stale.read_bytes(), b"keep")
+        self.assertEqual(self.output.read_bytes(), b"keep")
+
+    def test_interactive_build_has_same_cleanup_and_offline_flags(self):
+        write(self.stale)
+        write(self.output)
+        with patch("builtins.input", side_effect=["1", "2", "1", "0"]):
+            self.assertEqual(self.invoke(compiler=self.fake_compiler()), 0)
+        self.assertEqual(self.output.read_bytes(), b"release")
+
+    def test_interactive_models_target_and_cancel(self):
+        for keys, args in ((["1", "1", "2", "1"], ["models", "verify", "clip", "--dist"]),
+                           (["2", "2", "1", "1"], ["models", "install", "faces"]),
+                           (["1", "2", "3", "0"], [])):
+            with patch("builtins.input", side_effect=keys), redirect_stdout(io.StringIO()):
+                self.assertEqual(self.repo.plan(["models"]), args)
+
+    def test_offline_model_installation_verifies_every_file_before_replacement(self):
+        tool = write(self.root / "tools/models.py", (REPO / "tools/models.py").read_bytes())
+        write(tool.with_name("model-sources.json"), b"{}")
+        good = hashlib.sha256(b"good").hexdigest()
+        resources = [{"name": name, "pack": "faces", "sha256": good, "size": 4}
+                     for name in ("first", "second")]
+        write(tool.with_name("models.json"), json.dumps(resources).encode())
+        dest = self.repo.DIST / "models"
+        self.protected.append(write(dest / "unrelated"))
+        current = write(dest / "first", b"old!")
+        source = self.root / "models"
+        self.protected.append(write(source / "unrelated"))
+        write(source / "first", b"good")
+        bad = write(source / "second", b"bad!")
+        cmd = [sys.executable, "-B", str(tool), "install", "faces", "--dist", "--from-dir", str(source)]
+        failed = subprocess.run(cmd, cwd=self.scratch, capture_output=True)
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertEqual(current.read_bytes(), b"old!")
+        self.assertFalse((dest / "second").exists())
+        bad.write_bytes(b"good")
+        for _ in range(2):
+            subprocess.run(cmd, cwd=self.scratch, capture_output=True, check=True)
+            self.assertEqual(current.read_bytes(), b"good")
+            self.assertEqual((dest / "second").read_bytes(), b"good")
+        self.assertFalse(any(self.repo.WORK.glob("models-*")))
+
+    def test_clean_cache_preserves_build_data_models_and_work(self):
+        registry = self.protected.pop(2)
+        archive = write(self.repo.WORK / "cargo/.rusty_v8/archive")
+        self.protected.extend(write(p) for p in (
+            self.output, self.stale, self.repo.DIST / "models/clip.onnx", self.root / "models/vocab.txt",
+            self.repo.WORK / "home/Library/Preferences/sample", self.repo.WORK / "cargo/config.toml"))
+        guard = write(registry.parent / "data/state/drive.sqlite3")
+        with self.assertRaises(ValueError):
+            self.invoke("clean-cache")
+        self.assertEqual(guard.read_bytes(), b"keep")
+        self.assertEqual(archive.read_bytes(), b"keep")
+        shutil.rmtree(guard.parent.parent)
+        for _ in range(2):
+            self.assertEqual(self.invoke("clean-cache"), 0)
+            self.assertFalse(registry.exists())
+            self.assertFalse(archive.exists())
+
+    def test_dev_cargo_reuses_verified_archive_even_offline(self):
+        write(self.output)
+        cmd = ["cargo", "clippy", "--offline", "--", "-D", "warnings"]
+        with patch.object(self.repo, "prepare_runtime") as prepare, \
+             patch.object(self.repo.subprocess, "run") as run:
+            run.return_value.returncode = 0
+            self.assertEqual(self.repo.development_cargo(cmd), 0)
+            env = run.call_args.kwargs["env"]
+            prepare.assert_called_once_with(env, True)
+            self.assertEqual(run.call_args.args[0], cmd)
+        self.assertEqual(self.output.read_bytes(), b"keep")
+
+    def test_v8_link_asset_and_pinned_cache(self):
+        write(self.root / "Cargo.lock", b'[[package]]\nname = "v8"\nversion = "1"\n')
+        name = "librusty_v8_release_aarch64-apple-darwin.a.gz"
+        digest = hashlib.sha256(b"valid").hexdigest()
+        write(self.root / "tools/v8.json", json.dumps(
+            {"version": "1", "assets": {name: {"size": 5, "sha256": digest}}}).encode())
+        env = self.repo.build_environment()
+        with patch.object(self.repo, "host_target", return_value="aarch64-apple-darwin"), \
+             patch.object(self.repo, "urlopen") as download:
+            archive = write(self.repo.WORK / "cargo/.rusty_v8" / ("v1-" + name), b"wrong")
+            with self.assertRaises(ValueError):
+                self.repo.prepare_runtime(env, True)
+            download.assert_not_called()
+            for body in (b"other", b"longer", b"valid"):
+                response = io.BytesIO(body)
+                response.geturl = lambda: "https://github.com/"
+                download.return_value = response
+                if body == b"valid":
+                    self.repo.prepare_runtime(env, False)
+                else:
+                    with self.assertRaises(ValueError):
+                        self.repo.prepare_runtime(env, False)
+                    self.assertEqual(archive.read_bytes(), b"wrong")
+                self.assertEqual(list((self.repo.WORK / "tmp").iterdir()), [])
+            download.reset_mock()
+            self.repo.prepare_runtime(env, True)
+            self.assertEqual(Path(env["RUSTY_V8_ARCHIVE"]), archive)
+            self.assertEqual(archive.read_bytes(), b"valid")
+            download.assert_not_called()
+        with self.assertRaises(ValueError):
+            self.repo.runtime_asset("unsupported")
 
     def test_busy_repository_refuses_to_clean_or_build(self):
         write(self.stale)

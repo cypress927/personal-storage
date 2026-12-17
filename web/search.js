@@ -120,50 +120,128 @@
     }
   };
 
-  let worker=null,library=null;
-  const stopOCR=()=>{if(worker){worker.terminate();worker=null}};
-  function loadEngine(){
-    if(!library)library=new Promise((resolve,reject)=>{
-      const script=document.createElement('script');
-      script.src='/ocr/tesseract.min.js';
-      script.onload=resolve;
-      script.onerror=()=>{library=null;reject(new Error('无法加载本机文字识别引擎'))};
-      document.head.appendChild(script);
-    });
-    return library;
-  }
-  async function recognize(file){
-    if(file.size>32*1024*1024)throw new Error('图片超过 32 MiB 的识别上限');
-    const res=await fetch('/api/download?version='+file.current,{cache:'no-store'});
-    if(!res.ok)throw new Error('无法读取当前图片');
-    const bitmap=await createImageBitmap(await res.blob());
-    const canvas=document.createElement('canvas');
-    try{
-      const scale=Math.min(1,3200/Math.max(bitmap.width,bitmap.height));
-      canvas.width=Math.max(1,Math.round(bitmap.width*scale));
-      canvas.height=Math.max(1,Math.round(bitmap.height*scale));
-      const ctx=canvas.getContext('2d');
-      ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height);
-      ctx.drawImage(bitmap,0,0,canvas.width,canvas.height);
-    }finally{bitmap.close()}
-    await loadEngine();
-    if(!worker){
-      const path=location.origin+'/ocr/';
-      worker=await Tesseract.createWorker(['chi_sim','eng'],1,{
-        langPath:path,corePath:path+'tesseract-core-lstm.wasm.js',workerPath:path+'worker.min.js',
-        workerBlobURL:false,cacheMethod:'none',gzip:true,errorHandler:()=>{}
-      });
-      await worker.setParameters({tessedit_pageseg_mode:'11'});
-    }
-    const result=await worker.recognize(canvas);
-    const text=result.data.text.replace(/(\p{Script=Han})[ \t]+(?=\p{Script=Han})/gu,'$1').trim();
-    if(new TextEncoder().encode(text).length>524288)throw new Error('图片文字超过 512 KiB');
-    return text;
-  }
+  // A preview can outlive the search page (notably when opening Photos).
+  // Attach a hit only to the owner, item and immutable version that matched.
+  window.validPreviewHit=(drive,f,hit)=>(
+    f&&!f.trash&&f.id===hit?.id&&f.current===hit.version&&drive.user?.id===hit.owner&&
+    drive.s.settings[hit.engine]&&drive.s.indexEpoch===hit.epoch&&drive.map[f.id]?.current===hit.version&&
+    !drive.map[f.id].trash&&drive.map[f.id].engine===hit.engine
+  )?hit:null;
+
+  window.MatchControls={
+    props:{count:Number,index:Number,hidden:Boolean,locate:String,loading:Boolean},
+    emits:['step','locate','toggle'],
+    template:`
+      <div class="actions match-controls">
+        <strong aria-live="polite">匹配 {{index+1}} / {{count}}</strong>
+        <button type="button" :disabled="loading||count<2" @click="$emit('step',-1)">上一处</button>
+        <button type="button" :disabled="loading||count<2" @click="$emit('step',1)">下一处</button>
+        <button type="button" class="soft" :disabled="loading" @click="$emit('locate')">{{locate}}</button>
+        <button type="button" class="link" :disabled="loading" @click="$emit('toggle')">{{hidden?'显示高亮':'隐藏高亮'}}</button>
+      </div>`
+  };
+
+  // The overlay and bitmap use the SAME transformed rectangle. This keeps
+  // the OCR coordinates independent of letterboxing, zoom and rotation.
+  const SearchImage={
+    components:{MatchControls:window.MatchControls},
+    props:{src:String,alt:String,hit:Object,preview:Boolean,photo:Boolean},
+    emits:['error','interact'],
+    data:()=>({natural:null,viewport:null,observer:null,zoom:1,rotation:0,hidden:false,index:0,failed:false}),
+    computed:{
+      boxes(){return this.hit?.boxes||[]},
+      layout(){
+        if(!this.natural||!this.viewport)return null;
+        const swap=this.rotation%180!==0,[w,h]=this.natural,[vw,vh]=this.viewport;
+        const fit=Math.min(vw/(swap?h:w),vh/(swap?w:h),this.preview&&!this.photo?1:Infinity);
+        const width=w*fit*this.zoom,height=h*fit*this.zoom;
+        return {
+          frame:{width:(swap?height:width)+'px',height:(swap?width:height)+'px'},
+          image:{width:width+'px',height:height+'px',transform:'translate(-50%,-50%) rotate('+this.rotation+'deg)'}
+        }
+      }
+    },
+    watch:{
+      layout(){if(this.preview&&this.zoom>1)this.center()},
+      hit(){this.index=0;this.hidden=false}
+    },
+    beforeUnmount(){this.observer?.disconnect()},
+    methods:{
+      ready(e){
+        this.natural=[e.target.naturalWidth,e.target.naturalHeight];
+        const box=this.$refs.viewport;
+        const measure=()=>{
+          const pad=this.preview?28:0;
+          this.viewport=[Math.max(1,box.clientWidth-pad),Math.max(1,box.clientHeight-pad)]
+        };
+        measure();
+        this.observer?.disconnect();
+        this.observer=Vue.markRaw(new ResizeObserver(measure));
+        this.observer.observe(box)
+      },
+      position([x,y,w,h]){
+        return {left:x*100+'%',top:y*100+'%',width:w*100+'%',height:h*100+'%'}
+      },
+      center(reveal=false){
+        this.$nextTick(()=>{
+          const view=this.$refs.viewport;
+          const mark=view?.querySelector('.ocr-current');
+          if(!mark)return;
+          if(reveal)view.scrollIntoView({block:'nearest'});
+          const area=view.getBoundingClientRect(),box=mark.getBoundingClientRect();
+          view.scrollLeft+=box.left+box.width/2-area.left-view.clientWidth/2;
+          view.scrollTop+=box.top+box.height/2-area.top-view.clientHeight/2
+        })
+      },
+      step(by){
+        this.hidden=false;
+        this.index=(this.index+by+this.boxes.length)%this.boxes.length;
+        this.center(true)
+      },
+      locate(){
+        this.hidden=false;
+        const [,,w,h]=this.boxes[this.index];
+        const frame=this.layout.frame,swap=this.rotation%180!==0;
+        const scale=Math.min(this.viewport[0]/(parseFloat(frame.width)*(swap?h:w)),
+          this.viewport[1]/(parseFloat(frame.height)*(swap?w:h)));
+        this.zoom=Math.min(8,Math.max(1,scale*this.zoom*.72));
+        this.center(true)
+      }
+    },
+    template:`
+      <template v-if="preview&&!failed">
+        <div class="actions match-zoom" @click="$emit('interact')">
+          <button type="button" @click="zoom=Math.max(0.25,zoom/1.25)" :disabled="zoom<=0.25">缩小</button>
+          <span>{{Math.round(100*zoom)}}%</span>
+          <button type="button" @click="zoom=Math.min(8,zoom*1.25)" :disabled="zoom>=8">放大</button>
+          <button type="button" @click="rotation=(rotation+270)%360">左转</button>
+          <button type="button" @click="rotation=(rotation+90)%360">右转</button>
+          <button type="button" @click="rotation=0;zoom=1" class="link">适应窗口</button>
+        </div>
+        <match-controls v-if="boxes.length" :count="boxes.length" :index="index" :loading="!layout"
+          :hidden="hidden" locate="定位放大" @click="$emit('interact')"
+          @step="step" @toggle="hidden=!hidden" @locate="locate"></match-controls>
+        <small v-else-if="hit&&!boxes.length" class="muted">图片文字已匹配，但暂无可靠的文字位置。{{hit.snippet}}</small>
+      </template>
+      <div ref="viewport" class="match-viewport" :class="{'portable-canvas':preview,'ph-frame':photo,'match-thumb':!preview}">
+        <span v-if="failed" role="status">{{preview?'图片加载失败，请下载原件后查看。':'无法预览'}}</span>
+        <div v-else class="match-frame" :style="layout?.frame">
+          <img :src="src" :alt="alt" :style="layout?.image||{visibility:'hidden'}" :loading="preview?'eager':'lazy'"
+            @load="ready" @error="failed=true;$emit('error')">
+          <span v-if="layout&&boxes.length&&!hidden" class="ocr-layer" :style="layout.image" aria-hidden="true">
+            <span v-for="(box,i) in boxes" :key="i" :style="position(box)" class="ocr-region"
+              :class="{'ocr-current':preview&&index===i}"></span>
+          </span>
+        </div>
+      </div>`
+  };
+  window.SearchImage=SearchImage;
 
   window.DriveSearch={
-    data:()=>({filter:null,editingFilters:false,searchSeq:0,searchDelay:null,searchBusy:false,searchError:'',
-      matches:{},words:[],indexBusy:0,indexPaused:'',indexTimer:null,indexChanged:false}),
+    components:{SearchImage},
+    data:()=>({previewHits:{},hitCriteria:'',
+      filter:null,editingFilters:false,searchSeq:0,searchDelay:null,searchBusy:false,searchError:'',
+      matches:{},words:[],indexChanged:false}),
     computed:{
       searching(){return !!this.query.trim()||!!this.filter||this.explicitSearch},
       criteria(){return this.searching?JSON.stringify([this.query.trim(),this.filter,this.scopeId,this.spaceScope,this.albumScope,this.lifeScope]):''},
@@ -179,6 +257,10 @@
       },
     },
     methods:{
+      previewHit(f){
+        if(!this.searching||this.hitCriteria!==this.criteria)return null;
+        return window.validPreviewHit(this,f,this.previewHits[f.id])
+      },
       startFilter(){this.editingFilters=true;this.$nextTick(()=>openDriveDialog(this.$refs.filterBox))},
       closeFilter(){this.$refs.filterBox?.close();this.editingFilters=false},
       applyFilter(tree){this.closeFilter();this.filter=tree;this.searchChange();if(this.hasStateFilter)this.lifeScope='all'},
@@ -192,7 +274,7 @@
         clearTimeout(this.searchDelay);
         const seq=++this.searchSeq;
         this.searchError='';this.indexChanged=false;
-        if(!this.searching||!this.user){this.matches={};this.words=[];this.searchBusy=false;return}
+        if(!this.searching||!this.user){this.matches={};this.previewHits={};this.words=[];this.searchBusy=false;return}
         this.searchBusy=true;
         this.searchDelay=setTimeout(()=>this.findMatches(seq),delay);
       },
@@ -207,7 +289,7 @@
           const {terms,words,matches}=compile(this.query.trim(),this.filter,this,embeddings);
           const data=terms.length&&(this.s.settings.documents||this.s.settings.ocr)?await request('/api/search',{terms,trash:this.lifeScope!=='active'}):[];
           if(seq!==this.searchSeq)return;
-          const content=new Map(data.map(x=>[x.id,x])),result={};
+          const content=new Map(data.map(x=>[x.id,x])),result={},locations={};
           for(const f of this.s.nodes){
             if(f.trash&&f.trash!==f.id)continue;
             if(this.lifeScope!=='all'&&!!f.trash!==(this.lifeScope==='trash'))continue;
@@ -215,11 +297,18 @@
             if(this.albumScope&&!f.photo?.albums.includes(this.albumScope))continue;
             if(this.scopeId&&!this.ancestors(f.parent).some(p=>p.id===this.scopeId))continue;
             const c=content.get(f.id),out={};
-            if(matches({...f,path:this.pathOf(f.parent)},c?.version===f.current?c:null,out)===true)result[f.id]=out;
+            if(matches({...f,path:this.pathOf(f.parent)},c?.version===f.current?c:null,out)!==true)continue;
+            result[f.id]=out;
+            if(out.content&&!f.trash){
+              const matched=c.hits.map(i=>terms[i]).filter(t=>t?.highlight);
+              if(matched.length)locations[f.id]=Vue.markRaw({owner:this.user.id,id:f.id,version:f.current,
+                engine:f.engine,epoch:this.s.indexEpoch,terms:matched,boxes:c.boxes||[],snippet:c.snippet})
+            }
           }
+          this.previewHits=locations;this.hitCriteria=this.criteria;
           this.matches=result;this.words=words;
           this.selection=this.selection.filter(id=>result[id]);
-        }catch(e){if(seq===this.searchSeq){this.searchError=e.message;this.matches={}}}
+        }catch(e){if(seq===this.searchSeq){this.searchError=e.message;this.matches={};this.previewHits={}}}
         finally{if(seq===this.searchSeq)this.searchBusy=false}
       },
       showLocation(f){
@@ -235,49 +324,6 @@
           });
         });
       },
-      queueIndex(){
-        clearTimeout(this.indexTimer);
-        if(!this.user||this.indexBusy||this.indexPaused)return;
-        if(!this.toIndex.length){stopOCR();return}
-        this.indexTimer=setTimeout(()=>this.indexOne(this.toIndex[0]),100);
-      },
-      async indexOne(f,retry=false){
-        if(!f||this.indexBusy)return;
-        const epoch=this.s.indexEpoch;
-        const v={id:f.id,version:f.current,name:f.name,epoch,retry};
-        this.indexBusy=f.id;this.indexPaused='';
-        try{
-          if(f.engine==='ocr'){
-            let timer;
-            try{
-              v.text=await Promise.race([recognize(f),new Promise((_,reject)=>{
-                timer=setTimeout(()=>reject(new Error('识别超时，请重试')),90000)
-              })]);
-            }catch(e){stopOCR();v.failure=e.message||'无法识别图片，请检查文件格式'}
-            finally{clearTimeout(timer)}
-          }
-          const result=await request('/api/index',v);
-          const current=this.map[f.id];
-          if(current?.current===v.version&&current.name===v.name&&this.s.indexEpoch===epoch){
-            current.index=result.error?'failed':'ready';current.indexError=result.error;
-            if(this.searching){
-              if(this.selection.length||this.mode||this.editingFilters||this.rows.length||this.searchBusy){
-                this.indexChanged=true;
-              } else if(!this.toIndex.length)this.scheduleSearch();
-              else this.indexChanged=true;
-            }
-            if(retry)this.feedback(result.error?'未能提取文字':'已更新文字索引',f.name);
-          }
-        }catch(e){
-          if(this.s.indexEpoch===epoch&&this.map[f.id]?.current===v.version&&this.map[f.id].name===f.name)
-            this.indexPaused=e.message;
-        }finally{
-          this.indexBusy=0;
-          if(this.indexPaused||!this.toIndex.length)stopOCR();
-          this.queueIndex();
-        }
-      },
-      async retryIndex(){this.indexPaused='';await this.refresh()},
     }
   };
 })();

@@ -2,8 +2,11 @@
 """Local, native builds of cloud-drive. Requires Python 3.9+ and Cargo."""
 
 import argparse
+import hashlib
+import json
 import os
 from pathlib import Path
+import platform
 import re
 import runpy
 import shutil
@@ -11,6 +14,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+from urllib.request import urlopen
 
 
 ROOT = Path(__file__).resolve().parent
@@ -18,6 +22,8 @@ WORK = ROOT / ".work"
 TARGET = WORK / "target"
 DIST = ROOT / "dist"
 PROGRAM = "cloud-drive.exe" if os.name == "nt" else "cloud-drive"
+PYTHON = "py -3" if os.name == "nt" else "python3"
+REPO = PYTHON + " repo.py"
 
 
 def validate(path, directory):
@@ -83,6 +89,30 @@ def clean():
     print("已清理编译产物，保留运行数据和依赖缓存。", flush=True)
 
 
+def clean_cache():
+    """Only remove the two managed dependency caches. Keep tool settings and test fixtures."""
+    cargo = WORK / "cargo"
+    paths = []
+    if validate(cargo, True):
+        for folder in (cargo / "registry", cargo / ".rusty_v8"):
+            if not validate(folder, True):
+                continue
+            paths.append(folder)
+            def stop(error):
+                raise error
+            for parent, dirs, files in os.walk(folder, onerror=stop):
+                names = {name.casefold() for name in dirs}
+                if Path(parent).name.casefold() == "data" and names & {"state", "objects", "staging", "backups"}:
+                    raise ValueError(f"缓存目录内有运行数据，已停止清理 {parent}")
+                for name in dirs:
+                    validate(Path(parent) / name, True)
+                for name in files:
+                    validate(Path(parent) / name, False)
+    for path in paths:
+        shutil.rmtree(path)
+    print("已清理 Cargo 仓库缓存和 V8 静态库缓存，保留编译产物、运行数据和照片模型。")
+
+
 def build_environment():
     home, cache, temp = WORK / "home", WORK / "cache", WORK / "tmp"
     for path in (home, cache, temp, WORK / "cargo", cache / "clang"):
@@ -111,6 +141,92 @@ def build_environment():
     return env
 
 
+def host_target(env):
+    rust = subprocess.run(["rustc", "-vV"], cwd=ROOT, env=env, text=True,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    target = re.search(r"^host: ([A-Za-z0-9_-]+)$", rust.stdout, re.M)
+    if rust.returncode or not target:
+        raise ValueError("无法确定 Rust 主机平台，请检查稳定版 Rust 和 rustc -vV")
+    return target[1]
+
+
+def runtime_asset(target):
+    name = (f"rusty_v8_release_{target}.lib.gz" if "windows" in target
+            else f"librusty_v8_release_{target}.a.gz")
+    data = json.loads((ROOT / "tools/v8.json").read_text(encoding="utf-8"))
+    asset = data["assets"].get(name)
+    if not asset:
+        raise ValueError(f"当前版本没有适用于 {target} 的预编译 V8，请查看 docs/构建.md")
+    return data["version"], name, asset["size"], asset["sha256"]
+
+
+def verified_archive(path, size, digest):
+    if not validate(path, False) or path.stat().st_size != size:
+        return False
+    h = hashlib.sha256()
+    with path.open("rb") as file:
+        for block in iter(lambda: file.read(1024 * 1024), b""):
+            h.update(block)
+    return h.hexdigest() == digest
+
+
+def prepare_runtime(env, offline):
+    # cargo fetch only obtains the crate. The V8 build script separately downloads
+    # an archive into target, which clean deletes. Pin a verified copy outside target.
+    lockfile = ROOT / "Cargo.lock"
+    if not lockfile.is_file():
+        return  # Cargo --locked will report the missing lockfile.
+    v8 = re.search(r'^name = "v8"\nversion = "([^"]+)"$', lockfile.read_text(encoding="utf-8"), re.M)
+    if not v8:
+        return
+    version, name, size, digest = runtime_asset(host_target(env))
+    if version != v8[1]:
+        raise ValueError("V8 版本与 Cargo.lock 不一致，请同步 tools/v8.json 的版本和校验值")
+    cache = WORK / "cargo/.rusty_v8"
+    ensure(cache)
+    dest = cache / f"v{version}-{name}"
+    if not verified_archive(dest, size, digest):
+        if offline:
+            raise ValueError(f"缺少或损坏的 V8 缓存 {dest}，联网后执行 {REPO} fetch")
+        url = f"https://github.com/denoland/rusty_v8/releases/download/v{version}/{name}"
+        print(f"正在获取 V8 {version} 静态库 · {name} · {size/1e6:.1f} MB", flush=True)
+        with tempfile.NamedTemporaryFile(dir=WORK / "tmp", delete=False) as out:
+            staging = Path(out.name)
+        try:
+            with urlopen(url, timeout=90) as response, staging.open("wb") as file:
+                if not response.geturl().startswith("https://"):
+                    raise ValueError("V8 下载需要 HTTPS")
+                for block in iter(lambda: response.read(1024 * 1024), b""):
+                    if file.tell() + len(block) > size:
+                        raise ValueError("V8 下载超过清单大小，请重试")
+                    file.write(block)
+            if not verified_archive(staging, size, digest):
+                raise ValueError("V8 长度或 SHA-256 校验失败，请重新获取依赖")
+            os.replace(staging, dest)
+        finally:
+            staging.unlink(missing_ok=True)
+    for key in ("RUSTY_V8_MIRROR", "RUSTY_V8_SRC_BINDING_PATH", "V8_FROM_SOURCE", "V8_FORCE_DEBUG"):
+        env.pop(key, None)
+    env["RUSTY_V8_ARCHIVE"] = str(dest)
+    print(f"V8 静态库校验通过 · {dest}", flush=True)
+
+
+def development_cargo(command):
+    """Keep the Unix development shortcut on the same verified V8 cache."""
+    ensure(WORK)
+    guard = WORK / "repo.lock"
+    validate(guard, False)
+    with guard.open("a+b") as handle:
+        lock(handle)
+        validate(TARGET, True)
+        env = build_environment()
+        options = command[:command.index("--")] if "--" in command else command
+        offline = ("--offline" in options or "--frozen" in options
+                   or env.get("CARGO_NET_OFFLINE", "").lower() in ("true", "1"))
+        prepare_runtime(env, offline)
+        return subprocess.run(command, cwd=ROOT, env=env).returncode
+
+
 def publish(profile):
     ensure(DIST)
     binary = TARGET / profile / PROGRAM
@@ -126,6 +242,7 @@ def publish(profile):
     finally:
         staging.unlink(missing_ok=True)
     print(f"已构建 {DIST / PROGRAM}")
+    guide()
 
 
 def docs(check):
@@ -168,6 +285,7 @@ def verify(args):
     docs(check=True)
     clean()
     env = build_environment()
+    prepare_runtime(env, args.offline)
     env["PROFILE"] = "release"
     locked = ["--locked"] + (["--offline"] if args.offline else [])
     commands = [
@@ -178,7 +296,8 @@ def verify(args):
         ["cargo", "test", "--release", *locked],
     ]
     commands.extend([sys.executable, "-B", f"tests/{name}.py"]
-                    for name in ("smoke", "library", "collections_check", "photos", "live", "ops"))
+                    for name in ("smoke", "library", "collections_check", "photos", "live", "ops",
+                                 "jobs", "background", "models_check"))
     if args.ui:
         commands.append(["node", "tests/ui.cjs"])
     for cmd in commands:
@@ -190,10 +309,57 @@ def verify(args):
     return 0
 
 
-def main():
+def guide():
+    startup = r".\dist\cloud-drive.exe" if os.name == "nt" else "./dist/cloud-drive"
+    print(f"""
+运行与部署
+  1. 在仓库根目录运行 {startup}
+     程序位于 {DIST / PROGRAM}
+  2. 浏览器打开 http://127.0.0.1:7878/，首次使用先创建管理员。
+     若端口占用，在启动命令后添加 --port 7879，访问地址也改为 7879。
+  3. 运行数据 {DIST / 'data'}
+     可选模型 {DIST / 'models'}，管理员 → 照片索引 → 照片分析模型 可下载。
+  4. 在运行窗口按 Ctrl+C，等待“已安全停止”后再复制或移动。
+
+程序总是读取自身旁边的 data/ 和 models/。运行仓库根目录与 dist/ 的程序
+会打开不同的实例。已有网盘升级前请备份并停机，确认版本兼容后，只替换
+原运行目录中的程序，保留原数据及模型。请勿从 .work/target/ 启动。
+清理编译产物运行 {REPO} clean，另清理依赖缓存运行 {REPO} clean-cache。
+两项操作均保留 dist/data/ 及 dist/models/。详细步骤见 docs/构建.md。""")
+
+
+def doctor():
+    env = build_environment()
+    print(f"主机 {platform.system()} {platform.machine()} · Python {platform.python_version()}")
+    print("构建需要 Python 3.9+、近期稳定版 Rust 和本机 C/C++ 工具链。")
+    available = sys.version_info >= (3, 9)
+    for name in ("rustc", "cargo", "rustfmt", "cargo-clippy", "node"):
+        found = shutil.which(name, path=env["PATH"])
+        print(f"  {name:<15} {found or '未找到'}")
+        if name in ("rustc", "cargo") and not found:
+            available = False
+    print("  rustfmt 和 Clippy 用于完整验证，Node、Playwright 和浏览器仅用于界面测试。")
+    print("  Windows 请安装 Rust MSVC 工具链、Visual Studio C++ 生成工具和 Windows SDK。"
+          if os.name == "nt" else "  macOS 需 Xcode 命令行工具，Linux 需 C/C++ 编译器和开发头文件。")
+    if available:
+        target = host_target(env)
+        version, name, size, _ = runtime_asset(target)
+        print(f"  原生目标 {target} · V8 {version} · {name} · {size/1e6:.1f} MB")
+        print("已找到基础工具。使用“检查编译目标”验证编译器及依赖能否工作。")
+    return 0 if available else 1
+
+
+def parse(argv):
     parser = argparse.ArgumentParser(description="云盘仓库工具，build 总是先运行 clean")
     actions = parser.add_subparsers(dest="action", required=True)
     actions.add_parser("clean", help="只清理编译产物")
+    actions.add_parser("clean-cache", help="仅移除托管的 Cargo 仓库缓存与 V8 静态库缓存")
+    actions.add_parser("guide", help="查看启动、停机、清理和升级说明")
+    actions.add_parser("doctor", help="检查本机构建环境")
+    model = actions.add_parser("models", help="安装或校验固定照片模型")
+    model.add_argument("command", choices=("install", "verify"))
+    model.add_argument("pack", choices=("faces", "clip", "all"), nargs="?", default="all")
+    model.add_argument("--dist", action="store_true", help="选择 dist/models 而非根目录 models")
     document = actions.add_parser("docs", help="从设计文档和插图生成离线 HTML")
     document.add_argument("--check", action="store_true", help="只核对版本与文档，不更新文件")
     for name, title in (("build", "清理并构建"), ("test", "运行 Rust 测试"),
@@ -206,12 +372,29 @@ def main():
             command.add_argument("--debug", action="store_true", help="构建调试版")
         if name == "verify":
             command.add_argument("--ui", action="store_true", help="同时运行 Playwright 浏览器回归")
-    args = parser.parse_args()
+    return parser.parse_args(argv)
+
+
+def execute(argv):
+    args = parse(argv)
+    if args.action == "guide":
+        guide()
+        return 0
     ensure(WORK)
     guard = WORK / "repo.lock"
     validate(guard, False)
     with guard.open("a+b") as handle:
         lock(handle)
+        if args.action == "doctor":
+            return doctor()
+        if args.action == "clean-cache":
+            clean_cache()
+            return 0
+        if args.action == "models":
+            cmd = [sys.executable, "-B", "tools/models.py", args.command, args.pack]
+            if args.dist:
+                cmd.append("--dist")
+            return subprocess.run(cmd, cwd=ROOT, env=build_environment()).returncode
         if args.action == "docs":
             docs(args.check)
             return 0
@@ -229,15 +412,147 @@ def main():
             cmd.append("--release")
         if args.action == "check":
             cmd.append("--all-targets")
-        result = subprocess.run(cmd, cwd=ROOT, env=build_environment())
+        env = build_environment()
+        prepare_runtime(env, getattr(args, "offline", False))
+        result = subprocess.run(cmd, cwd=ROOT, env=env)
         if result.returncode == 0 and args.action == "build":
             publish("debug" if args.debug else "release")
+        elif result.returncode == 0 and args.action == "fetch":
+            print(f"依赖已缓存，可以运行 {REPO} build --offline")
         return result.returncode
+
+
+MENU = {
+    "1": ("构建发布版（推荐）", ["build"]),
+    "2": ("构建调试版", ["build", "--debug"]),
+    "3": ("检查开发环境", ["doctor"]),
+    "4": ("获取离线构建依赖", ["fetch"]),
+    "5": ("运行 Rust 测试", ["test"]),
+    "6": ("完整验证并构建发布版", ["verify"]),
+    "7": ("清理编译产物", ["clean"]),
+    "8": ("清理依赖缓存", ["clean-cache"]),
+    "9": ("安装或校验照片模型", ["models"]),
+    "10": ("更新或检查离线文档", ["docs"]),
+    "11": ("启动、停机、升级与清理说明", ["guide"]),
+    "12": ("检查编译目标", ["check"]),
+}
+
+
+def choose(prompt, choices):
+    print(prompt)
+    for key, title in choices.items():
+        print(f"  {key:>2}. {title}")
+    print("   0. 返回")
+    while True:
+        key = input("请选择 [0] > ").strip() or "0"
+        if key in choices or key == "0":
+            return key
+        print("请输入列出的编号，输入 0 返回。")
+
+
+def plan(argv):
+    args = list(argv)
+    action = args[0]
+    if action in ("doctor", "guide"):
+        return args
+    if action == "models":
+        where = choose("请选择正在运行的程序位置。安装后在对应实例的管理员页面刷新模型状态。",
+                       {"1": str(DIST / PROGRAM), "2": str(ROOT / PROGRAM)})
+        if where == "0":
+            return []
+        command = choose("在线安装只补齐缺失或损坏的资源，安装不会自动开启分析。",
+                         {"1": "校验本地文件（离线）", "2": "联网下载并校验"})
+        if command == "0":
+            return []
+        pack = choose("选择固定模型包", {"1": "人脸 · 7.41 MB", "2": "中文图文 · 202.23 MB",
+                                        "3": "全部 · 209.64 MB"})
+        if pack == "0":
+            return []
+        args.extend(["verify" if command == "1" else "install", {"1": "faces", "2": "clip", "3": "all"}[pack]])
+        if where == "1":
+            args.append("--dist")
+        print("模型目录", (DIST if where == "1" else ROOT) / "models")
+    elif action == "docs":
+        mode = choose("检查文档版本和离线预览", {"1": "只检查，不写入", "2": "同步 docs/网盘设计方案.html"})
+        if mode == "0":
+            return []
+        if mode == "1":
+            args.append("--check")
+    elif action == "verify":
+        scope = choose("完整验证会检查文档、编译、代码规范、Rust 和接口测试，全部通过后发布。",
+                       {"1": "完整验证", "2": "增加界面测试（需 Node、Playwright 和 Chromium）"})
+        if scope == "0":
+            return []
+        if scope == "2":
+            args.append("--ui")
+    elif action == "test":
+        print("使用 .work/ 中的测试目录，不替换 dist/ 中的程序。")
+    elif action == "check":
+        print("检查程序和测试代码能否编译，不发布可执行文件。")
+    elif action == "clean-cache":
+        print(f"将删除 {WORK / 'cargo/registry'} 和 {WORK / 'cargo/.rusty_v8'}。")
+        print("保留编译产物和运行数据。下次构建需联网，请先结束其他编译任务。")
+    elif action == "fetch":
+        print(f"准备 Cargo.lock 中的依赖及本平台的 V8 静态库，缓存于 {WORK / 'cargo'}。")
+    if action in ("build", "verify", "clean"):
+        print(f"清理范围为 {TARGET} 和 {DIST / PROGRAM}。")
+        print("请先停止正在使用这些产物的程序。保留运行数据、模型和依赖缓存。")
+        if action != "clean":
+            print(f"先清理再编译。成功发布到 {DIST / PROGRAM}，失败时旧发布程序也已删除。")
+    if action in ("build", "verify", "test", "check"):
+        network = choose("依赖模式", {"1": "允许联网补齐缺失的依赖", "2": "离线，仅使用已缓存的依赖"})
+        if network == "0":
+            return []
+        if network == "2":
+            args.append("--offline")
+    print("即将执行", REPO, *args)
+    return args if choose("确认执行？", {"1": "执行"}) == "1" else []
+
+
+def interactive():
+    manifest = (ROOT / "Cargo.toml")
+    release = re.search(r'^version\s*=\s*"([^"]+)"', manifest.read_text(encoding="utf-8"), re.M) if manifest.is_file() else None
+    while True:
+        print(f"\nPersonal Storage · {release[1] if release else '版本未知'} · 仓库工具 · {platform.system()} {platform.machine()}\n{ROOT}")
+        print("编译产物", DIST / PROGRAM, "（已存在）" if (DIST / PROGRAM).is_file() else "（尚未构建）")
+        print("首次使用建议选 3 检查环境，再选 1 构建。构建后选 11 可随时查看运行说明。")
+        for number, (title, _) in MENU.items():
+            print(f"  {number:>2}. {title}")
+        print("   0. 退出")
+        choice = input("请选择 [0] > ").strip()
+        if choice in ("", "0"):
+            return 0
+        if choice not in MENU:
+            print("请输入列出的编号。")
+            continue
+        print("\n" + MENU[choice][0])
+        args = plan(MENU[choice][1])
+        if not args:
+            print("已取消，未执行操作。")
+            continue
+        try:
+            result = execute(args)
+            print("操作完成。" if not result else f"操作未完成，退出码 {result}。请按提示修复后重试。")
+        except (OSError, ValueError) as error:
+            print(f"操作未完成，{error}")
+
+
+def main():
+    if len(sys.argv) > 1:
+        return execute(sys.argv[1:])
+    try:
+        return interactive()
+    except EOFError:
+        print(f"\n已退出。自动化调用请用 {REPO} --help 查看命令。")
+        return 0
 
 
 if __name__ == "__main__":
     try:
         sys.exit(main())
+    except KeyboardInterrupt:
+        print("\n已中断，请核对输出，必要时重新执行。", file=sys.stderr)
+        sys.exit(130)
     except (OSError, ValueError) as error:
         print(f"操作未完成，{error}", file=sys.stderr)
         sys.exit(1)

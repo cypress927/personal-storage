@@ -4,9 +4,9 @@
 
 Run a personal drive and photo library on your own computer. Keep documents in folders and browse photos by date, album, person or location. Both spaces share a quota and deduplicate identical files. You can search them together or narrow the results to one space.
 
-A single Rust executable includes SQLite, the web interface and offline OCR for English and Simplified Chinese. You can use the drive offline without installing Node.js or running a separate database server. It’s designed for personal use, with separate accounts for family members if needed.
+A single Rust executable includes SQLite, the web interface and offline OCR for English and Simplified Chinese. As long as the server is running, it keeps indexing, verifying complete uploads and processing submitted batches after you close the browser or sign out. You can use the drive offline without installing Node.js or running a separate database server. It’s designed for personal use, with separate accounts for family members if needed.
 
-[Quick start](#quick-start) · [Photos](#photo-library) · [Search](#search) · [Uploads and quota](#uploads-and-quota) · [Backup and recovery](#migration-and-recovery) · [Development](#development-and-testing)
+[Quick start](#quick-start) · [Photos](#photo-library) · [Search](#search) · [Background indexing](#background-indexing) · [Uploads and quota](#uploads-and-quota) · [Backup and recovery](#migration-and-recovery) · [Development](#development-and-testing)
 
 ![My Files with a photo selected. The details panel shows a preview, version sizes, sharing status, description and tags.](docs/screenshots/files.png)
 
@@ -14,22 +14,24 @@ The screenshots show the Simplified Chinese interface with a demo account and [s
 
 ## Quick start
 
-If you already have the executable, skip to [Running the server](#running-the-server). To build from source, install Python 3.9 or newer, a recent stable Rust toolchain with Cargo, and a C compiler. The first build fetches the dependencies pinned in `Cargo.lock`.
+If you already have the executable, skip to [Running the server](#running-the-server). To build from source, install Python 3.9 or newer, a recent stable Rust toolchain with Cargo, and a native C/C++ toolchain. The first build fetches the dependencies pinned in `Cargo.lock` and a verified V8 static library for your platform.
 
 ```sh
 git clone https://github.com/cypress927/personal-storage.git
 cd personal-storage
 ```
 
-| Platform | C toolchain | Build | Run |
+Run `python3 repo.py` or, on Windows, `py -3 repo.py` to open the interactive menu. Choose **3** to check your environment, then **1** to build a release. The menu explains what will be cleaned before you confirm and prints the output path and launch command when the build succeeds. Choose **11** for startup, shutdown, upgrade and cleanup instructions. You can also run the commands below directly.
+
+| Platform | Native toolchain | Build | Run |
 | --- | --- | --- | --- |
 | macOS | Xcode Command Line Tools | `python3 repo.py build` | `./dist/cloud-drive` |
-| Linux | C compiler and system development headers | `python3 repo.py build` | `./dist/cloud-drive` |
+| Linux | C/C++ compilers and system development headers | `python3 repo.py build` | `./dist/cloud-drive` |
 | Windows PowerShell | Rust MSVC toolchain, Visual Studio C++ Build Tools and Windows SDK | `py -3 repo.py build` | `.\dist\cloud-drive.exe` |
 
 Open [http://127.0.0.1:7878/](http://127.0.0.1:7878/) and create the administrator account. Upload a file or photo to get started. **The interface is in Simplified Chinese.** This guide includes the Chinese labels for key controls.
 
-> **Your data lives in `data/` beside the executable.** The commands above use `dist/data/`. This development version uses a new database schema. If you already have accounts on an older development build, keep the old executable and its entire data directory together and start this version in a separate directory.
+> **The server uses `data/` and `models/` beside the executable.** The commands above use `dist/data/` and `dist/models/`. For a long-term installation, copy the executable into a dedicated empty directory before starting it. This development version uses a new database schema. Keep older development builds with their original data and start this version in a separate directory.
 
 ## Running the server
 
@@ -51,7 +53,7 @@ On short screens or at high zoom, scroll through the toolbar, file list and stat
 | Edit a description | Select **Add description** (添加描述) in the details panel or use **More**. Save an empty description to clear it. Descriptions allow up to 2,000 characters and survive renames and version changes. Copies can be edited independently. |
 | Organize files | In **My Files** (我的文件), click to select and double-click or press Enter to open. On mobile, tap the row to open it. Use checkboxes for multiple items. **More** lets you rename, move, copy, favorite, tag, inspect versions or share. |
 | Upload or download | Select several files or drag them into a folder. **Upload folder** (上传文件夹) creates a new folder before receiving files. Download a folder or selection as a ZIP. |
-| Resolve a conflict | Open **Tasks & History** (任务与记录). Rename the item, choose another destination or free space, then retry. Saving a plan leaves the original in place. Bulk renames commit together. Regular moves, copies and Trash operations run item by item and keep unfinished items available. |
+| Resolve a conflict | Open **Tasks & History** (任务与记录) to find the upload, saved plan or background file task. Check the reason, rename the item, choose another destination or free space, then retry. Saving a plan leaves the original in place. |
 | Undo a change | Review the old name and location in recent activity to undo an unchanged rename or move. Restore items from **Trash** (回收站). Permanent deletion is irreversible. |
 | Update a file | Choose **Upload new version** (上传新版本) in file details. Download, restore or delete previous versions. Restoring keeps the current version in history. Share links stay pinned to the version originally shared. |
 | Control sharing | In **Manage shares**, set an access code and expiration, or pause, resume or revoke a link. Moving a member to Trash immediately revokes the link. Restoring the file leaves that link revoked. |
@@ -86,37 +88,40 @@ After searching Photos, choose **Save smart album** (保存智能相册). Open *
 - **Move** preserves favorites and share links without using additional quota. Moving a photo out of Photos removes its album memberships, people tags, metadata corrections and analysis results.
 - **Live Photos** can be exported as a ZIP containing both originals. Importing a personal export writes to My Files. Use a full backup to preserve photo relationships, manual corrections and indexes.
 
-**Photo indexes.** In **Admin → Photo indexes** (管理员 → 照片索引), location and thumbnails are enabled by default. The server generates thumbnails in memory on demand. For face grouping, scene and object recognition, and semantic search, [install the local models](docs/照片分析模型.md) and enable each feature separately. Semantic search accepts Chinese descriptions. Analysis runs locally in your browser. Check progress, pause or retry in **Tasks & History**.
-
-Turning a feature off preserves its index for reuse. To clear automatic results, turn the feature off first and confirm the separate clear action. Rebuilding recomputes the results and preserves your manual corrections. See [Photos and unified search](docs/照片空间与统一搜索.md) for details in Chinese.
+**Photo indexes.** In **Admin → Photo indexes** (管理员 → 照片索引), location and thumbnails are enabled by default. The server generates thumbnails in memory on demand. Face grouping, scene and object recognition, and semantic search each require an optional model and a separate switch. Analysis and semantic queries run on the host computer. The server never sends photos, extracted features or queries to model providers. See [Background indexing](#background-indexing) for task controls and [Photos and unified search](docs/照片空间与统一搜索.md) for details in Chinese.
 
 ### Optional local models
 
-Face grouping, scene recognition and semantic search are off by default. To install both model packs (about 210 MB) for the executable in `dist/`, run the following commands from the repository root. On Windows, replace `python3` with `py -3`.
+1. Sign in as the administrator on the host computer using its local address. Open **Admin → Photo indexes → Photo analysis models** (管理员 → 照片索引 → 照片分析模型) and choose **Download and install** (下载并安装). The two fixed packs provide face grouping (7.41 MB) and Chinese image–text matching for scenes, objects and semantic search (202.23 MB). OCR is already bundled.
+2. The host downloads from fixed sources, verifies sizes and SHA-256 hashes and installs into the running instance’s `models/` directory. You can close the browser and return to check progress, cancel a download, retry, verify or repair a pack. Restart an interrupted download manually after server shutdown.
+3. Enable the features you want. All three are off by default. Try **Advanced search → Semantic search** (高级搜索 → 语义搜索) with a Chinese phrase such as `一只猫` (“a cat”). Review suggested matches before organizing photos. The host can analyze still images from JPEG, PNG, WebP, BMP and GIF files. Your browser may display other formats such as HEIC that the host cannot analyze.
+4. To remove a pack, turn off every feature that uses it, then confirm **Remove** (移除). Photos, manual tags and existing indexes stay intact.
+
+Only a local administrator can manage model files from the web interface. You can also choose **9** in the repository menu or run these commands from the repository root for a server in `dist/`. On Windows, replace `python3` with `py -3`.
 
 ```sh
 python3 tools/models.py install all --dist
 python3 tools/models.py verify all --dist
 ```
 
-For a single pack, use `faces` or `clip` in place of `all`. Omit `--dist` if the executable is in the repository root. On an offline machine, copy the verified `models/` directory beside the executable.
-
-In **Admin → Photo indexes**, click **Refresh model status** (刷新模型状态), then enable the features you want. Your browser runs inference locally. Try **Advanced search → Semantic search** (高级搜索 → 语义搜索) with a Chinese phrase such as `一只猫` (“a cat”). Review suggested matches before organizing photos. To remove a model, turn off every feature that uses it, then choose **Remove** (移除) on the host computer.
+For a single pack, use `faces` or `clip` in place of `all`. Omit `--dist` if the executable is in the repository root. For offline installs, copy a verified `models/` directory with its licenses beside the executable or add `--from-dir models` to the install command. Click **Refresh model status** (刷新模型状态) afterward. Avoid simultaneous writes from the script and web interface. See the [model guide](docs/照片分析模型.md) for details in Chinese.
 
 ## Organizing and transferring files
 
 | Task | How it works |
 | --- | --- |
 | Rename in bulk | Select several items, add a prefix, suffix or number, or replace text. Edit individual names in the preview. The server checks every name and revision together, so you can swap names. Preview an undo in **Tasks & History** if the items have stayed unchanged. |
+| Run a batch | Submit one confirmed list to move, copy, trash, restore or permanently delete items, including emptying Trash. The server checks and processes each item even after you close the page. Under **Tasks & History → Background file tasks** (任务与记录 → 后台文件任务), pause or resume the batch, resolve a conflict, skip the item or stop remaining work. Completed changes stay in place and retries skip successes. The panel shows the last 20 batch results. |
 | Pin folders and save views | Choose **Pin folder** (添加常用位置) in a folder or **Save view** (保存视图) in search results. Open or remove either in **Organize & Find** (整理与查找). A view reruns your keywords, filters, scope and sort order against current data. |
-| Compare content | **Organize & Find** groups current files by SHA-256 and shows paths, version storage and share links. On request, your browser groups visually similar images by brightness patterns and average color. Matches can be wrong. These groups disappear when you leave the page. Neither report deletes files. |
+| Find duplicates | **Organize & Find** groups current files by SHA-256 and shows paths, version storage and share links for manual review. |
+| Find similar images | Start a report in **Organize & Find** for both spaces or **Photos → Duplicates and similar images** (照片空间 → 重复与相似) for the library alone. The host groups pictures by brightness patterns and average color even after you close the page. Rerunning replaces the report for that scope. Pause, resume, stop, retry failures or clear groups. Matches can be wrong. Reports never merge or delete files automatically. |
 | Import changes | In the destination folder, choose **Incremental import and photo archiving** (增量导入与照片归档). Your browser computes SHA-256 in chunks and skips files whose path, name and content all match. Name conflicts wait for your decision. You can explicitly save changed files as new versions. |
 | File photos by month | The importer reads capture dates from EXIF in the first 1 MiB of each JPEG. Review the year and month groups. Choose a month for undated photos or skip them. The importer creates missing folders before queuing uploads. Those folders remain if you cancel. |
 | Manage uploads | In **Tasks & History**, pause the queue, move a waiting file to the front or remove it. Active uploads have their own pause control. **Settings → Upload limits and notifications** (个人设置 → 上传限速与通知) caps the page’s total upload speed in KiB/s. Set it to zero for unlimited speed. Review failures together and recheck destinations before retrying. |
 | Preview files | Rotate and zoom images, read text, page through PDFs, browse ZIP contents and read extracted Office text without the original layout. Audio and video support local VTT and SRT subtitles. Playback history is off by default. Disable or clear it in Settings. |
 | Manage versions | Compare UTF-8 text line by line, add notes and mark versions to keep. Preview cleanup by age or count. Cleanup skips the current version, protected versions and versions used by unexpired shares. Permanently deleting a file deletes every version. |
 | Share specific versions | Select multiple files and choose a version for each under **Share link** (分享链接). In **Manage shares** (分享管理), inspect the list, revoke links in bulk, or pause and resume sharing. By default, the app reminds you three days before expiry. Moving any member to Trash revokes the entire link. |
-| Review tasks | **Tasks & History** shows uploads, plans, text indexing, failures and recent outcomes. **Export task details** (导出任务明细) downloads the page’s records as JSON, omitting passwords, access codes and link tokens. The page shows up to 500 actions and 100 failures. |
+| Review tasks | **Tasks & History** shows uploads, plans, background file tasks, indexing, failures and recent outcomes. **Export task details** (导出任务明细) downloads task details as JSON, omitting passwords, access codes and link tokens. The page shows up to 500 actions and 100 failures. |
 
 ### Export and reimport
 
@@ -146,28 +151,49 @@ To find documents that mention “budget” in the text or have a “finance” 
 
 Results support list and grid views, multiple selection, moving, copying, ZIP downloads and moving items to Trash. Open a destination folder before uploading, creating items or dragging files in.
 
+### Find a match in a preview
+
+- **Images and photos.** Boxes mark matching image text in the results grid, details panel and preview. Open a preview and choose **Previous** (上一处), **Next** (下一处) or **Zoom to match** (定位放大). You can hide or show the highlights. Boxes follow the image as you resize, rotate or zoom. Originals stay unchanged. Live Photos show boxes only on the still image.
+- **What gets a box.** Only positive matches in recognized text qualify. A name, description, tag, album, semantic match or exclusion alone cannot produce a box. When coordinates are unavailable, the preview shows a text snippet.
+- **Text and documents.** Step through highlighted matches in plain text and extracted Office text with **Locate text** (定位正文). For PDFs with a text layer, the preview shows a page number and highlighted excerpt. Jumping to the page depends on your browser’s PDF reader.
+
 ### Text indexing
 
 | Source | Coverage |
 | --- | --- |
 | Text files | TXT, Markdown, CSV, JSON, logs, HTML, XML and common source code formats in UTF-8, UTF-16 with a byte order mark, or GB18030. |
 | Documents | PDFs with a text layer, DOCX, XLSX, PPTX, ODT, ODS and ODP. Legacy binary DOC, XLS and PPT files are unsupported. OCR skips scanned PDFs and images embedded in documents. |
-| Image text | Your browser runs the bundled Simplified Chinese and English OCR models on PNG, JPEG, WebP, BMP and GIF files. Clear print works best. Handwriting, low resolution and complex layouts can reduce accuracy. |
+| Image text | The host runs bundled Simplified Chinese and English OCR on PNG, JPEG, WebP, BMP and GIF files. Clear print works best. Handwriting, low resolution and complex layouts can reduce accuracy. |
 
-While you are signed in with the page open, your account’s indexing queue processes one item at a time. Closing the page pauses further work until you return. The local server supplies the language packs. Your browser decodes and recognizes images locally, and SQLite stores extracted text on the server. You can search names, descriptions and tags immediately.
+You can search names, descriptions and tags immediately. If indexing is incomplete, failed or disabled, missing text alone cannot satisfy an exclusion filter.
 
-- **Tasks & History → Text indexing** (任务与记录 → 文字索引) shows progress, failure reasons and retry controls. If indexing is incomplete, failed or disabled, missing text alone cannot satisfy an exclusion filter.
-- **Admin → System settings** (管理员 → 系统设置) enables document content search and image text search by default. Turning either off pauses extraction and matching for that category while keeping its index. Names, tags and descriptions remain searchable. Re-enabling the feature reuses unchanged results and fills gaps.
-- **Admin → Storage maintenance → Text indexes** (管理员 → 存储维护 → 文字索引) shows entry counts and text sizes separately for documents and images. Rebuild an enabled index, or disable it and confirm **Clear text index** to remove its entries. Only the chosen category changes. Indexes are outside personal quotas. SQLite can reuse freed pages. Existing backups stay intact.
-- **Extraction limits.** The indexer accepts documents and images up to 32 MiB each. Extracted document text is limited to 2 MiB and decompressed Office text XML to 32 MiB total. OCR scales images to at most 3,200 pixels on the longest side and keeps up to 512 KiB of text. Larger files can still be stored and downloaded.
+**Extraction limits.** The text indexer accepts documents and images up to 32 MiB each. Extracted document text is limited to 2 MiB and decompressed Office text XML to 32 MiB total. The memory budget limits the image dimensions that the server can decode. OCR scales images to at most 3,200 pixels on the longest side and keeps up to 512 KiB of text. Larger files can still be stored and downloaded.
+
+## Background indexing
+
+The host indexes document text, image text and coordinates, locations, faces, scenes, objects and semantic features. Progress is stored in SQLite. Indexing continues without a signed-in user and resumes after a server restart. Missing entries for items in Trash wait until you restore them. If results change during a search, a refresh prompt lets you keep your current selection until you’re ready.
+
+- **Tasks & History → Background indexing** (任务与记录 → 后台索引) shows progress and failure reasons for your account. Retry one failed item or all failures. Pause all indexing or just one category. The current item finishes, existing results stay searchable and your pause survives a restart.
+- **Admin → Background indexing** (管理员 → 后台索引) controls indexing across all accounts. Resuming it site-wide preserves each account’s own pauses. Start similar-image reports separately. Manage submitted batches under **Background file tasks**.
+- **Indexing resources** (索引资源设置) lets the administrator choose sequential processing or parallel document and image processing, set the interval between tasks and configure automatic retries and memory budget. Image inference runs one item at a time. The budget limits image dimensions and the V8 heap. Models, runtime libraries and the server use additional memory. Total process and system memory use can exceed this budget.
+
+Document and image text search are enabled by default in **Admin → System settings** (管理员 → 系统设置). Rebuild or clear them in **Admin → Storage maintenance → Text indexes** (管理员 → 存储维护 → 文字索引). **Admin → Photo indexes** (管理员 → 照片索引) has the corresponding photo controls. These changes apply to all accounts.
+
+| Action | Effect |
+| --- | --- |
+| Disable a feature | Stops extraction and matching for that category. Keeps the index and text coordinates. Re-enabling reuses valid results and fills gaps once processing is active. |
+| Rebuild | Available while enabled. Replaces each result only after the new calculation succeeds. Failed items keep their previous results. |
+| Clear | Disable the feature first and confirm separately. Removes that category’s automatic results. Originals, manual corrections and existing backups stay intact. Enabling it again requires fresh computation. |
+
+Indexes and optional models are outside personal quotas. SQLite can reuse cleared pages even if the database file stays the same size.
 
 ## Uploads and quota
 
 **Available quota = limit − current files and photos − previous versions − Trash − upload reservations.** The app displays decimal units and counts every byte.
 
-1. **Reserve space.** Each upload task records the file name and destination and reserves the full file size. If you lack quota, the task waits before accepting any chunks. Keep the tab open for files still in the browser queue until the server creates their tasks.
+1. **Reserve space.** Each upload task records the file name, destination and automatic save option and reserves the full file size. If you lack quota, the task waits before accepting any chunks. Keep the tab open while files are queued in the browser or still sending bytes.
 2. **Resume an upload.** Chunks go into temporary storage. After a refresh or restart, open **Tasks & History → Uploads** (任务与记录 → 上传空间) and select the original file again. The browser checks the chunks already received before sending the rest. By default, you have 24 hours to resume an inactive upload. You can extend that period. The server removes expired uploads at startup and every 10 minutes.
-3. **Save or resolve a conflict.** The server keeps verified uploads until you save or discard them. By default, it tries to save once. If a name conflicts, the destination changes, or someone updates the target version, both the original and the upload remain available. Saving converts the reservation into used space, so it can succeed even with zero quota left.
+3. **Save or resolve a conflict.** After the final chunk arrives, the server verifies the upload even if you close the browser. It tries to save once if automatic saving was enabled for that task, the default for ordinary uploads. Live Photos still require confirmation of the pair. If a name conflicts, the destination changes or someone updates the target version, the original remains intact and the verified upload stays available until you save or discard it. Saving converts the reservation into used space, so it can succeed even with zero quota left.
 4. **Understand deduplication.** Two identical 1 GB files use 2 GB of your quota. Whole-file deduplication is on by default. The server checks the size, SHA-256 hash and actual bytes before storing a single copy. Accounts can share the underlying bytes while retaining separate permissions. Upload and verification still need temporary disk space for a full copy.
 5. **Reclaim space.** Trash shows the estimated quota you will recover before you confirm permanent deletion. Admins can also see how many bytes the server expects to free on disk. A file version or verified upload can keep the same content in use. Existing backups remain unchanged.
 
@@ -179,8 +205,8 @@ The server looks for data beside its executable, regardless of the directory you
 
 | Path beside the executable | Contents and cleanup |
 | --- | --- |
-| `models/` | Optional face and Chinese image–text models. Verify or remove them separately. Full backups include the indexes in the database and exclude the model files. |
-| `data/state/` | SQLite database and transaction files, including accounts, folders, settings and tasks. Avoid copying the database alone while the server is running. |
+| `models/` | Optional model files and download staging. The server cleans staging after completion, cancellation or failure and checks for known leftovers at startup. Verify or remove models separately. Full backups exclude model files. |
+| `data/state/` | SQLite database and transaction files, including accounts, folders, settings, task progress, indexes, image text coordinates and similar-image reports. Avoid copying the database alone while the server is running. |
 | `data/objects/` | Immutable file contents. The server reclaims unreferenced objects and records failed attempts for retry. |
 | `data/staging/` | Uploads in progress and temporary download archives. The server removes archives after download and checks for tracked leftovers or reserved file names at startup. |
 | `data/backups/` | Full ZIP backups. You can download or delete manual backups in Admin. |
@@ -223,7 +249,7 @@ Open **Admin → Backup and migration → Backup** (管理员 → 备份与迁�
 
 **Local data and backup ZIPs are unencrypted.** Protect both. Keep a copy on a separate storage device to guard against disk failure.
 
-Since 0.2.1, backups include and verify extracted document text and OCR results with the SQLite snapshot. They preserve completed indexes even when search is disabled and finish without waiting for pending extraction. A restore reuses completed results and keeps disabled features off. Missing entries are generated when the corresponding search feature is on and the account opens the web app. Retry failed extraction under **Tasks & History → Text indexing** (任务与记录 → 文字索引).
+The SQLite snapshot preserves completed indexes and image text coordinates, including results retained while a feature is disabled. Backups finish without waiting for pending extraction. A restore reuses completed results and keeps disabled features off. The host fills gaps when the feature and background processing are active and any required models are available. Similar-image reports are preserved, with in-progress analysis paused on restore. Restoring skips replay of batch file operations and leaves verified uploads awaiting your decision.
 
 ### Restore a full backup
 
@@ -238,9 +264,13 @@ The server checks the archive structure, database and content hashes before swit
 
 ## Development and testing
 
-The Rust server uses Axum and Tokio. It limits concurrency for blocking work and serializes SQLite writes. Upload, verification, saving and storage reclamation are separate steps. The server checks operation IDs, chunk offsets, hashes and revisions so retries can safely resume. The repository bundles Vue 3, JavaScript, CSS and Lucide icons. See `web/` and the running server’s `/licenses` page for licenses.
+The Rust server uses Axum and Tokio. It limits concurrency for blocking work and serializes SQLite writes. Upload, verification, saving and storage reclamation are separate steps. The server checks operation IDs, chunk offsets, hashes and revisions so retries can safely resume. For OCR, photo analysis and semantic queries, the host launches the same executable as a child process on demand. It runs embedded V8 and WebAssembly and exits after a period of inactivity. The main process rechecks the account, version and settings before committing results. The repository bundles Vue 3, JavaScript, CSS and Lucide icons. See `web/` and the running server’s `/licenses` page for licenses.
 
-The repository script keeps tool caches, build output and temporary files under `.work/`. Each build cleans previous build artifacts and publishes the executable to `dist/`. It preserves `dist/data/` and any instance running from the repository root. Stop the server and back up its data before replacing an executable.
+The repository script keeps tool caches, compiler output and temporary files under `.work/`.
+
+- `python3 repo.py fetch` downloads locked dependencies and the [V8 static library](tools/v8.json) in advance for `python3 repo.py build --offline`. Building does not install photo models.
+- `python3 repo.py clean` (menu **7**) clears `.work/target/` and the current platform’s executable in `dist/`. You can run it repeatedly. Stop any program using those files first. Each `build` runs this cleanup before compiling and publishing. If compilation fails, the old build has already been removed. Correct the issue and run the build again.
+- `python3 repo.py clean-cache` (menu **8**) separately removes Cargo registry and V8 download caches. Both cleanup options preserve `dist/data/`, `dist/models/` and instances in the repository root. Before upgrading a compatible installation, back it up and stop the server safely.
 
 ```sh
 python3 repo.py build
@@ -248,7 +278,7 @@ python3 repo.py docs --check
 python3 repo.py verify
 ```
 
-Run `python3 repo.py docs` after editing the design document or its illustrations. To include browser tests, run `python3 repo.py verify --ui` with Node.js, Playwright and Chromium available. Verification checks the documentation, cleans the build directory, compiles the release and runs the selected tests before publishing the binary.
+Run `python3 repo.py docs` after editing the design document or its illustrations. Verification checks the documentation and version, cleans and builds the release, runs formatting and Clippy checks and exercises the repository script, Rust code and APIs. To include browser tests for features such as match navigation and layout at different viewport sizes, run `python3 repo.py verify --ui` with Node.js, Playwright and Chromium available. The script publishes only after all selected checks pass.
 
 To investigate a specific failure on macOS or Linux, use the commands below. The integration tests expect a release build. Browser tests also need Playwright on the Node module path and an installed test browser. Tests use separate instances under `.work/` and intentionally submit damaged archives and mismatched file data to check error handling.
 
@@ -262,9 +292,14 @@ PROFILE=release ./dev python3 -B tests/collections_check.py
 PROFILE=release ./dev python3 -B tests/photos.py
 PROFILE=release ./dev python3 -B tests/live.py
 PROFILE=release ./dev python3 -B tests/ops.py
+PROFILE=release ./dev python3 -B tests/jobs.py
+PROFILE=release ./dev python3 -B tests/background.py
+PROFILE=release ./dev python3 -B tests/models_check.py
 PROFILE=release ./dev node tests/ui.cjs
 ```
 
+Standard verification runs without optional photo models. The [model guide](docs/照片分析模型.md#来源与复测) explains separate tests for real downloads and inference.
+
 **Scope and compatibility.** This version was tested on Apple Silicon macOS. Native Linux and Windows builds of this version remain unverified. The app loads each account’s directory, version and photo metadata into the browser, which suits personal collections. Cross-device sync, automatic phone backups and automatic upgrades are outside this release.
 
-Further documentation in Chinese includes [build instructions](docs/构建.md), the [design document](docs/网盘设计方案.md), an [offline HTML copy](docs/网盘设计方案.html) and the [photo model guide](docs/照片分析模型.md). The design document distinguishes shipped features from future plans.
+Further documentation in Chinese includes [build instructions](docs/构建.md), the [design document](docs/网盘设计方案.md), an [offline HTML copy](docs/网盘设计方案.html), [background tasks and match navigation](docs/后台任务与搜索定位.md) and the [photo model guide](docs/照片分析模型.md). The design document distinguishes shipped features from future plans.

@@ -1,5 +1,6 @@
 mod access;
 mod admin;
+mod background;
 mod backup;
 mod collections;
 mod core;
@@ -7,12 +8,20 @@ mod documents;
 mod download;
 mod export;
 mod files;
+mod inference;
+mod jobs;
 mod library;
 mod live;
 mod maintenance;
 mod models;
 mod photos;
-const SCHEMA: &str = concat!(include_str!("schema.sql"), "\n", include_str!("photos.sql"));
+const SCHEMA: &str = concat!(
+    include_str!("schema.sql"),
+    "\n",
+    include_str!("photos.sql"),
+    "\n",
+    include_str!("jobs.sql")
+);
 mod operations;
 mod portable;
 mod search;
@@ -97,7 +106,7 @@ fn action(app: &App, h: HeaderMap, v: Value) -> Result<Response> {
     }
     if a == "finishUpload" {
         drop(c);
-        return Ok(Json(upload::finish(&app.db, &app.root, uid, num(&v, "id"))?).into_response());
+        return Ok(Json(jobs::finish(&app.db, &app.root, uid, num(&v, "id"))?).into_response());
     }
     if a == "partList" {
         let mut query=c.prepare("SELECT offset,p.size,hash FROM upload_parts p JOIN uploads u ON u.id=p.upload WHERE uid=? AND upload=? AND u.status='uploading' ORDER BY offset")?;
@@ -171,6 +180,8 @@ fn action(app: &App, h: HeaderMap, v: Value) -> Result<Response> {
             json!({"ok":true})
         }
         "livePair" => live::pair(&tx, &app.root, uid, &v)?,
+        "indexPause" | "indexRetry" | "indexLimits" => background::command(&tx, uid, a, &v)?,
+        op if op.starts_with("job") => jobs::command(&tx, uid, a, &v)?,
         op if op.starts_with("photo") => photos::command(&tx, &app.root, uid, a, &v)?,
         op if op.starts_with("ops") => operations::command(&tx, &app.root, uid, a, &v)?,
         op if op.starts_with("coll") => collections::command(&tx, &app.root, uid, a, &v)?,
@@ -211,6 +222,7 @@ fn action(app: &App, h: HeaderMap, v: Value) -> Result<Response> {
             json!({"ok":true})
         }
         "clearRecords" => {
+            jobs::clear_records(&tx, uid)?;
             tx.execute("DELETE FROM action_nodes WHERE uid=?", [uid])?;
             tx.execute("DELETE FROM action_failures WHERE uid=?", [uid])?;
             tx.execute("UPDATE actions SET action='',result=CASE WHEN action IN ('move','rename','batchRename') THEN '{}' ELSE result END WHERE uid=? AND action NOT LIKE 'ops%' AND action NOT IN ('localAccess','adminSettings','editUser','addUser','deleteUser','backup','deleteBackup','deletePrevious','maintenance','consolidate','verifyObjects','clearIndex','rebuildIndex')",[uid])?;
@@ -297,6 +309,7 @@ fn action(app: &App, h: HeaderMap, v: Value) -> Result<Response> {
 }
 fn cleanup(c: &Connection, root: &Path) -> Result<()> {
     upload::expire(c, root)?;
+    jobs::expire(c)?;
     c.execute("DELETE FROM sessions WHERE expires<=?", [now()])?;
     c.execute(
         "DELETE FROM action_failures WHERE created<?",
@@ -397,24 +410,9 @@ fn web(lan: Option<(std::net::SocketAddr, String)>) -> Router<App> {
         .merge(collections::routes())
         .route("/filters.js", asset!("filters.js", script))
         .route("/search.js", asset!("search.js", script))
-        .route(
-            "/ocr/tesseract.min.js",
-            asset!("ocr/tesseract.min.js", script),
-        )
-        .route("/ocr/worker.min.js", asset!("ocr/worker.min.js", script))
-        .route(
-            "/ocr/tesseract-core-lstm.wasm.js",
-            asset!("ocr/tesseract-core-lstm.wasm.js", script),
-        )
-        .route(
-            "/ocr/chi_sim.traineddata.gz",
-            asset!("ocr/chi_sim.traineddata.gz", "application/gzip"),
-        )
-        .route(
-            "/ocr/eng.traineddata.gz",
-            asset!("ocr/eng.traineddata.gz", "application/gzip"),
-        )
-        .route("/api/index", post(search::index))
+        .route("/api/jobs", get(jobs::list))
+        .route("/api/background", get(background::status))
+        .route("/api/embedding", post(background::embedding))
         .route("/api/search", post(search::search))
         .route("/", get(move || async move { Html(page) }))
         .route(
@@ -428,8 +426,10 @@ fn web(lan: Option<(std::net::SocketAddr, String)>) -> Router<App> {
                     "\nTesseract.js, Tesseract core, chi_sim and eng\n",
                     include_str!("../web/ocr/LICENSE.md"),
                     include_str!("../web/ocr/CORE-LICENSE"),
-                    include_str!("../web/ocr/tesseract.min.js.LICENSE.txt"),
-                    include_str!("../web/ocr/worker.min.js.LICENSE.txt")
+                    "\nrusty_v8 142.2.0 (denoland/rusty_v8 v142.2.0)\n",
+                    include_str!("../tools/licenses/rusty-v8-LICENSE"),
+                    "\nV8 14.2.231.17 (denoland/v8 d86ca95b57fb8a0e6dc8c5951a78adc9b8832512)\n",
+                    include_str!("../tools/licenses/V8-LICENSE")
                 )
             }),
         )
@@ -501,6 +501,10 @@ fn web(lan: Option<(std::net::SocketAddr, String)>) -> Router<App> {
                         "\n;\n",
                         include_str!("../web/intake.js"),
                         "\n;\n",
+                        include_str!("../web/background.js"),
+                        "\n;\n",
+                        include_str!("../web/jobs.js"),
+                        "\n;\n",
                         include_str!("../web/library.js"),
                         "\n;\n",
                         include_str!("../web/operations.js"),
@@ -553,9 +557,20 @@ fn web(lan: Option<(std::net::SocketAddr, String)>) -> Router<App> {
             },
         ))
 }
-#[tokio::main]
-async fn main() {
-    if let Err(e) = start().await {
+fn main() {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    if let [op, pack, limit] = args.as_slice() {
+        if op == "--local-inference" {
+            if let Err(e) =
+                inference::child(pack, limit.parse::<i64>().unwrap_or(1024).clamp(256, 4096))
+            {
+                eprintln!("{}", e.1);
+                std::process::exit(1)
+            }
+            return;
+        }
+    }
+    if let Err(e) = tokio::runtime::Runtime::new().unwrap().block_on(start()) {
         eprintln!("{}", e.1);
         std::process::exit(1)
     }
@@ -643,6 +658,7 @@ async fn start() -> Result<()> {
     access::close(&c)?;
     upload::init(&c)?;
     upload::recover(&c, &root)?;
+    background::rescan(&c)?;
     if let Err(e) = cleanup(&c, &root) {
         eprintln!("自动清理将在稍后重试 {e:?}");
     }
@@ -656,6 +672,7 @@ async fn start() -> Result<()> {
         workers: Arc::new(tokio::sync::Semaphore::new(WORKERS)),
         parts: Arc::new(tokio::sync::Semaphore::new(4)),
     };
+    models::recover(&app.root);
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
         .await
         .map_err(|e| Error(StatusCode::CONFLICT, format!("监听失败 {e}")))?;
@@ -665,6 +682,8 @@ async fn start() -> Result<()> {
         app.root.display()
     );
     let lan_worker = tokio::spawn(access::supervise(app.clone(), changes));
+    let index_worker = tokio::spawn(background::serve(app.clone()));
+    let job_worker = tokio::spawn(jobs::serve(app.clone()));
     let worker = app.clone();
     let cleaner = tokio::spawn(async move {
         let mut minutes = 0;
@@ -693,6 +712,11 @@ async fn start() -> Result<()> {
         .await?;
     lan_worker.abort();
     let _ = lan_worker.await;
+    models::shutdown();
+    index_worker.abort();
+    let _ = index_worker.await;
+    job_worker.abort();
+    let _ = job_worker.await;
     cleaner.abort();
     let _ = cleaner.await;
     // A disconnected client can leave a checksum worker running outside
@@ -703,6 +727,7 @@ async fn start() -> Result<()> {
         .acquire_many_owned(WORKERS as u32)
         .await
         .unwrap();
+    inference::retire(true);
     app.db
         .lock()
         .unwrap()

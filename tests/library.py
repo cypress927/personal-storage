@@ -6,6 +6,7 @@ import secrets
 import shutil
 import subprocess
 import tempfile
+import time
 from smoke import Client, CONTENT, SIZE, WORK, server
 
 
@@ -69,16 +70,23 @@ def check(binary):
             current=api.state()["admin"]
             api.action("adminSettings", settingsRev=current["settingsRev"], **{**current["settings"], **patch})
         settings(dedup=False)
-        for i in [1,2]:
+        for i in [1,2,3]:
+            if i==3:
+                api.action("indexPause",category="documents",paused=True)
             task=api.action("createUpload",name=f"text{i}.txt",parent=0,size=SIZE)
             api.request(f"/api/part?id={task['id']}&offset=0",b"t"*SIZE)
             ready=api.action("finishUpload",id=task["id"])
             node=api.action("saveUpload",id=task["id"],rev=ready["rev"])["node"]
-            source=api.node(node)
-            api.request("/api/index",dict(id=node,version=source["current"],name=source["name"],epoch=api.state()["indexEpoch"]))
+            if i!=3:
+                api.wait_index(node)
+        deadline=time.monotonic()+10
+        while not api.state()["background"]["personal"].get("documents"):
+            assert time.monotonic()<deadline
+            time.sleep(.1)
         assert api.state()["admin"]["indexed"]==2
         settings(documents=False)
         api.action("consolidate")
+        assert not api.state()["background"]["personal"].get("documents")
         assert api.state()["admin"]["indexed"]==1
         assert api.state()["admin"]["objects"]==2*SIZE
         assert api.node(node)["index"]=="off"
@@ -87,7 +95,7 @@ def check(binary):
     with server(binary) as api:
         api.action("login",**credentials)
         assert not api.state()["rule"]["enabled"]
-        assert api.state()["user"]["used"]==SIZE*4
+        assert api.state()["user"]["used"]==SIZE*5
         assert api.state()["admin"]["indexed"]==1
         settings(documents=True)
         assert api.node(node)["index"]=="ready"

@@ -10,32 +10,23 @@ import stat
 import sys
 import tarfile
 import tempfile
-from urllib.request import urlopen
+from urllib.parse import urlsplit
+from urllib.request import build_opener, HTTPRedirectHandler
 
 
 ROOT = Path(__file__).resolve().parents[1]
-CLIP = ("https://huggingface.co/Xenova/chinese-clip-vit-base-patch16/resolve/"
-        "f26904860903e70e050b8f48255e5f48401816e9/")
-FACE = ("https://raw.githubusercontent.com/justadudewhohacks/face-api.js/"
-        "a86f011d72124e5fb93e59d5c4ab98f699dd5c9c/weights/")
-URLS = {
-    "clip.onnx": CLIP + "onnx/model_quantized.onnx",
-    "vocab.txt": CLIP + "vocab.txt",
-    "clip-LICENSE": "https://raw.githubusercontent.com/OFA-Sys/Chinese-CLIP/master/MIT-LICENSE.txt",
-    "ort-LICENSE": "https://raw.githubusercontent.com/microsoft/onnxruntime/v1.22.0/LICENSE",
-}
-ARCHIVES = {
-    "faces": (
-        "https://registry.npmjs.org/face-api.js/-/face-api.js-0.22.2.tgz",
-        "db4d2c5d08957cf761b092de2df733ab4c8ad7d4d4e8906b7c6924a6ed0604dd",
-        803554,
-    ),
-    "clip": (
-        "https://registry.npmjs.org/onnxruntime-web/-/onnxruntime-web-1.22.0.tgz",
-        "e293551f9d36d003e293d0f2937fee7b3dfdcef76d71d1449b55e2d4157c7aea",
-        20387966,
-    ),
-}
+SOURCES = json.loads(Path(__file__).with_name("model-sources.json").read_text(encoding="utf-8"))
+
+
+class ModelRedirects(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        dest = urlsplit(newurl)
+        if (urlsplit(req.full_url).hostname not in SOURCES["redirects"]
+                or dest.scheme != "https" or dest.hostname not in SOURCES["redirects"]
+                or dest.port not in (None, 443) or dest.username is not None
+                or dest.password is not None):
+            raise ValueError("模型下载地址跳转到未授权的来源")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 def safe(path, directory=False):
@@ -83,7 +74,7 @@ def copy(stream, dest, limit):
 
 def download(url, dest, limit):
     print(f"正在获取 {dest.name}", flush=True)
-    with urlopen(url, timeout=90) as response:
+    with build_opener(ModelRedirects()).open(url, timeout=90) as response:
         if not response.geturl().startswith("https://"):
             raise ValueError("仅支持 HTTPS 下载")
         copy(response, dest, limit)
@@ -97,19 +88,17 @@ def stage(item, scratch, source):
             raise ValueError(f"本地模型包缺少 {name}")
         with (source / name).open("rb") as f:
             copy(f, dest, limit)
-    elif name in URLS:
-        download(URLS[name], dest, limit)
-    elif name.startswith(("tiny_", "face_")):
-        download(FACE + name, dest, limit)
+    elif name in SOURCES["urls"]:
+        download(SOURCES["urls"][name], dest, limit)
     else:
-        url, sha, size = ARCHIVES[pack]
+        package = SOURCES["archives"][pack]
         archive = scratch / (pack + ".tgz")
         if not archive.exists():
-            download(url, archive, size)
+            download(package["url"], archive, package["size"])
             with archive.open("rb") as f:
-                if digest(f) != sha:
+                if digest(f) != package["sha256"]:
                     raise ValueError(f"{archive.name} 校验失败")
-        member = "package/LICENSE" if name == "face-LICENSE" else "package/dist/" + name
+        member = package["members"][name]
         with tarfile.open(archive, "r:gz") as tar:
             info = tar.getmember(member)
             if not info.isfile():

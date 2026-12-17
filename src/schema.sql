@@ -140,3 +140,45 @@ CREATE TABLE IF NOT EXISTS action_nodes(
  uid INTEGER NOT NULL, key TEXT NOT NULL, node INTEGER NOT NULL, name TEXT NOT NULL,
  PRIMARY KEY(uid,key), FOREIGN KEY(uid,key) REFERENCES actions(uid,key) ON DELETE CASCADE
 );
+
+-- The text and layout are one derived result. Delete either on last reference
+-- loss, never on pause. A composite FK also covers account/object deletion.
+CREATE TABLE IF NOT EXISTS ocr_layout(
+ uid INTEGER NOT NULL, object TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'ocr' CHECK(kind='ocr'),
+ layout TEXT NOT NULL, PRIMARY KEY(uid,object),
+ FOREIGN KEY(uid,object,kind) REFERENCES content_index(uid,object,kind) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS index_tasks(
+ version INTEGER NOT NULL REFERENCES versions(id) ON DELETE CASCADE,
+ category TEXT NOT NULL, format TEXT NOT NULL, rebuild INTEGER NOT NULL DEFAULT 0,
+ attempts INTEGER NOT NULL DEFAULT 0, again INTEGER NOT NULL DEFAULT 0,
+ issue TEXT NOT NULL DEFAULT '', ticket TEXT NOT NULL,
+ PRIMARY KEY(version,category)
+);
+CREATE INDEX IF NOT EXISTS pending_work ON index_tasks(category,again,version);
+CREATE UNIQUE INDEX IF NOT EXISTS index_ticket ON index_tasks(ticket);
+CREATE INDEX IF NOT EXISTS active_version ON nodes(current) WHERE trash IS NULL;
+CREATE TABLE IF NOT EXISTS index_control(
+ owner INTEGER NOT NULL, category TEXT NOT NULL, paused INTEGER NOT NULL,
+ PRIMARY KEY(owner,category)
+);
+CREATE TRIGGER IF NOT EXISTS drop_controls AFTER DELETE ON users BEGIN
+ DELETE FROM index_control WHERE owner=OLD.id;
+END;
+CREATE TRIGGER IF NOT EXISTS expire_old_task AFTER UPDATE OF current ON nodes
+ WHEN OLD.current IS NOT NEW.current
+ BEGIN DELETE FROM index_tasks WHERE version=OLD.current; END;
+CREATE TRIGGER IF NOT EXISTS expire_photo_task AFTER UPDATE OF parent ON nodes
+ WHEN OLD.parent=-1 AND NEW.parent<>-1
+ BEGIN DELETE FROM index_tasks WHERE version=OLD.current AND category NOT IN ('documents','ocr'); END;
+
+-- A small transactional outbox. No mutation path, including scheduled work,
+-- needs to know whether an indexer or a browser happens to be running.
+CREATE TABLE IF NOT EXISTS index_dirty(node INTEGER PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE);
+CREATE TRIGGER IF NOT EXISTS index_new AFTER INSERT ON nodes WHEN NEW.folder=0 BEGIN
+ INSERT OR IGNORE INTO index_dirty VALUES(NEW.id);
+END;
+CREATE TRIGGER IF NOT EXISTS index_change AFTER UPDATE OF current,name,parent,trash ON nodes WHEN NEW.folder=0 BEGIN
+ INSERT OR IGNORE INTO index_dirty VALUES(NEW.id);
+END;
+CREATE TABLE IF NOT EXISTS index_revision(uid INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, rev INTEGER NOT NULL);

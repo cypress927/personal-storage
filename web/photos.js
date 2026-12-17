@@ -108,7 +108,7 @@
 
   window.PhotoLibrary = {
     props:{drive:{type:Object,required:true}},
-    components:{LocalMap},
+    components:{LocalMap,SearchImage:window.SearchImage},
     data:()=>({
       tabs,titles,tab:'all',albumId:0,personId:0,scene:'',showHidden:false,
       area:initialMap(), unit:'month', field:'taken',oldest:false,year:'',
@@ -184,6 +184,7 @@
       selectedIds(){return new Set(this.d.selection)},
       allChecked(){return this.visible.length>0&&this.visible.every(n=>this.selectedIds.has(n.id))},
       item(){const n=this.d.map[this.form.id];return n?.parent===-1&&!n.trash?n:null},
+      hit(){return window.validPreviewHit(this.d,this.item,this.form.hit)},
       metaChanged(){
         if(this.mode!=='meta'||!this.item)return false;
         const p=this.item.photo,f=this.form;
@@ -329,10 +330,10 @@
       editFaces(n,face=null){
         this.open('faces',{id:n.id,rev:n.rev,face:face?.id||0,person:face?.person||0,name:'',act:'assign'})
       },
-      beginView(n,play=false) {
+      beginView(n,play=false,hit=null) {
         if(!n)return;
         const ids=this.visible.map(x=>x.id);
-        this.open('view',{id:n.id,ids:ids.includes(n.id)?ids:[n.id]});
+        this.open('view',{id:n.id,ids:ids.includes(n.id)?ids:[n.id],hit});
         if(play)this.play()
       },
       suspend(){if(document.hidden)this.pause()},
@@ -636,14 +637,16 @@
               </button>
               <button type="button" @click="expanded=!expanded">{{expanded?'退出全屏':'全屏'}}</button>
             </div>
-            <div class="ph-frame">
+            <search-image v-if="hit&&!badImage" preview photo :key="item.current" :hit="hit"
+              :src="d.url(item.current,true)" :alt="item.name" @error="badImage=true;pause()" @interact="pause"></search-image>
+            <div v-else class="ph-frame">
               <span v-if="badImage">浏览器无法预览此格式，请下载原图。</span>
               <img v-else :key="item.current" :src="d.url(item.current,true)" :alt="item.name" @error="badImage=true;pause()">
             </div>
             <strong>{{item.name}}</strong>
             <div class="actions">
               <button type="button" @click="editPhoto(item)">照片详情</button>
-              <button type="button" v-if="!badImage" @click="withItem('preview')">缩放与旋转</button>
+              <button type="button" v-if="!badImage&&!hit" @click="withItem('preview')">缩放与旋转</button>
               <a class="btn" :href="d.url(item.current)" download @click="d.feedback('已请求下载原图',item.name)">下载原图</a>
               <button type="button" @click="editFaces(item)">标记与纠正人物</button>
             </div>

@@ -173,7 +173,13 @@ fn inspect(c: &Connection, root: &Path, uid: i64, node: i64) -> Result<Metadata>
         params![uid, node],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
-    let path = upload::object_path(root, &key)?;
+    inspect_file(root, &key, &name)
+}
+pub(crate) fn gps(root: &Path, key: &str, name: &str) -> Result<Value> {
+    Ok(json!(inspect_file(root, key, name)?.gps))
+}
+fn inspect_file(root: &Path, key: &str, name: &str) -> Result<Metadata> {
+    let path = upload::object_path(root, key)?;
     if !fs::symlink_metadata(&path)?.is_file() {
         return err("照片内容路径异常");
     }
@@ -181,7 +187,7 @@ fn inspect(c: &Connection, root: &Path, uid: i64, node: i64) -> Result<Metadata>
     fs::File::open(path)?
         .take(2 * 1024 * 1024)
         .read_to_end(&mut data)?;
-    let ext = format_name(&name);
+    let ext = format_name(name);
     let dimensions = if ext == "heic" {
         heif_size(&data)
     } else {
@@ -234,7 +240,7 @@ pub fn attach(c: &Connection, root: &Path, uid: i64, node: i64) -> Result<()> {
         "INSERT INTO photo_data(node,uploaded,taken,camera,width,height) VALUES(?,?,?,?,?,?)",
         params![node, now(), m.taken, m.camera, m.width, m.height],
     )?;
-    if settings(c)?["geo"] == true {
+    if settings(c)?["geo"] == true && !background::paused(c, uid, "geo")? {
         c.execute(
             "INSERT INTO photo_analysis(node,kind,result,error) VALUES(?,'geo',?,'')",
             params![node, json!(m.gps).to_string()],
@@ -243,7 +249,7 @@ pub fn attach(c: &Connection, root: &Path, uid: i64, node: i64) -> Result<()> {
     Ok(())
 }
 
-fn settings(c: &Connection) -> Result<Value> {
+pub(crate) fn settings(c: &Connection) -> Result<Value> {
     Ok(c.query_row("SELECT epoch,faces,scenes,semantic,geo,thumbs FROM photo_settings WHERE id=1",[],|r|Ok(json!({
         "epoch":r.get::<_,i64>(0)?,"faces":r.get::<_,bool>(1)?,"scenes":r.get::<_,bool>(2)?,
         "semantic":r.get::<_,bool>(3)?,"geo":r.get::<_,bool>(4)?,"thumbs":r.get::<_,bool>(5)?
@@ -424,7 +430,7 @@ fn new_person(c: &Connection, uid: i64, name: Option<&str>) -> Result<i64> {
     Ok(id)
 }
 
-fn clean_empty(c: &Connection, uid: i64) -> Result<()> {
+pub(crate) fn clean_empty(c: &Connection, uid: i64) -> Result<()> {
     c.execute(
         "DELETE FROM photo_people WHERE uid=? AND manual=0 AND
       NOT EXISTS(SELECT 1 FROM photo_faces WHERE person=photo_people.id)",
@@ -617,6 +623,7 @@ fn admin(c: &Connection, uid: i64, a: &str, v: &Value) -> Result<Value> {
         if next == current {
             return Ok(json!({"unchanged":true}));
         }
+        background::rescan(c)?;
         c.execute("UPDATE photo_settings SET epoch=epoch+1,faces=?,scenes=?,semantic=?,geo=?,thumbs=? WHERE id=1",
             params![next["faces"]==true,next["scenes"]==true,next["semantic"]==true,next["geo"]==true,next["thumbs"]==true])?;
         return Ok(json!({"ok":true}));
@@ -629,6 +636,11 @@ fn admin(c: &Connection, uid: i64, a: &str, v: &Value) -> Result<Value> {
         return err("重建前请开启该项，清除前请关闭该项");
     }
     c.execute("UPDATE photo_settings SET epoch=epoch+1 WHERE id=1", [])?;
+    if a == "photoRebuild" {
+        let count = background::rebuild(c, kind)?;
+        return Ok(json!({"count":count,"message":"已安排后台重建，成功后替换旧结果"}));
+    }
+    c.execute("DELETE FROM index_tasks WHERE category=?", [kind])?;
     if kind == "faces" {
         c.execute("DELETE FROM photo_faces WHERE manual=0", [])?;
         c.execute(
@@ -750,7 +762,7 @@ fn assign(c: &Connection, uid: i64, id: i64, values: &Value) -> Result<()> {
     Ok(())
 }
 
-fn index(c: &Connection, root: &Path, uid: i64, v: &Value) -> Result<Value> {
+pub(crate) fn publish(c: &Connection, uid: i64, v: &Value) -> Result<Value> {
     let id = num(v, "id");
     let k = txt(v, "kind");
     let opts = settings(c)?;
@@ -768,37 +780,32 @@ fn index(c: &Connection, root: &Path, uid: i64, v: &Value) -> Result<Value> {
     )? {
         return Ok(json!({"unchanged":true}));
     }
-    let error = txt(v, "error").trim().chars().take(250).collect::<String>();
-    let value = if error.is_empty() {
-        match k {
-            "geo" => json!(inspect(c, root, uid, id)?.gps),
-            "semantic" => json!(vector(&v["value"], 512)?),
-            "faces" => {
-                assign(c, uid, id, &v["value"])?;
-                Value::Null
-            }
-            "scenes" => {
-                let Some(tags) = v["value"].as_array().filter(|a| a.len() <= 64) else {
-                    return err("场景数量过多");
-                };
-                if tags.iter().any(|x| {
-                    x.as_str().is_none_or(|s| {
-                        s.len() > 256 || s.trim().is_empty() || s.chars().any(char::is_control)
-                    })
-                }) {
-                    return err("场景标签不符合要求");
-                }
-                v["value"].clone()
-            }
-            _ => return err("请指定照片索引类别"),
+    let value = match k {
+        "geo" => v["value"].clone(),
+        "semantic" => json!(vector(&v["value"], 512)?),
+        "faces" => {
+            assign(c, uid, id, &v["value"])?;
+            Value::Null
         }
-    } else {
-        Value::Null
+        "scenes" => {
+            let Some(tags) = v["value"].as_array().filter(|a| a.len() <= 64) else {
+                return err("场景数量过多");
+            };
+            if tags.iter().any(|x| {
+                x.as_str().is_none_or(|s| {
+                    s.len() > 256 || s.trim().is_empty() || s.chars().any(char::is_control)
+                })
+            }) {
+                return err("场景标签不符合要求");
+            }
+            v["value"].clone()
+        }
+        _ => return err("请指定照片索引类别"),
     };
     c.execute(
         "INSERT INTO photo_analysis(node,kind,result,error) VALUES(?,?,?,?) ON CONFLICT(node,kind)
          DO UPDATE SET result=excluded.result,error=excluded.error",
-        params![id, k, value.to_string(), error],
+        params![id, k, value.to_string(), ""],
     )?;
     Ok(json!({"ok":true}))
 }
@@ -811,7 +818,6 @@ pub fn command(c: &Connection, root: &Path, uid: i64, a: &str, v: &Value) -> Res
         "photoFace" => face(c, uid, v),
         "photoPerson" => person(c, uid, v),
         "photoSettings" | "photoRebuild" | "photoClear" => admin(c, uid, a, v),
-        "photoIndex" => index(c, root, uid, v),
         _ => err("不支持的照片操作"),
     }
 }

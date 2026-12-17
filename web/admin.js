@@ -6,7 +6,7 @@ window.AdminPanel = {
   props: { state: Object, run: Function, bytes: Function, stamp: Function },
   data() {
     return {
-      sections: ['概览', '系统设置', '照片索引', '账号与配额', '存储维护', '备份与迁移', '维护计划', '管理记录'],
+      sections: ['概览', '系统设置', '照片索引', '后台索引', '账号与配额', '存储维护', '备份与迁移', '维护计划', '管理记录'],
       section: '概览',
       transfer: '备份',
       titles: {
@@ -240,6 +240,7 @@ window.AdminPanel = {
         </div>
       </form></div>
 
+      <background-panel v-else-if="section==='后台索引'" :state="state" :run="run" site></background-panel>
       <photo-settings v-else-if="section==='照片索引'" :state="state" :run="run"></photo-settings>
       <section v-else-if="section==='账号与配额'" class="panel card stack">
         <div class="line-between"><h2>账号与配额</h2><button class="btn primary" :disabled="stopping" @click="open('addUser')">添加账号</button></div>
@@ -330,7 +331,7 @@ window.AdminPanel = {
         </template>
         <section v-else-if="transfer==='恢复'" class="panel card stack">
           <h2>从备份恢复整站</h2>
-          <p>恢复后直接复用已有文字与照片索引，搜索开关保持备份时的状态。旧备份中缺少的索引会在对应搜索开启、账号打开云盘后补建。</p>
+          <p>恢复后直接复用已有文字与照片索引，搜索开关保持备份时的状态。缺少的索引会在功能开启、后台任务继续后补建。</p>
           <div class="notice">恢复将用备份时的内容替换当前站点，所有会话和分享链接失效。旧数据会保留在 <code>data/maintenance/</code>，请为两份数据留出空间。</div>
           <ol class="admin-steps">
             <li><h3>确认备份文件</h3><p>将可信的备份包放在 <code>data/backups/</code>，记下完整文件名。建议先备份当前站点。</p></li>
@@ -427,7 +428,7 @@ window.AdminPanel = {
             <p><strong>{{target.name}}</strong> · {{bytes(target.size)}}</p>
             <div class="notice">将永久删除这份本机备份，无法恢复。当前站点内容和已下载的副本不受影响。</div>
           </template>
-          <p v-else-if="modal==='rebuildIndex'">将重建所有账号的“{{target.title}}”索引。打开云盘后逐项重新提取，期间搜索结果可能不完整。其他索引和原文件不受影响。</p>
+          <p v-else-if="modal==='rebuildIndex'">将重建所有账号的“{{target.title}}”索引。服务端逐项重新提取，成功后替换对应结果，失败时保留旧结果。其他索引和原文件不受影响。</p>
           <p v-else-if="modal==='clearIndex'" class="error">将清除所有账号为“{{target.title}}”保留的索引。原文件、描述和其他索引不变。之后重新开启这项搜索需要重新提取文字。</p>
           <p v-else-if="modal==='verifyObjects'">逐个读取已入库的内容，核对文件长度和 SHA-256 摘要。校验期间其他操作可能需要等待，文件不会改变。</p>
           <p v-else-if="modal==='consolidate'">逐字节核对重复内容，完全相同才共用一份磁盘存储。所有文件名、版本、链接和个人配额保持不变。整理期间其他操作可能需要等待。</p>

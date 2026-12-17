@@ -1,5 +1,7 @@
 """Photo library integration checks using a disposable instance in .work."""
 import os
+import sqlite3
+import json
 from pathlib import Path
 import secrets
 import shutil
@@ -135,10 +137,6 @@ def check(binary):
         def epoch():
             return api.state()["photoSettings"]["epoch"]
 
-        def index(node, kind, value, expected=200, generation=None):
-            return api.action("photoIndex", id=node, version=api.node(node)["current"], kind=kind,
-                              value=value, epoch=generation or epoch(), expected=expected)
-
         # Manual people, coordinates and album covers work without AI. Neither
         # hidden nor ignored associations should disappear on the next refresh.
         manual = api.edit("photoFace", a, name="家人")["person"]
@@ -162,23 +160,26 @@ def check(binary):
         assert api.node(b)["photo"]["place"] == "手动地点"
         api.action("photoSettings", geo=True, epoch=epoch())
         api.action("photoClear", kind="geo", confirm=True, epoch=epoch(), expected=409)
-        index(a, "geo", None)
+        api.wait_index(a,"geo")
         assert api.node(a)["photo"]["lat"] == 25.5
         print("通过：关闭分析时手动标记人物、隐藏及撤销忽略、手工地点与 EXIF 重建分离")
 
         disabled = epoch()
         other.action("photoSettings", faces=True, epoch=disabled, expected=409)
         api.action("photoSettings", faces=True, scenes=True, semantic=True, epoch=disabled)
-        index(a, "scenes", ["海边"], expected=409, generation=disabled)
-        api.action("photoIndex", id=a, kind="scenes", epoch=epoch(), version=api.node(a)["current"],
-                   error="图片解码失败")
-        assert api.node(a)["photo"]["index"]["scenes"] == "error"
-        index(a, "scenes", ["海边", "天空"])
-        assert not api.node(a)["photo"]["errors"] and index(a, "scenes", ["丢弃"])["unchanged"]
-        index(a, "semantic", [1] + [0] * 511)
-        face = dict(box=[0.1, 0.2, 0.4, 0.4], vector=[0.1] * 128)
-        index(a, "faces", [face])
-        index(b, "faces", [face])
+        api.action("photoIndex",id=a,version=api.node(a)["current"],kind="scenes",
+                   value=["forged"],epoch=epoch(),expected=409)
+        # Prepare pre-existing analysis rows in this disposable fixture. Model
+        # files are deliberately absent. Real inference is covered by vision.cjs.
+        uid=api.state()["user"]["id"]
+        with sqlite3.connect(binary.parent/"data/state/drive.sqlite3") as db:
+            db.execute("INSERT INTO photo_analysis VALUES(?,?,?,?)",(a,"scenes",json.dumps(["海边","天空"]),""))
+            db.execute("INSERT INTO photo_analysis VALUES(?,?,?,?)",(a,"semantic",json.dumps([1]+[0]*511),""))
+            person=db.execute("INSERT INTO photo_people(uid,name) VALUES(?,?)",(uid,"未命名人物 1")).lastrowid
+            for node in [a,b]:
+                db.execute("INSERT INTO photo_analysis VALUES(?,?,?,?)",(node,"faces","null",""))
+                db.execute("INSERT INTO photo_faces(node,person,box) VALUES(?,?,?)",(node,person,"[0.1,0.2,0.4,0.4]"))
+        db.close()
         person = api.node(a)["photo"]["people"][0]
         assert api.node(b)["photo"]["people"] == [person] and not other.state()["people"]
         api.action("photoPerson", id=person, name="小明", rev=api.state()["people"][0]["rev"])
@@ -206,11 +207,11 @@ def check(binary):
         assert api.node(a)["photo"]["scenes"] == ["海边", "天空"]
         assert len(api.node(a)["photo"]["semantic"]) == 512
         assert api.node(a)["photo"]["index"]["faces"] == "pending"
-        index(b, "faces", [face])
         assert api.node(b)["photo"]["people"] == [person]
         assert len(api.node(b)["photo"]["faces"]) == 1
         api.action("photoRebuild", kind="scenes", confirm=True, epoch=epoch())
-        assert api.node(a)["photo"]["index"]["scenes"] == "pending"
+        assert api.node(a)["photo"]["index"]["scenes"] == "ready"
+        assert api.node(a)["photo"]["scenes"] == ["海边","天空"]
         api.edit("trash", b)
         api.edit("purge", b)
         assert api.state()["albums"][0]["cover"] is None

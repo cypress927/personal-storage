@@ -60,7 +60,7 @@ fn source(c: &Connection, h: &HeaderMap, version: i64) -> Result<(i64, String, S
     .ok_or_else(|| Error(StatusCode::CONFLICT, CHANGED.into()))
 }
 
-fn read_preview(path: &Path, ext: &str) -> Result<Value> {
+fn read_preview(path: &Path, ext: &str, locate: bool) -> Result<Value> {
     let info = path.symlink_metadata()?;
     if !info.is_file() {
         return err("预览来源异常，请检查存储");
@@ -86,14 +86,28 @@ fn read_preview(path: &Path, ext: &str) -> Result<Value> {
         return Ok(json!({"kind":"zip","total":z.len(),"entries":entries}));
     }
     if ext == "pdf" {
-        let pages = if info.len() <= 32 * 1024 * 1024 {
-            pdf_extract::Document::load(path)
-                .ok()
-                .map(|d| d.get_pages().len())
-        } else {
-            None
-        };
-        return Ok(json!({"kind":"pdf","pages":pages}));
+        // Keep all parser state inside the unwind boundary. Browser PDF
+        // viewing remains available even if the text layer is unreadable.
+        let result = std::panic::catch_unwind(|| {
+            let mut result = json!({"kind":"pdf","pages":null});
+            if info.len() > 32 * 1024 * 1024 {
+                return result;
+            }
+            if let Ok(doc) = pdf_extract::Document::load(path) {
+                result["pages"] = json!(doc.get_pages().len());
+                if locate {
+                    match documents::pdf_text(doc) {
+                        Ok((text, starts)) => {
+                            result["text"] = Value::String(text);
+                            result["pageStarts"] = json!(starts);
+                        }
+                        Err(reason) => result["locationError"] = json!(reason),
+                    }
+                }
+            }
+            result
+        });
+        return Ok(result.unwrap_or_else(|_| json!({"kind":"pdf","pages":null})));
     }
     if !documents::supports(ext) {
         return err("此格式暂不支持预览，请下载原件查看");
@@ -117,7 +131,7 @@ async fn preview(
             .map(|(_, e)| e.to_ascii_lowercase())
             .unwrap_or_default();
         let path = upload::object_path(&app.root, &item.2)?;
-        let body = read_preview(&path, &ext)?;
+        let body = read_preview(&path, &ext, v["locate"] == true)?;
         if item != source(&app.db.lock().unwrap(), &h, ver)? {
             return err(CHANGED);
         }

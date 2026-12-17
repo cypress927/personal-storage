@@ -11,11 +11,11 @@
   const packs={faces:'人脸模型',clip:'中文图文模型'};
   const assets=Vue.reactive({loaded:null,busy:false,error:''});
   let checking;
-  function loadModels(action='status',pack) {
+  function loadModels(action='status',pack,id) {
     if (checking) return checking;
     assets.busy=true;
     assets.error='';
-    checking=DriveVision[action](pack).then(result=>{
+    checking=DriveVision[action](pack,id).then(result=>{
       assets.loaded=result;
     }).catch(e=>{
       assets.error=e.message;
@@ -49,192 +49,105 @@
     return {counts,tasks,failed,ready,pending};
   }
 
-  // Analyze only the untrashed, committed version. Never publish a result
-  // after a setting change, logout or replacement of the source image.
-  async function analyze(d,n,requested) {
-    const epoch=d.s.photoSettings.epoch, owner=d.user.id, version=n.current;
-    const current=()=>!document.hidden && d.user?.id===owner && d.s.photoSettings.epoch===epoch &&
-      d.map[n.id]?.current===version && d.map[n.id].photo && !d.map[n.id].trash;
-    const work=requested.filter(available);
-    async function publish(kind,value,error) {
-      if (!current()) return;
-      await send({action:'photoIndex',epoch,id:n.id,version,kind,value,error});
-    }
-    if (work.includes('geo')) await publish('geo',null);
-    if (!current() || !work.some(k=>k!=='geo')) return;
-    const response=await fetch(d.url(version,true),{cache:'no-store',headers:{'X-Drive-User':String(owner)}});
-    if (!response.ok) throw Error('无法读取照片，请刷新状态后重试');
-    const blob=await response.blob();
-    if (work.includes('faces')&&current()) {
-      let faces, error;
-      try {faces=await DriveVision.faces(blob)}
-      catch(e){error=e.message}
-      await publish('faces',faces,error);
-    }
-    const label=work.includes('scenes'), semantic=work.includes('semantic');
-    if ((label||semantic)&&current()) {
-      let data, error;
-      try {data=await DriveVision.classify(blob,label)}
-      catch(e){error=e.message}
-      if (label) await publish('scenes',data?.scenes,error);
-      if (semantic) await publish('semantic',data?.vector,error);
-    }
-  }
   window.PhotoQueueMixin={
-    data:()=>({photoRunning:'',photoPaused:'',photoHold:false,photoTimer:null,photoDirty:false,photoRetry:[]}),
+    data:()=>({statusTimer:null,statusError:''}),
     computed:{
       photoSummary(){return summarize(this.s)},
-      photoWork(){
-        const batch=new Map();
-        for (const {id,kind} of this.photoRetry) {
-          const node=this.map[id];
-          if (!node?.photo || node.trash || node.photo.index[kind]!=='error' || !available(kind)) continue;
-          if (!batch.has(id)) batch.set(id,{node,kinds:[]});
-          batch.get(id).kinds.push(kind);
-          if (batch.size===8) break;
-        }
-        for (const job of this.photoSummary.tasks) {
-          if (batch.size===8) break;
-          if (!job.kinds.some(available) || batch.has(job.node.id)) continue;
-          batch.set(job.node.id,job);
-        }
-        return Array.from(batch.values());
-      },
       photoMissing(){
-        return Object.keys(packs).filter(pack=>kinds.some(k=>fields[k][2]===pack &&
-          !available(k) && (this.photoSummary.counts[k].pending||this.photoSummary.counts[k].error)));
-      }
+        return Object.keys(packs).filter(pack=>assets.loaded&&!assets.loaded[pack]&&
+          kinds.some(k=>fields[k][2]===pack && this.s.photoSettings?.[k]))
+      },
+      indexPaused(){const b=this.s.background;return b?.site.all||b?.mine.all}
     },
     watch:{
-      s(next,prev){
-        if (!next.user) {
-          DriveVision.dispose();
-          this.photoRetry=[];
-          this.photoPaused='';
-          this.photoDirty=false;
-        } else if (next.photoSettings?.epoch!==prev.photoSettings?.epoch) {
-          this.photoRetry=[];
-          this.photoPaused='';
-          if (prev.photoSettings) DriveVision.dispose();
-          if (kinds.some(k=>fields[k][2] && next.photoSettings?.[k])) loadModels();
-        }
-        this.queuePhotos();
-      },
-      photoWork(){this.queuePhotos()},
-      photoHold(){this.queuePhotos()}
+      's.photoSettings.epoch'(){if(this.user&&kinds.some(k=>fields[k][2]&&this.s.photoSettings?.[k]))loadModels()}
     },
     mounted(){
-      document.addEventListener('visibilitychange',this.queuePhotos);
-    },
-    beforeUnmount(){
-      document.removeEventListener('visibilitychange',this.queuePhotos);
-      clearTimeout(this.photoTimer);
-      DriveVision.dispose();
-    },
-    methods:{
-      queuePhotos(){
-        clearTimeout(this.photoTimer);
-        if (document.hidden || !this.user || this.photoRunning || this.photoPaused || this.photoHold ||
-            (!this.photoDirty && !this.photoWork.length)) return;
-        this.photoTimer=setTimeout(this.processPhotos,450);
-      },
-      photoDeferred(){
-        return document.hidden || this.busy || this.mode || this.syncing || this.processing ||
-          Object.keys(this.running).length || this.searching || this.indexBusy ||
-          this.selection.length || document.querySelector('dialog[open]');
-      },
-      async processPhotos(){
-        if (!this.user || this.photoRunning || this.photoPaused || this.photoHold) return;
-        if (this.photoDeferred()) {this.queuePhotos();return}
-        const epoch=this.s.photoSettings.epoch, start=Date.now();
-        try {
-          // Bound each batch by time and count, then refresh once from the
-          // server. A search or dialog keeps its current snapshot until done.
-          if (!this.photoDirty) {
-            for (const {node,kinds} of this.photoWork) {
-              if (this.photoHold || this.photoDeferred() || this.s.photoSettings?.epoch!==epoch || Date.now()-start>5000) break;
-              this.photoRunning=node.name;
-              if (this.photoRetry.length) this.photoRetry=this.photoRetry.filter(r=>r.id!==node.id || !kinds.includes(r.kind));
-              await analyze(this,node,kinds);
-              this.photoDirty=true;
-            }
+      if(this.publicToken)return;
+      const observe=async()=>{
+        this.statusTimer=null;
+        try{
+          const s=this.s;
+          if(!document.hidden && this.user && s.background){
+            const latest=await request('/api/background');
+            if(this.s!==s||latest.owner!==this.user?.id)return;
+            this.statusError='';
+            const changed=s.background.rev!==latest.rev||s.indexEpoch!==latest.textEpoch||s.photoSettings.epoch!==latest.photoEpoch;
+            if(changed){
+              if(this.searching)this.indexChanged=true;
+              else if(!this.busy&&!this.mode&&!this.processing&&!this.selection.length&&!this.error&&
+                !document.querySelector('dialog[open],:active:is(button,a,input,select,textarea)')&&
+                ['tasks','photos','files'].includes(this.page))await this.refresh();
+              else if(this.page==='admin')Object.assign(s.background,{site:latest.site,pending:latest.pending,failed:latest.failed});
+            }else{s.background=latest}
           }
-          if (this.photoDirty && !this.photoDeferred() && this.user) {
-            this.photoRunning='正在核对结果';
-            await this.refresh();
-            if (this.error) throw Error(this.error);
-            this.photoDirty=false;
-          }
-        } catch(e) {
-          if (this.s.photoSettings?.epoch===epoch) this.photoPaused=e.message;
-        } finally {
-          this.photoRunning='';
-          this.queuePhotos();
-        }
-      },
-      async retryPhotos(failed=[]){
-        if (this.photoRunning) return;
-        this.photoRunning='正在核对任务';
-        try {
-          await loadModels();
-          await this.refresh();
-          this.photoPaused=this.error||'';
-          this.photoDirty=false;
-          this.photoRetry=failed.map(({node,kind})=>({id:node.id,kind}));
-          if (!this.photoPaused && !assets.error) this.feedback(failed.length?'已安排重试照片分析':'已刷新照片分析状态');
-        } finally {
-          this.photoRunning='';
-          this.queuePhotos();
-        }
-      }
-    }
+        }catch(e){this.statusError=e.message}
+        finally{this.statusTimer=setTimeout(observe,['tasks','admin'].includes(this.page)?1500:3800)}
+      };
+      this.statusTimer=setTimeout(observe,1200);
+    },
+    beforeUnmount(){clearTimeout(this.statusTimer)}
   };
-
   window.PhotoTasks={
     props:{drive:Object},
-    data:()=>({fields,packs,assets,available}),
+    data:()=>({assets,packs}),
     computed:{summary(){return this.drive.photoSummary}},
     template:`
       <section class="panel card stack photo-ops">
         <div class="line-between"><h2>照片分析</h2>
           <small>已完成 {{summary.ready}} · 待处理 {{summary.pending}} · 失败 {{summary.failed.length}}</small>
         </div>
-        <p class="muted">每张照片的每类索引各计一项。登录后在前台页面逐张分析，上传、搜索、选择文件或关闭页面时暂停。回收站内的照片恢复后再处理。</p>
-        <p role="status" v-if="drive.photoRunning">正在处理 · {{drive.photoRunning}}</p>
-        <p v-if="drive.photoHold" class="notice">当前页面已暂停。正在分析的照片会先处理完毕。刷新网页后恢复自动分析。</p>
-        <div class="notice" v-if="drive.photoPaused">{{drive.photoPaused}}</div>
-        <div class="notice" v-if="assets.error">{{assets.error}}</div>
-        <p class="notice" v-else-if="assets.loaded && drive.photoMissing.length">
-          待安装 {{drive.photoMissing.map(k=>packs[k]).join('、')}}。请联系本机管理员安装后刷新状态。
-        </p>
+        <p class="muted">每张照片的每类索引各计一项。服务端在后台分析，回收站中的照片恢复后再处理。</p>
+        <div v-if="drive.statusError||assets.error" class="notice">{{drive.statusError||assets.error}}</div>
+        <p class="notice" v-if="drive.photoMissing.length">等待安装或修复{{drive.photoMissing.map(k=>packs[k]).join('、')}}。请联系本机管理员。</p>
         <div class="actions">
           <button v-if="drive.user.admin" @click="drive.openSetting({section:'照片索引'})">照片索引</button>
-          <button @click="drive.photoHold=!drive.photoHold">{{drive.photoHold?'继续本页分析':'暂停本页分析'}}</button>
-          <button :disabled="!!drive.photoRunning||assets.busy" @click="drive.retryPhotos()">{{drive.photoPaused?'重试照片分析':'刷新分析状态'}}</button>
-          <button v-if="summary.failed.length" :disabled="drive.photoHold||!!drive.photoRunning||assets.busy||!summary.failed.some(t=>available(t.kind))"
-            @click="drive.retryPhotos(summary.failed)">重试失败项</button>
-        </div>
-        <div class="photo-op" v-for="t in summary.failed" :key="t.node.id+'-'+t.kind">
-          <span>{{t.node.name}} · {{fields[t.kind][0]}}<small>{{t.error}}</small></span>
-          <div class="actions">
-            <button class="link" @click="drive.locate(t.node)">打开位置</button>
-            <button class="link" :disabled="drive.photoHold||!!drive.photoRunning||assets.busy||!available(t.kind)" @click="drive.retryPhotos([t])">重试</button>
-          </div>
+          <button @click="drive.refresh()">刷新分析状态</button>
         </div>
       </section>`
   };
 
   window.PhotoSettings={
     props:{state:Object,run:Function},
-    data:()=>({fields,packs,assets,available,busy:false,message:'',modelMessage:'',failed:false,prompt:null}),
+    data:()=>({fields,packs,assets,available,busy:false,message:'',modelMessage:'',failed:false,prompt:null,modelTimer:null,watchModels:false}),
     computed:{
       settings(){return this.state.photoSettings},
       summary(){return summarize(this.state)},
-      locked(){return this.busy || assets.busy}
+      locked(){return this.busy || assets.busy},
+      job(){return assets.loaded?.job},
+      downloading(){return ['downloading','publishing','cancelling'].includes(this.job?.phase)},
+      modelLocked(){return this.locked || !assets.loaded?.localAdmin || this.downloading}
     },
-    mounted(){loadModels()},
+    mounted(){
+      this.watchModels=true;
+      loadModels().then(()=>this.pollModels());
+    },
+    beforeUnmount(){this.watchModels=false;clearTimeout(this.modelTimer)},
     methods:{
       bytes:n=>asBytes(n),
+      pollModels(){
+        clearTimeout(this.modelTimer);
+        if (!this.watchModels || !this.downloading) return;
+        this.modelTimer=setTimeout(async()=>{
+          const job=this.job;
+          if(!this.locked){
+            try {
+              const current=await DriveVision.status();
+              if(this.watchModels && job===this.job && !this.locked){
+                assets.loaded=current;
+                assets.error='';
+              }
+            } catch(e) {
+              if(this.watchModels && job===this.job && !this.locked) assets.error=e.message;
+            }
+          }
+          this.pollModels();
+        },1200);
+      },
+      installLabel(pack){
+        if(this.job?.pack===pack && this.job.phase==='failed')return '重试下载';
+        return assets.loaded?.present[pack]?'下载并修复':'下载并安装';
+      },
       active(pack){return kinds.some(k=>fields[k][2]===pack && this.settings[k])},
       ask(action,kind,title){
         if (this.locked) return;
@@ -273,15 +186,25 @@
         this.message='';
         this.modelMessage='';
         this.failed=false;
-        await loadModels(action,pack);
-        if (!assets.error) this.modelMessage=pack ? packs[pack]+(action==='verify'?'校验通过':'已移除') : '已刷新模型状态';
+        await loadModels(action,pack,this.job?.id);
+        if (!assets.error) {
+          if(action==='status') this.modelMessage='已刷新模型状态';
+          if(action==='remove') this.modelMessage=packs[pack]+'已移除';
+          if(action==='verify') this.modelMessage=packs[pack]+'校验通过';
+          if(action==='install' && !this.downloading && assets.loaded?.[pack]) this.modelMessage=packs[pack]+'已就绪';
+        } else if(action==='verify') {
+          // Re-read availability after verification so that the repair action
+          // becomes available if a previously valid resource has changed.
+          try{assets.loaded=await DriveVision.status()}catch{assets.loaded=null}
+        }
+        this.pollModels();
       }
     },
     template:`
     <div class="stack photo-ops">
       <section class="panel card stack">
         <div class="line-between"><h2>照片索引</h2><small>适用于所有账号 · 每项即时保存</small></div>
-        <p class="muted">关闭后停止生成与匹配，已有索引可在重新开启时直接复用。重建会先清除该项的全部自动结果。只有关闭后才能单独清除。人工标记与纠正会保留。</p>
+        <p class="muted">关闭后停止生成与匹配，已有索引可在重新开启时直接复用。重建成功后才替换对应结果。只有关闭后才能单独清除。人工标记与纠正会保留。</p>
         <p class="muted">记录数和索引内容大小包含所有账号与回收站。待处理和失败只统计当前账号可分析的照片，具体原因和重试入口在「任务与记录 → 照片分析」。</p>
         <p role="status" v-if="message" :class="failed?'error':'notice'">{{message}}</p>
         <div v-for="([name,tip,pack],key) in fields" :key="key" class="photo-op">
@@ -309,26 +232,37 @@
         <div class="line-between"><h2>照片分析模型</h2>
           <button :disabled="locked" @click="modelAction('status')">{{assets.busy?'处理中…':'刷新模型状态'}}</button>
         </div>
-        <p class="muted">只从本机模型目录加载，图片与查询不发送至第三方。人脸和场景识别可能出错。只有本机管理员可以校验或移除模型。请先关闭使用该模型的全部功能。</p>
+        <p class="muted">仅本机管理员可管理模型。点击下载后，网盘主机会联网获取固定资源并校验。关闭页面后仍继续，安装不会自动开启分析。图片和查询只在网盘主机处理。</p>
+        <p v-if="assets.loaded && !assets.loaded.localAdmin" class="notice">请在网盘主机上打开本机地址管理模型。</p>
         <p v-if="assets.error" class="error" role="alert">{{assets.error}}</p>
         <p v-else-if="modelMessage" class="notice" role="status">{{modelMessage}}</p>
         <div class="photo-op" v-for="(name,pack) in packs" :key="pack">
           <div>
-            <strong>{{name}} · {{!assets.loaded?'状态未知':assets.loaded[pack]?'已安装':assets.loaded.present[pack]?'文件不完整':'未安装'}}</strong>
-            <small v-if="assets.loaded">{{bytes(assets.loaded.bytes[pack])}} · {{pack==='faces'?'人脸':'场景与物体、语义搜索'}}</small>
+            <strong>{{name}} · {{!assets.loaded?'状态未知':assets.loaded[pack]?'已安装':assets.loaded.present[pack]?'缺失或损坏':'未安装'}}</strong>
+            <small v-if="assets.loaded">安装后 {{bytes(assets.loaded.expected[pack])}} · {{pack==='faces'?'人脸':'场景与物体、语义搜索'}}</small>
+            <template v-if="job?.pack===pack">
+              <small :class="{error:job.phase==='failed'}" role="status">{{job.message}}</small>
+              <template v-if="downloading">
+                <progress class="model-download" :value="job.received" :max="job.total" :aria-label="name+'下载进度'"></progress>
+                <small>已下载 {{bytes(job.received)}} / {{bytes(job.total)}}</small>
+              </template>
+            </template>
           </div>
           <div class="actions">
-            <button :disabled="locked||!assets.loaded?.present[pack]" :aria-label="'校验'+name" @click="modelAction('verify',pack)">校验</button>
-            <button class="danger" :disabled="locked||!assets.loaded?.present[pack]||active(pack)" :aria-label="'移除'+name"
+            <button v-if="downloading && job.pack===pack" :disabled="locked || job.phase!=='downloading'"
+              :aria-label="'取消下载'+name" @click="modelAction('cancel',pack)">取消下载</button>
+            <button v-else-if="!assets.loaded?.[pack]" :disabled="modelLocked" class="btn"
+              :aria-label="installLabel(pack)+name" @click="modelAction('install',pack)">{{installLabel(pack)}}</button>
+            <button :disabled="modelLocked||!assets.loaded?.present[pack]" :aria-label="'校验'+name" @click="modelAction('verify',pack)">校验</button>
+            <button class="danger" :disabled="modelLocked||!assets.loaded?.present[pack]||active(pack)" :aria-label="'移除'+name"
               @click="ask('remove',pack,'移除'+name)">移除</button>
           </div>
         </div>
         <details>
-          <summary>安装或修复模型</summary>
-          <p>人脸模型约 7.4 MB。中文图文模型约 202.2 MB。请保留模型目录中的许可证文件。</p>
-          <p>在仓库根目录运行下方命令。可用 faces 或 clip 替换 all，只下载所需模型。程序位于 dist 目录时追加 --dist。完成后刷新模型状态。</p>
-          <code>python3 tools/models.py install all</code>
-          <p>Windows 可用 <code>py -3</code> 替换 python3。离线部署时把已校验的 models 目录复制到程序旁边。模型文件不计入账号配额。</p>
+          <summary>下载来源、离线安装和移除</summary>
+          <p>模型来自 GitHub、Hugging Face 和 npm。人脸模型约 7.4 MB，中文图文模型约 202.2 MB。下载量包含运行资源压缩包，安装时需要额外暂存空间。模型不计入个人配额。图片文字识别已内置。</p>
+          <p>离线部署可将已校验的 models 目录及许可文件复制到正在使用的程序旁，点“刷新模型状态”。使用仓库工具时请选择实际运行目录，dist 下的程序使用 dist/models。</p>
+          <p>移除前请关闭依赖该模型的所有功能。已有索引将保留。</p>
         </details>
       </section>
       <dialog ref="confirm" aria-labelledby="photo-confirm-title" @cancel.prevent="dismiss">
@@ -336,8 +270,8 @@
           <h2 id="photo-confirm-title">{{prompt.title}}</h2>
           <p v-if="prompt.action==='remove'">移除本机的{{packs[prompt.kind]}}，影响全部账号。保留照片、已有索引和人工标记。再次使用需要重新安装模型。</p>
           <template v-else>
-            <p>将清除所有账号（包括回收站）的{{fields[prompt.kind][0]}}自动分析结果，共 {{state.photoStats[prompt.kind].count}} 条。原图和人工标记会保留。</p>
-            <p v-if="prompt.action==='photoRebuild'">各账号登录后逐张重新分析，回收站内的照片恢复后再处理。结果可能变化。</p>
+            <p v-if="prompt.action!=='photoRebuild'">将清除所有账号（包括回收站）的{{fields[prompt.kind][0]}}自动分析结果，共 {{state.photoStats[prompt.kind].count}} 条。原图和人工标记会保留。</p>
+            <p v-if="prompt.action==='photoRebuild'">服务端对所有账号逐张重新分析，成功后替换对应结果。保留原图和人工修正。回收站中的照片恢复后再处理。</p>
             <p v-else>无法撤销。重新开启后需要再次分析。</p>
           </template>
           <p v-if="prompt.epoch!==settings.epoch" class="error">设置已变化，请取消并重新检查。</p>

@@ -21,6 +21,12 @@ fs2 = "0.4"
 pdf-extract = "0.10"
 image = { version="0.25", default-features=false, features=["jpeg","png","gif","webp","bmp"] }
 kamadak-exif = "0.6"
+ureq = {version="3",default-features=false,features=["rustls"]}
+tar = {version="0.4",default-features=false}
+flate2 = "1"
+url = "2"
+v8 = "142"
+icu_calendar = "=2.1.1"
 
 [profile.release]
 strip = "none"

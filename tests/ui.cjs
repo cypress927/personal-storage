@@ -140,6 +140,8 @@ const shot = name=>page.screenshot({path:path.join(work,name+".png")});
   await shot("mobile");
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),390);
   await page.setViewportSize({width:1440,height:900});
+  await require("./background_ui.cjs")({page,url});
+  await require("./highlights.cjs")({page,url});
   await require("./search.cjs")({page,btn,nav,shot,dialog,url});
   await require("./collections_ui.cjs")({page,btn,nav,dialog,url});
   await require("./portable.cjs")({page,url});

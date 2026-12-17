@@ -1,10 +1,12 @@
-//! Optional browser inference packs next to the executable. Installation is
-//! explicit. Never serve executable JavaScript just because its filename matches.
+//! Optional local inference packs. Both the installer and the server use
+//! the same pinned resource list as the offline deployment utility.
+mod install;
 use crate::*;
+pub(crate) use install::{recover, shutdown};
+use std::collections::HashMap;
 use std::fs::File;
-use std::io::{Read, Seek};
+use std::io::Read;
 use std::sync::LazyLock;
-use tokio_util::io::ReaderStream;
 
 #[derive(serde::Deserialize)]
 struct Resource {
@@ -18,8 +20,8 @@ static MANIFEST: LazyLock<Vec<Resource>> = LazyLock::new(|| {
 });
 static MAINTENANCE: Mutex<()> = Mutex::new(());
 
-fn folder(app: &App) -> Result<PathBuf> {
-    let path = app.root.with_file_name("models");
+fn folder(root: &Path) -> Result<PathBuf> {
+    let path = root.with_file_name("models");
     if metadata(&path)?.is_some_and(|info| !info.is_dir()) {
         return err("模型目录异常，请检查程序同级的 models 目录");
     }
@@ -52,7 +54,7 @@ fn size(dir: &Path, r: &Resource) -> Result<Option<u64>> {
     }
 }
 
-fn verified(dir: &Path, r: &Resource) -> Result<File> {
+fn verified(dir: &Path, r: &Resource) -> Result<()> {
     if size(dir, r)? != Some(r.size) {
         return err(&format!("缺少或不完整的模型文件 {}，请重新安装", r.name));
     }
@@ -69,17 +71,99 @@ fn verified(dir: &Path, r: &Resource) -> Result<File> {
     if hex::encode(hasher.finalize()) != r.sha256 {
         return err(&format!("模型文件 {} 校验失败，请重新安装", r.name));
     }
-    file.rewind()?;
-    Ok(file)
+    Ok(())
 }
 
-fn status(dir: &Path) -> Result<Value> {
+// Cache integrity checks by file identity and change stamps. A manual
+// verification always hashes the opened file again.
+#[derive(PartialEq)]
+struct Stamp {
+    len: u64,
+    modified: std::time::SystemTime,
+    #[cfg(unix)]
+    file: (u64, u64, i64, i64),
+    #[cfg(windows)]
+    created: u64,
+}
+
+fn stamp(info: &fs::Metadata) -> Result<Stamp> {
+    Ok(Stamp {
+        len: info.len(),
+        modified: info.modified()?,
+        #[cfg(unix)]
+        file: {
+            use std::os::unix::fs::MetadataExt;
+            (info.dev(), info.ino(), info.ctime(), info.ctime_nsec())
+        },
+        #[cfg(windows)]
+        created: {
+            use std::os::windows::fs::MetadataExt;
+            info.creation_time()
+        },
+    })
+}
+
+static CHECKS: LazyLock<Mutex<HashMap<PathBuf, (Stamp, bool)>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn valid(dir: &Path, r: &Resource, force: bool) -> Result<bool> {
+    let path = dir.join(&r.name);
+    let Some(info) = metadata(&path)? else {
+        return Ok(false);
+    };
+    if !info.is_file() {
+        return err("发现不受支持的模型文件类型");
+    }
+    if info.len() != r.size {
+        return Ok(false);
+    }
+    let key = stamp(&info)?;
+    if !force {
+        if let Some((old, ok)) = CHECKS.lock().unwrap().get(&path) {
+            if key == *old {
+                return Ok(*ok);
+            }
+        }
+    }
+    let ok = match verified(dir, r) {
+        Ok(_) => true,
+        Err(Error(StatusCode::CONFLICT, _)) => false,
+        Err(e) => return Err(e),
+    };
+    if !metadata(&path)?.is_some_and(|m| stamp(&m).is_ok_and(|s| s == key)) {
+        return Ok(false);
+    }
+    CHECKS.lock().unwrap().insert(path, (key, ok));
+    Ok(ok)
+}
+
+pub(crate) fn model_dir(root: &Path, pack: &str) -> Result<PathBuf> {
+    if !matches!(pack, "faces" | "clip") {
+        return err("请选择人脸或中文图文模型");
+    }
+    let dir = folder(root)?;
+    for r in MANIFEST.iter().filter(|r| r.pack == pack) {
+        if !valid(&dir, r, false)? {
+            return err(&format!(
+                "模型缺少或损坏，请在管理员 → 照片索引下载或修复 {}",
+                r.name
+            ));
+        }
+    }
+    Ok(dir)
+}
+
+fn status(dir: &Path, local_admin: bool) -> Result<Value> {
+    // A publishing worker may finish while an administrator reads the model
+    // files. Sample its phase first so clients keep polling through that race.
+    let progress = local_admin.then(install::progress);
     let mut available = json!({"faces":true,"clip":true,"bytes":{"faces":0,"clip":0},
+        "expected":{"faces":0,"clip":0},"localAdmin":local_admin,
         "present":{"faces":false,"clip":false}});
     for item in MANIFEST.iter() {
         let measured = size(dir, item)?;
         let pack = &item.pack;
-        if measured != Some(item.size) {
+        if !valid(dir, item, false)? {
             available[pack] = json!(false);
         }
         if measured.is_some() {
@@ -87,16 +171,31 @@ fn status(dir: &Path) -> Result<Value> {
         }
         available["bytes"][pack] =
             json!(available["bytes"][pack].as_u64().unwrap_or(0) + measured.unwrap_or(0));
+        available["expected"][pack] =
+            json!(available["expected"][pack].as_u64().unwrap_or(0) + item.size);
     }
     available["semantic"] = available["clip"].clone();
     available["scenes"] = available["clip"].clone();
+    if let Some(job) = progress {
+        // A later offline repair or external modification supersedes an old
+        // outcome. Never juxtapose "downloaded" and "damaged" in one card.
+        let installed = available[txt(&job, "pack")] == true;
+        available["job"] = match txt(&job, "phase") {
+            "done" if !installed => Value::Null,
+            "cancelled" | "failed" if installed => Value::Null,
+            _ => job,
+        };
+    }
     Ok(available)
 }
 
 async fn list(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>> {
     blocking(app, move |s| {
-        user(&s.db.lock().unwrap(), &h)?;
-        status(&folder(s)?).map(Json)
+        let db = s.db.lock().unwrap();
+        let uid = user(&db, &h)?;
+        let local_admin = access::remote(&h).is_none() && is_admin(&db, uid)?;
+        drop(db);
+        status(&folder(&s.root)?, local_admin).map(Json)
     })
     .await
 }
@@ -112,15 +211,25 @@ async fn manage(State(app): State<App>, h: HeaderMap, Json(v): Json<Value>) -> R
         if !matches!(pack, "clip" | "faces") {
             return err("请选择人脸或中文图文模型");
         }
-        let removing = txt(&v,"action")=="remove" && v["confirm"]==true;
-        if !removing && txt(&v, "action") != "verify" {
-            return err("请确认要执行的模型管理操作");
-        }
         let db = s.db.lock().unwrap();
         require_admin(&db,user(&db,&h)?)?;
-        let dir = folder(s)?;
-        let resources = MANIFEST.iter().filter(|r|r.pack==pack);
-        if removing {
+        if v.as_object().is_none_or(|body| {
+            body.keys().any(|key| !matches!(key.as_str(),"action"|"pack"|"confirm"|"id"))
+        }) {
+            return err("模型管理只接受固定模型包和操作，不能指定下载地址或安装位置");
+        }
+        let dir = folder(&s.root)?;
+        let resources = || MANIFEST.iter().filter(|r|r.pack==pack);
+        let action = txt(&v,"action");
+        if action=="cancel" {
+            drop(db);
+            install::cancel(pack,txt(&v,"id"))?;
+        } else if install::busy() {
+            drop(db);
+            if action!="install" || install::progress()["pack"]!=pack {
+                return err("有模型正在下载，请等待完成或先取消");
+            }
+        } else if action == "remove" && v["confirm"] == true {
             let active:bool = db.query_row(
                 "SELECT CASE ? WHEN 'faces' THEN faces ELSE scenes OR semantic END FROM photo_settings WHERE id=1",
                 [pack], |r|r.get(0)
@@ -128,74 +237,34 @@ async fn manage(State(app): State<App>, h: HeaderMap, Json(v): Json<Value>) -> R
             if active {
                 return err("请先关闭此模型对应的分析功能再移除模型");
             }
-            // Preflight every entry, including Windows junctions, before deletion.
-            status(&dir)?;
-            for r in resources {
+            for r in resources() { size(&dir,r)?; }
+            for r in resources() {
                 if size(&dir,r)?.is_some() {
                     fs::remove_file(dir.join(&r.name))?;
                 }
             }
+            drop(db);
+            install::forget(pack);
         } else {
             drop(db);
-            for r in resources {
-                verified(&dir,r)?;
+            match action {
+                "verify"=> {
+                    for r in resources(){
+                        if !valid(&dir,r,true)? {
+                            return err(&format!("{} 缺失或校验失败，请下载并修复",r.name));
+                        }
+                    }
+                }
+                "install"=>install::start(s,&dir,pack)?,
+                _=>return err("请确认要执行的模型管理操作"),
             }
         }
-        status(&dir).map(Json)
+        status(&dir,true).map(Json)
     }).await
 }
 
-async fn resource(
-    State(app): State<App>,
-    h: HeaderMap,
-    axum::extract::Path(name): axum::extract::Path<String>,
-) -> Result<Response> {
-    blocking(app, move |s| {
-        user(&s.db.lock().unwrap(), &h)?;
-        let Some(r) = MANIFEST.iter().find(|r| r.name == name) else {
-            return Err(Error(StatusCode::NOT_FOUND, "没有该模型文件".into()));
-        };
-        let file = verified(&folder(s)?, r)?;
-        let content_type = if name.ends_with(".js") || name.ends_with(".mjs") {
-            "text/javascript; charset=utf-8"
-        } else if name.ends_with(".wasm") {
-            "application/wasm"
-        } else if name.ends_with(".json") {
-            "application/json"
-        } else if name.ends_with(".txt") || name.ends_with("-LICENSE") {
-            "text/plain; charset=utf-8"
-        } else {
-            "application/octet-stream"
-        };
-        let body = Body::from_stream(ReaderStream::with_capacity(
-            tokio::fs::File::from_std(file),
-            128 * 1024,
-        ));
-        Ok((
-            [
-                (header::CONTENT_TYPE, content_type.to_string()),
-                (header::CONTENT_LENGTH, r.size.to_string()),
-            ],
-            body,
-        )
-            .into_response())
-    })
-    .await
-}
-
 pub fn routes() -> Router<App> {
-    Router::new()
-        .route(
-            "/vision-worker.js",
-            get(|| async {
-                (
-                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
-                    include_str!("../web/vision-worker.js"),
-                )
-            }),
-        )
-        .route("/api/models", get(list).post(manage))
-        .route("/models/{name}", get(resource))
+    Router::new().route("/api/models", get(list).post(manage))
 }
 
 #[cfg(test)]

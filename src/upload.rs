@@ -116,7 +116,8 @@ impl Task {
 pub fn state(c: &Connection, uid: i64) -> Result<Value> {
     let mut stmt = c.prepare(
         "SELECT u.id,name,parent,u.size,received,status,updated,rev,coalesce(node,0),
-                coalesce(target,0),coalesce(target_rev,0),path,error,auto_save,resume_hours
+                coalesce(target,0),coalesce(target_rev,0),path,error,auto_save,resume_hours,
+                EXISTS(SELECT 1 FROM upload_finish WHERE upload=u.id)
          FROM uploads u
          WHERE uid=? ORDER BY u.id DESC",
     )?;
@@ -129,7 +130,7 @@ pub fn state(c: &Connection, uid: i64) -> Result<Value> {
             "node":r.get::<_,i64>(8)?, "target":r.get::<_,i64>(9)?,
             "target_rev":r.get::<_,i64>(10)?, "path":r.get::<_,String>(11)?,
             "error":r.get::<_,String>(12)?, "autoSave":r.get::<_,bool>(13)?,
-            "resumeHours":r.get::<_,i64>(14)?
+            "resumeHours":r.get::<_,i64>(14)?, "delegated":r.get::<_,bool>(15)?
         }))
     })?;
     Ok(Value::Array(rows.collect::<rusqlite::Result<Vec<_>>>()?))
@@ -217,7 +218,13 @@ fn create(c: &Connection, uid: i64, v: &Value) -> Result<i64> {
             setting(c,"resumeHours","24")?.parse::<i64>().unwrap_or(24)
         ],
     )?;
-    Ok(c.last_insert_rowid())
+    let id = c.last_insert_rowid();
+    // Browser uploads explicitly choose their save policy. Older API callers
+    // may intentionally inspect or transform a ready upload before saving.
+    if v["autoSave"].is_boolean() {
+        jobs::enqueue_upload(c, id)?;
+    }
+    Ok(id)
 }
 
 // The caller owns the transaction. Photo registration only reads immutable
@@ -356,6 +363,9 @@ pub fn command(c: &Connection, root: &Path, uid: i64, a: &str, v: &Value) -> Res
         }
         _ => return err("当前上传状态不支持此操作"),
     }
+    if matches!(a, "cancelUpload" | "saveUpload") {
+        c.execute("DELETE FROM upload_finish WHERE upload=?", [id])?;
+    }
     Ok(Task::get(c, uid, id)?.result())
 }
 
@@ -429,6 +439,9 @@ pub fn part(
         params![received, now(), id],
     )?;
     tx.commit()?;
+    if received == task.size {
+        jobs::received()
+    }
     Ok(json!({"received":received}))
 }
 
@@ -602,8 +615,8 @@ fn publish(db: &Db, root: &Path, task: &Task, mut input: File, hash: &str) -> Re
 }
 
 // Only called on startup or by the caller that owns this task's finish gate.
-// A missing candidate means rename never happened. Keep the verified bytes
-// available for another explicit attempt instead of silently publishing them.
+// A missing candidate means rename never happened. Re-check the bytes before
+// publishing. Only explicitly delegated jobs may resume without a new request.
 fn recover_import(c: &Connection, root: &Path, task: &Task) -> Result<()> {
     let candidate = c
         .query_row(
@@ -634,7 +647,10 @@ fn recover_import(c: &Connection, root: &Path, task: &Task) -> Result<()> {
         }
     }
     c.execute(
-        "UPDATE uploads SET status='uploading',error='上次校验中断，请重试校验' WHERE id=? AND status='importing'",
+        "UPDATE uploads SET status='uploading',error=CASE
+            WHEN EXISTS(SELECT 1 FROM upload_finish WHERE upload=uploads.id) THEN ''
+            ELSE '上次校验中断，请重试校验' END
+         WHERE id=? AND status='importing'",
         [task.id],
     )?;
     Ok(())
@@ -822,6 +838,7 @@ mod tests {
             }
             let c = Connection::open_in_memory().unwrap();
             c.execute_batch(include_str!("schema.sql")).unwrap();
+            c.execute_batch(include_str!("jobs.sql")).unwrap();
             init(&c).unwrap();
             c.execute(
                 "INSERT INTO users(name,password,quota) VALUES('a','',8),('b','',8)",
