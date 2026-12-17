@@ -317,7 +317,7 @@ dependencies = [
 
 [[package]]
 name = "cloud-drive"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "argon2",
  "axum",
@@ -329,6 +329,7 @@ dependencies = [
  "icu_calendar",
  "image",
  "kamadak-exif",
+ "libc",
  "pdf-extract",
  "quick-xml",
  "rusqlite",
@@ -341,6 +342,7 @@ dependencies = [
  "ureq",
  "url",
  "v8",
+ "windows-sys 0.61.2",
  "zip",
 ]
 

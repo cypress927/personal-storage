@@ -1,0 +1,48 @@
+/* Use the existing page and native dialog scroll containers. Only the
+   potentially large directory list has a separate, bounded scroll area. */
+.remote .remote-tabs {
+  display:flex;align-items:center;flex-wrap:wrap;gap:8px;
+}
+.remote-tabs button:not(.primary) {background:transparent;border-color:transparent}
+.remote-tabs button[aria-pressed=true] {background:#dcefe9;color:var(--deep)}
+.remote-tabs .primary {margin-inline-start:auto}
+.remote .remote-flow {
+  display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px 20px;
+  align-items:baseline;font-size:.95rem;
+}
+.remote-flow dt {color:var(--muted)}
+.remote-flow dd {overflow-wrap:anywhere;white-space:pre-wrap}
+.remote-flow dd:nth-child(2),.remote-flow dd:nth-child(4) {font-weight:600}
+.remote .remote-progress,.remote .remote-browser {
+  background:var(--bg);padding:14px;border-radius:10px;
+}
+.remote-progress progress {width:100%}
+.remote-progress small {display:block;margin-block-start:6px}
+.remote .warn {background:#fff4de;color:#824600}
+.remote .remote-store {border-block-start:1px solid var(--line);padding-block-start:14px}
+.remote .remote-store.stack {gap:8px}
+.remote details > p {margin-block-start:10px}
+.remote .remote-dialog {width:min(37rem,calc(100% - 24px))}
+.remote-dialog form,.remote .remote-fields,.remote .remote-pair {min-width:0}
+.remote-dialog button {max-width:100%;white-space:normal;overflow-wrap:anywhere}
+.remote .remote-fields {border:0;padding:0;margin:0}
+.remote .remote-pair {display:grid;grid-template-columns:minmax(0,1fr) minmax(6em,25%);gap:12px}
+.remote input,.remote textarea,.remote select {max-width:100%;min-width:0}
+.remote .remote-browser.stack {gap:8px}
+.remote .remote-entries {
+  overflow:auto;max-height:18rem;max-height:clamp(9rem,36dvh,18rem);
+  scrollbar-width:thin;scroll-padding:8px
+}
+.remote .remote-entries .line-between {border-top:1px solid var(--edge);padding-block:5px}
+.remote .remote-entries button.link {justify-content:start;text-align:left}
+@container admin (max-width:610px) {
+  .remote .remote-tabs {display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+  .remote-tabs .primary {grid-column:1/-1;margin:0}
+  .remote-tabs button {padding-inline:8px}
+  .remote .remote-task .actions button {flex:1 1 auto}
+}
+@container admin (max-width:400px) {
+  .remote .remote-flow,.remote .remote-pair {grid-template-columns:minmax(0,1fr);gap:4px}
+  .remote .remote-flow dd {margin-bottom:6px}
+  .remote .remote-progress,.remote .remote-browser {padding:10px}
+}

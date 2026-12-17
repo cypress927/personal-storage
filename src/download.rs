@@ -63,7 +63,8 @@ pub async fn private(
         let uid = user(&c, &h)?;
         let (sql, id) = if let Some(id) = q.upload {
             (
-                "SELECT name,object FROM uploads WHERE uid=? AND id=? AND status='ready'",
+                "SELECT name,object FROM uploads WHERE uid=? AND id=? AND status='ready'
+                 AND NOT EXISTS(SELECT 1 FROM remote_incoming WHERE upload=uploads.id)",
                 Some(id),
             )
         } else {

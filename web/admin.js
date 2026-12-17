@@ -27,7 +27,7 @@ const siteFields = Object.values(siteSettingGroups).flat()
 const adminGroups = {
   '站点': ['概览', '系统设置', '账号与配额', '管理记录'],
   '检索分析': ['后台索引', '照片索引'],
-  '存储恢复': ['存储维护', '备份与迁移', '维护计划']
+  '存储恢复': ['存储维护', '备份与迁移', '外部备份', '维护计划']
 }
 const transferTabs = {
   '备份':['本机备份','创建备份','删除备份'],
@@ -51,7 +51,8 @@ window.AdminPanel = {
   props: { state: Object, run: Function, refresh: Function, bytes: Function, stamp: Function },
   data() {
     return {
-      adminGroups, transferTabs, section: '概览',
+      adminGroups: this.state.remote?Object.fromEntries(Object.entries(adminGroups)
+        .map(([group,items])=>[group,items.filter(item=>item!=='外部备份')])):adminGroups, transferTabs, section: '概览',
       transfer: '备份', backupName: '', pendingRestore:false,
       plans: window.OperationsPanel.kinds,
       modes: window.OperationsPanel.modes,
@@ -170,7 +171,7 @@ window.AdminPanel = {
       if (history.state?.driveSearch) return
       if (this.modal) this.close()
       const {section,transfer}=history.state?.adminSection || {}
-      const known=Object.values(adminGroups).some(list=>list.includes(section))
+      const known=Object.values(this.adminGroups).some(list=>list.includes(section))
       this.go(known ? section : '概览', Object.hasOwn(transferTabs,transfer) ? transfer : undefined, null, true)
     },
     // Search has already opened an admin history entry. Replace that entry
@@ -600,6 +601,8 @@ window.AdminPanel = {
         </div>
       </section>
 
+      <remote-panel v-else-if="section==='外部备份'&&!state.remote" :state="state" :run="run" :refresh="refresh"
+        :bytes="bytes" :stamp="stamp" @verify="go('备份与迁移','备份验证')"></remote-panel>
       <operations-panel v-else-if="section==='维护计划'" :state="state" :run="run" :bytes="bytes" :stamp="stamp" @refresh="reload" @backups="go('备份与迁移')"></operations-panel>
       <section v-else-if="section==='管理记录'" class="panel card stack">
         <div class="line-between"><h2>管理记录</h2><small>最近 50 条</small></div>

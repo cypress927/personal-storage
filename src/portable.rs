@@ -277,7 +277,8 @@ fn plan(c: &Connection, uid: i64, v: &Value) -> Result<Plan> {
     }
     if extras && versions != "history" {
         let mut tasks=c.prepare("SELECT u.id,u.name,u.object,u.size,o.hash,u.updated FROM uploads u JOIN objects o ON o.id=u.object
-               WHERE u.uid=? AND u.status='ready' ORDER BY u.id")?;
+               WHERE u.uid=? AND u.status='ready'
+               AND NOT EXISTS(SELECT 1 FROM remote_incoming WHERE upload=u.id) ORDER BY u.id")?;
         let mut rows = tasks.query([uid])?;
         while let Some(row) = rows.next()? {
             let task: i64 = row.get(0)?;

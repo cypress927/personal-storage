@@ -22,6 +22,7 @@ mod photos;
 mod portable;
 mod preferences;
 mod records;
+mod remote;
 mod search;
 mod server;
 mod settings;
@@ -185,6 +186,7 @@ async fn start(args: &[String]) -> Result<()> {
         workers: Arc::new(tokio::sync::Semaphore::new(WORKERS)),
         parts: Arc::new(tokio::sync::Semaphore::new(4)),
     };
+    remote::recover(&app)?;
     models::recover(&app.root);
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
         .await
@@ -196,6 +198,7 @@ async fn start(args: &[String]) -> Result<()> {
     );
     let lan_worker = tokio::spawn(access::supervise(app.clone(), changes));
     let index_worker = tokio::spawn(background::serve(app.clone()));
+    let backup_worker = tokio::spawn(remote::serve(app.clone()));
     let job_worker = tokio::spawn(jobs::serve(app.clone()));
     let worker = app.clone();
     let cleaner = tokio::spawn(async move {
@@ -223,6 +226,8 @@ async fn start(args: &[String]) -> Result<()> {
             tokio::select! { _=tokio::signal::ctrl_c()=>{}, _=rx.changed()=>{} }
         })
         .await?;
+    app.stop.send_replace(true);
+    let _ = backup_worker.await;
     lan_worker.abort();
     let _ = lan_worker.await;
     models::shutdown();

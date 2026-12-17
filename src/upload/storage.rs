@@ -267,7 +267,13 @@ fn ready(c: &Connection, task: &Task, object: &str, digest: Option<&str>) -> Res
 // downloads and directory operations can all continue while comparing bytes.
 static PUBLISH: Mutex<()> = Mutex::new(());
 
-fn publish(db: &Db, root: &Path, task: &Task, mut input: File, hash: &str) -> Result<()> {
+pub(super) fn publish(
+    db: &Db,
+    root: &Path,
+    task: &Task,
+    mut input: File,
+    hash: &str,
+) -> Result<()> {
     let _publishing = PUBLISH.lock().unwrap();
     let candidates = {
         let c = db.lock().unwrap();
@@ -425,10 +431,30 @@ pub(super) fn verify(db: &Db, root: &Path, uid: i64, id: i64) -> Result<()> {
     Ok(())
 }
 
-fn clean_stage(c: &Connection, root: &Path, id: i64) -> Result<()> {
+pub(super) fn clean_stage(c: &Connection, root: &Path, id: i64) -> Result<()> {
     let path = stage(root, id);
     if regular(&path)? {
         fs::remove_file(path)?;
+    } else if let Some((key, digest)) = c
+        .query_row(
+            "SELECT candidate,digest FROM upload_stages s
+         WHERE upload=? AND candidate IS NOT NULL
+           AND NOT EXISTS(SELECT 1 FROM uploads WHERE id=s.upload)
+           AND NOT EXISTS(SELECT 1 FROM objects WHERE id=s.candidate)",
+            [id],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+        )
+        .optional()?
+    {
+        // Publication can fail after rename but before the object commits.
+        // A cancelled import no longer has an upload to resume on startup.
+        let candidate = object_path(root, &key)?;
+        if regular(&candidate)? {
+            if crate::backup::copy_hash(File::open(&candidate)?, std::io::sink())?.1 != digest {
+                return err("中断的入库内容与暂存记录不符，已停止清理，请检查存储");
+            }
+            fs::remove_file(candidate)?;
+        }
     }
     c.execute("DELETE FROM upload_parts WHERE upload=?", [id])?;
     c.execute("DELETE FROM upload_stages WHERE upload=?", [id])?;
@@ -441,10 +467,10 @@ pub fn recover(c: &Connection, root: &Path) -> Result<()> {
         .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     for (uid, id) in pending {
-        let task = Task::get(c, uid, id)?;
+        let task = Task::internal(c, uid, id)?;
         if task.status == "importing" {
             recover_import(c, root, &task)?;
-            if Task::get(c, uid, id)?.status == "ready" {
+            if Task::internal(c, uid, id)?.status == "ready" {
                 continue;
             }
         }

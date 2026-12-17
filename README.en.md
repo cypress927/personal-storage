@@ -1,4 +1,4 @@
-# Personal Storage · 0.6.0
+# Personal Storage · 0.7.0
 
 [简体中文](README.md) · **English**
 
@@ -259,7 +259,27 @@ The server keeps activity records and the information it uses to prevent duplica
 - **Backup rotation** runs after a successful scheduled backup and keeps the configured number of copies. Manual backups are independent. Under **Admin → Backup and migration → Backup verification** (管理员 → 备份与迁移 → 备份验证), compare a backup with the live instance or another backup to see file changes and storage totals. A restore rehearsal verifies the contents in an isolated copy and removes it afterward. Downloadable health reports omit usernames, file names and paths.
 - **Before upgrading**, make a manual backup and run **Upgrade check** (升级检查) to confirm the current program can restore it. Shut down safely, replace the executable in a separate copy and verify that copy. To roll back, stop the server, preserve the new directory and any new writes, then launch the complete old copy. The app never downloads or installs upgrades automatically.
 
+## External backups
+
+On the host, sign in as the owner and open **Admin → External backups → Manage storage** (管理员 → 外部备份 → 管理存储). Choose a separate existing local directory or a mounted network share. Direct WebDAV, SFTP and Samba (SMB) access uses the optional rclone helper. Run `python3 repo.py helper --install` for a binary in `dist/`, or add `--directory PATH` for another installation. Omit `--install` to check it offline. Use a dedicated account and read-only access for sources where possible.
+
+Test the connection, then create a task. Each task has one direction. Deleting the source never mirrors that deletion to the destination.
+
+| Goal | What to choose |
+| --- | --- |
+| Recover a lost server | Back up the entire site to a dedicated directory. Recovery points share unchanged blocks. Preserve the whole directory. |
+| Open files on another computer | Back up a drive file or folder as ordinary files manually, on a timer or after changes settle. |
+| Keep a copy of external files | For example, import a WebDAV spreadsheet into My Files every hour. Files count against the owner's logical quota. |
+
+Update a copy or keep separate copies when content changes. Conflicts stop the task by default. Resolve them before retrying, or explicitly choose another name or replacement. Replacing files in the drive uses version protection. Rotation only applies to verified copies owned by that task. Rotated drive copies go to Trash and still count against quota. A retention count of zero keeps all copies. Jobs run on the server after the tab closes. Pause, resume, stop, disable, review history or remove a task in the same panel. Removing a task or connection preserves published files.
+
+**Recover on an empty host.** Start the same release, create a temporary owner and reconnect the original storage. Choose 取回整站备份, the original directory and a recovery point. Downloading and verifying it creates a local ZIP without replacing the live site. Rehearse the restore before following the offline steps below. Restores omit external credentials and disable plans. Review connections and create a new task with a fresh directory for future site backups.
+
+Protect the local database, including connection passwords, and the backup destination. Data is unencrypted at rest. Temporary transfers use `data/remote-work/`. See the [one-way backup design](docs/单向备份设计.md) in Chinese for recovery and retention details.
+
 ## Migration and recovery
+
+Disable external backup plans before copying a live installation to another host. Reinstall the optional helper for the destination platform and review storage locations and permissions before enabling plans.
 
 ### Move to another computer
 

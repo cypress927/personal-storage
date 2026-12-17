@@ -132,6 +132,9 @@ class RepositoryTests(unittest.TestCase):
             ("13", ["1", "1", "1"], ["test", "--all"]),
             ("13", ["2", "2", "1"], ["test", "--all", "--ui", "--offline"]),
             ("13", ["0"], []),
+            ("14", ["0"], []),
+            ("14", ["1", "1"], ["helper", "--directory", str(self.repo.DIST)]),
+            ("14", ["2", "2"], ["helper", "--directory", str(self.repo.ROOT), "--install"]),
         ):
             with self.subTest(number=number, keys=keys), patch("builtins.input", side_effect=keys), \
                     redirect_stdout(io.StringIO()):
@@ -454,7 +457,7 @@ class RepositoryTests(unittest.TestCase):
                 self.assertEqual([cmd[-1] for cmd in commands if cmd[:2] == [sys.executable, "-B"]],
                                  [f"tests/{name}.py" for name in (
                                      "repo_check", "smoke", "library", "collections_check", "photos",
-                                     "live", "ops", "jobs", "background", "models_check")])
+                                     "live", "ops", "jobs", "background", "models_check", "remote_files", "remote_site")])
                 self.assertEqual(["node", "tests/ui.cjs"] in commands, "--ui" in options)
 
     def test_incremental_test_rejects_profile_linked_to_dist(self):

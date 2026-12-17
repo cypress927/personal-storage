@@ -193,6 +193,7 @@ const shot = async (name,source=page)=>{
   await require("./space_ui.cjs")({page,btn,nav,dialog,url,shot});
   await require("./live_playback.cjs")({page,btn,nav,dialog});
   await require("./journeys.cjs")({page,url,shot});
+  await require("./remote_ui.cjs")({page,url,shot,root});
   await require("./docs_ui.cjs")(browser);
   assert.deepEqual(errors,[]);
   console.log("浏览器验证通过：首次启动、目录、上传、重名重试、空间、回收恢复、管理员和手机布局");

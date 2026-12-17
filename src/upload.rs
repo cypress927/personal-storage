@@ -67,6 +67,15 @@ impl Task {
     }
 
     fn get(c: &Connection, uid: i64, id: i64) -> Result<Self> {
+        if c.prepare("SELECT 1 FROM remote_incoming WHERE upload=?")?
+            .exists([id])?
+        {
+            return err("请在外部备份任务中处理这项传输");
+        }
+        Self::internal(c, uid, id)
+    }
+
+    fn internal(c: &Connection, uid: i64, id: i64) -> Result<Self> {
         match c
             .query_row(
                 &format!("{} AND id=?", Self::SELECT),
@@ -87,9 +96,52 @@ impl Task {
 }
 
 pub fn state(c: &Connection, uid: i64) -> Result<Value> {
-    let mut stmt = c.prepare(&format!("{} ORDER BY id DESC", Task::SELECT))?;
+    let mut stmt = c.prepare(&format!(
+        "{} AND NOT EXISTS(SELECT 1 FROM remote_incoming WHERE upload=u.id) ORDER BY id DESC",
+        Task::SELECT
+    ))?;
     let rows = stmt.query_map([uid], |r| Task::read(r).map(|task| json!(task)))?;
     Ok(Value::Array(rows.collect::<rusqlite::Result<_>>()?))
+}
+
+/// A remote worker has already received and hashed an entire local file.
+/// Register the move before renaming, then use the ordinary publication
+/// pipeline (including byte comparison, crash recovery and collection).
+pub(crate) fn import_local(
+    db: &Db,
+    root: &Path,
+    uid: i64,
+    id: i64,
+    source: &Path,
+    hash: &str,
+) -> Result<()> {
+    let task = {
+        let c = db.lock().unwrap();
+        let task = Task::internal(&c, uid, id)?;
+        if task.status != "uploading"
+            || task.received != 0
+            || !c
+                .prepare("SELECT 1 FROM remote_incoming WHERE upload=?")?
+                .exists([id])?
+        {
+            return err("外部备份的上传预留已失效，请重试");
+        }
+        let path = storage::stage(root, id);
+        if path.try_exists()? || source.symlink_metadata()?.len() != task.size as u64 {
+            return err("暂存内容与预留大小不一致，请重新核对");
+        }
+        c.execute("INSERT INTO upload_stages(upload) VALUES(?)", [id])?;
+        std::fs::rename(source, path)?;
+        c.execute(
+            "UPDATE uploads SET received=size,status='importing',updated=? WHERE id=?",
+            params![now(), id],
+        )?;
+        task
+    };
+    // Store::get synced the writable handle before this file was moved.
+    let file = std::fs::File::open(storage::stage(root, id))?;
+    storage::publish(db, root, &task, file, hash)?;
+    storage::clean_stage(&db.lock().unwrap(), root, id)
 }
 
 fn delegate(c: &Connection, id: i64) -> Result<()> {
@@ -484,7 +536,8 @@ pub(crate) fn transfer(app: &App) -> Result<bool> {
 pub fn expire(c: &Connection, root: &Path) -> Result<()> {
     c.execute(
         "UPDATE uploads SET status='expired',updated=?,rev=rev+1,error='断点已到期，空间已释放'
-         WHERE status='uploading' AND received<size AND updated+resume_hours*3600<=?1",
+         WHERE status='uploading' AND received<size AND updated+resume_hours*3600<=?1
+            AND NOT EXISTS(SELECT 1 FROM remote_incoming WHERE upload=uploads.id)",
         params![now()],
     )?;
     c.execute(

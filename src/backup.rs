@@ -63,7 +63,7 @@ pub(crate) fn archive_path(root: &Path, name: &str) -> Result<PathBuf> {
     Ok(root.join("backups").join(name))
 }
 
-fn copy_hash(mut src: impl Read, mut dst: impl Write) -> Result<(u64, String)> {
+pub(crate) fn copy_hash(mut src: impl Read, mut dst: impl Write) -> Result<(u64, String)> {
     let mut buf = [0u8; 65536];
     let mut h = Sha256::new();
     let mut size = 0u64;
@@ -157,7 +157,7 @@ fn start(z: &mut ZipWriter<File>, name: &str, size: u64) -> Result<()> {
     Ok(())
 }
 
-fn build(c: &Connection, root: &Path, work: &Path, target: &Path) -> Result<()> {
+pub(crate) fn build(c: &Connection, root: &Path, work: &Path, target: &Path) -> Result<()> {
     let bytes:i64=c.query_row("SELECT coalesce(sum(size),0) FROM objects WHERE EXISTS(SELECT 1 FROM versions WHERE object=objects.id)
                                   OR EXISTS(SELECT 1 FROM uploads WHERE object=objects.id AND status='ready')",[],|r|r.get(0))?;
     room(root, bytes as u64)?;
@@ -167,6 +167,8 @@ fn build(c: &Connection, root: &Path, work: &Path, target: &Path) -> Result<()> 
     // Preserve content_index in the same SQLite snapshot as the objects,
     // account settings and file versions, including paused search categories.
     // Only unverified transfers and transient session data are excluded.
+    snapshot.execute_batch("PRAGMA secure_delete=ON")?;
+    crate::remote::detach(&snapshot)?;
     snapshot.execute_batch(
         "PRAGMA journal_mode=DELETE; PRAGMA secure_delete=ON;
          DELETE FROM sessions; DELETE FROM shares; DELETE FROM actions;
@@ -236,7 +238,7 @@ pub fn create(c: &Connection, root: &Path, name: &str) -> Result<()> {
     Ok(())
 }
 
-fn unpack(archive: &Path, next: &Path, write_objects: bool) -> Result<()> {
+pub(crate) fn unpack(archive: &Path, next: &Path, write_objects: bool) -> Result<()> {
     let mut z = ZipArchive::new(file(archive)?).map_err(zip_error)?;
     if z.has_overlapping_files().map_err(zip_error)? {
         return err("备份包条目重叠");
@@ -312,6 +314,7 @@ fn unpack(archive: &Path, next: &Path, write_objects: bool) -> Result<()> {
 fn prepare_snapshot(next: &Path) -> Result<Connection> {
     let db = database::checked(&next.join(DB), OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     let tx = db.unchecked_transaction()?;
+    crate::remote::detach(&tx)?;
     detach_runtime(&tx)?;
     tx.commit()?;
     db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA query_only=ON;")?;

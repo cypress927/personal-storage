@@ -201,6 +201,31 @@ fn crash_after_rename_preserves_ready_bytes_and_save_conflicts_are_retriable() {
 }
 
 #[test]
+fn cancelled_import_collects_a_renamed_but_unpublished_candidate() {
+    let app = Instance::new();
+    let id = app.create(1, 4);
+    app.write(1, id, 0, b"test").unwrap();
+    let c = app.db.lock().unwrap();
+    let key = token();
+    let candidate = object_path(&app.root, &key).unwrap();
+    let digest = hex::encode(Sha256::digest(b"test"));
+    c.execute(
+        "UPDATE upload_stages SET candidate=?,digest=? WHERE upload=?",
+        params![key, digest, id],
+    )
+    .unwrap();
+    fs::rename(stage(&app.root, id), &candidate).unwrap();
+    c.execute("DELETE FROM uploads WHERE id=?", [id]).unwrap();
+    fs::write(&candidate, b"unrelated").unwrap();
+    assert!(gc(&c, &app.root).is_err());
+    assert!(candidate.exists());
+    fs::write(&candidate, b"test").unwrap();
+    gc(&c, &app.root).unwrap();
+    gc(&c, &app.root).unwrap();
+    assert!(!candidate.exists());
+}
+
+#[test]
 fn updates_require_the_original_revision_and_explicit_loss_of_history() {
     let app = Instance::new();
     let first = app.create(1, 2);

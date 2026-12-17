@@ -363,7 +363,7 @@ def verify(args):
     ]
     commands.extend([sys.executable, "-B", f"tests/{name}.py"]
                     for name in ("smoke", "library", "collections_check", "photos", "live", "ops",
-                                 "jobs", "background", "models_check"))
+                                 "jobs", "background", "models_check", "remote_files", "remote_site"))
     if args.ui:
         commands.append(["node", "tests/ui.cjs"])
     for cmd in commands:
@@ -388,13 +388,15 @@ def guide():
      若端口占用，在启动命令后添加 --port 7879，访问地址也改为 7879。
   3. 运行数据 {DIST / 'data'}
      可选模型 {DIST / 'models'}，管理员 → 照片索引 → 照片分析模型 可下载。
+     外部备份可直接使用本地或已挂载目录。直连 WebDAV、SFTP、SMB 时运行
+     {REPO} helper --install，将可选网络助手安装到 {DIST / 'helpers'}。
   4. 在运行窗口按 Ctrl+C，等待“已安全停止”后再复制或移动。
 
 程序总是读取自身旁边的 data/ 和 models/。运行仓库根目录与 dist/ 的程序
 会打开不同的实例。已有网盘升级前请备份并停机，确认版本兼容后，只替换
 原运行目录中的程序，保留原数据及模型。请勿从 .work/target/ 启动。
 清理编译产物运行 {REPO} clean，另清理依赖缓存运行 {REPO} clean-cache。
-两项操作均保留 dist/data/ 及 dist/models/。详细步骤见 docs/构建.md。""")
+两项操作均保留 dist/data/、dist/models/ 和 dist/helpers/。详细步骤见 docs/构建.md。""")
 
 
 def doctor():
@@ -425,6 +427,10 @@ def parse(argv):
     actions.add_parser("clean-cache", help="仅移除托管的 Cargo 仓库缓存与 V8 静态库缓存")
     actions.add_parser("guide", help="查看启动、停机、清理和升级说明")
     actions.add_parser("doctor", help="检查本机构建环境")
+    helper = actions.add_parser("helper", help="管理 WebDAV、SFTP、SMB 备份助手")
+    helper.add_argument("--install", action="store_true", help="校验后安装，默认仅离线检查")
+    helper.add_argument("--directory", default=str(DIST), help="可执行文件所在目录，默认 dist")
+    helper.add_argument("--from-archive", help="离线安装已下载的官方 ZIP，需搭配 --install")
     model = actions.add_parser("models", help="安装或校验固定照片模型")
     model.add_argument("command", choices=("install", "verify"))
     model.add_argument("pack", choices=("faces", "clip", "all"), nargs="?", default="all")
@@ -459,6 +465,15 @@ def execute(argv):
         if args.action == "clean-cache":
             clean_cache()
             return 0
+        if args.action == "helper":
+            cmd = [sys.executable, "-B", "tools/rclone.py", "--directory", str(Path(args.directory).absolute())]
+            if args.from_archive:
+                if not args.install:
+                    raise SystemExit("从 ZIP 安装需要指定 --install")
+                cmd.extend(["--from-archive", str(Path(args.from_archive).absolute())])
+            if not args.install:
+                cmd.append("--check")
+            return subprocess.run(cmd, cwd=ROOT, env=build_environment()).returncode
         if args.action == "models":
             cmd = [sys.executable, "-B", "tools/models.py", args.command, args.pack]
             if args.dist:
@@ -505,6 +520,7 @@ MENU = {
     "11": ("启动、停机、升级与清理说明", ["guide"]),
     "12": ("检查编译目标", ["check"]),
     "13": ("增量构建并运行全套测试（保留 dist/）", ["test", "--all"]),
+    "14": ("管理外部备份助手（WebDAV、SFTP、Samba）", ["helper"]),
 }
 
 
@@ -525,6 +541,16 @@ def plan(argv):
     action = args[0]
     if action in ("doctor", "guide"):
         return args
+    if action == "helper":
+        where = choose("请选择程序所在目录。仅网络协议需要 helpers/rclone，本地和已挂载目录可直接使用。",
+                       {"1": str(DIST), "2": str(ROOT)})
+        if where == "0":
+            return []
+        command = choose("安装会下载并核对指定版本的官方工具，不会创建任务或连接存储。",
+                         {"1": "只检查（离线）", "2": "安装到所选目录的 helpers 子目录"})
+        if command == "0":
+            return []
+        return args + ["--directory", str(DIST if where == "1" else ROOT)] + (["--install"] if command == "2" else [])
     if action == "models":
         where = choose("请选择正在运行的程序位置。安装后在对应实例的管理员页面刷新模型状态。",
                        {"1": str(DIST / PROGRAM), "2": str(ROOT / PROGRAM)})

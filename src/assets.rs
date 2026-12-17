@@ -46,6 +46,7 @@ pub fn routes() -> Router<App> {
                 "photos.css",
                 "feedback.css",
                 "workspace.css",
+                "remote.css",
             ),
         )
         .route(
@@ -63,6 +64,7 @@ pub fn routes() -> Router<App> {
                 "jobs.js",
                 "library.js",
                 "operations.js",
+                "remote.js",
                 "portable.js",
                 "collections.js",
                 "world.js",

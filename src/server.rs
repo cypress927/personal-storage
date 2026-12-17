@@ -74,6 +74,7 @@ pub fn router(lan: Option<(std::net::SocketAddr, String)>) -> Router<App> {
     Router::new()
         .merge(assets::routes())
         .merge(models::routes())
+        .merge(crate::remote::routes())
         .route("/api/thumb", get(live::thumb))
         .merge(portable::routes())
         .route("/api/share-list", post(download::manifest))
@@ -130,6 +131,12 @@ fn snapshot(c: &Connection, root: &Path, h: &HeaderMap) -> Result<Value> {
     let mut data = files::state(c, uid)?;
     data["user"] = json!({"id":uid,"name":name,"admin":admin,"quota":quota,"used":used,"reserved":reserved,
         "prefs":serde_json::from_str::<Value>(&prefs).unwrap_or(json!({}))});
+    if admin {
+        let backup_bytes:i64=c.query_row(
+            "SELECT coalesce(sum(u.size),0) FROM remote_incoming i JOIN uploads u ON u.id=i.upload WHERE u.uid=?",
+            [uid],|row|row.get(0))?;
+        data["user"]["backupReserved"] = json!(backup_bytes);
+    }
     data["uploads"] = upload::state(c, uid)?;
     data["settings"] = json!(settings::read(c)?);
     search::annotate(c, uid, &mut data)?;

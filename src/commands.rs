@@ -21,6 +21,9 @@ pub fn execute(app: &App, h: &HeaderMap, v: &Value) -> Result<Response> {
         return Ok(([(header::SET_COOKIE, cookie)], Json(data)).into_response());
     }
     let uid = user(&c, h)?;
+    if a.starts_with("remote") {
+        crate::remote::authorize(&c, h, uid)?;
+    }
     if a == "collPreview" {
         return Ok(Json(versions::command(&c, uid, a, v)?).into_response());
     }
@@ -45,7 +48,24 @@ pub fn execute(app: &App, h: &HeaderMap, v: &Value) -> Result<Response> {
     if a == "partList" {
         return Ok(Json(upload::part_list(&c, uid, num(v, "id"))?).into_response());
     }
-    match write(app, &mut c, h, uid, a, v) {
+    // Checking a mounted path can take time. Revalidate authorization and
+    // the receipt after releasing the lock. Never trust a client-supplied ID.
+    let anchor = if a == "remoteStore" && v["kind"] == "local" {
+        if let records::Check::Replay(value) = records::check(&c, uid, v)? {
+            return Ok(Json(value).into_response());
+        }
+        drop(c);
+        let id = crate::remote::local_anchor(&app.root, v)?;
+        c = app.db.lock().unwrap();
+        if user(&c, h)? != uid {
+            return err("登录信息已变化，请重试");
+        }
+        crate::remote::authorize(&c, h, uid)?;
+        id
+    } else {
+        String::new()
+    };
+    match write(app, &mut c, h, uid, a, v, &anchor) {
         Ok(value) => Ok(Json(value).into_response()),
         Err(problem) => {
             if let Err(log) =
@@ -65,6 +85,7 @@ fn write(
     uid: i64,
     a: &str,
     v: &Value,
+    anchor: &str,
 ) -> Result<Value> {
     let digest = match records::check(c, uid, v)? {
         records::Check::Replay(value) => return Ok(value),
@@ -85,6 +106,9 @@ fn write(
     let tx = c.transaction()?;
     let mut lan_change = None;
     let result = match a {
+        op if op.starts_with("remote") => {
+            crate::remote::command(&tx, &app.root, uid, op, v, anchor)?
+        }
         "lanShare" => access::grant(&tx, uid, v)?,
         "localAccess" => {
             lan_change = Some(access::configure(&tx, h, uid, v)?);

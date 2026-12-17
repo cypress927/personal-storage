@@ -262,7 +262,7 @@
     </template>
     <shares-page v-else-if="page==='shares'" :drive="drive"></shares-page>
     <library-page v-else-if="page==='library'" :drive="drive"></library-page>
-    <personal-options v-else-if="page==='settings'" :drive="drive">本机版 0.6.0</personal-options>
+    <personal-options v-else-if="page==='settings'" :drive="drive">本机版 0.7.0</personal-options>
     <div v-else-if="page==='more'" class="stack">
      <section v-for="[group,items] in groups" :key="group" class="panel card nav-group">
       <h2>{{group}}</h2><button v-for="[id,icon,name] in items" :key="id" class="nav-item" @click="go(id)"><ic :n="icon"></ic>{{name}}</button>

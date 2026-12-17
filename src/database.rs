@@ -13,7 +13,11 @@ const SCHEMA: &str = concat!(
     "\n",
     include_str!("photos.sql"),
     "\n",
-    include_str!("jobs.sql")
+    include_str!("jobs.sql"),
+    "\n",
+    include_str!("remote/schema.sql"),
+    "\n",
+    include_str!("remote/files.sql")
 );
 
 fn configure(db: &Connection) -> Result<()> {

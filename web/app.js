@@ -240,7 +240,7 @@ for(const [name,component] of Object.entries({
   'photo-settings':window.PhotoSettings,'photo-tasks':window.PhotoTasks,
   'task-center':TaskCenter,'personal-options':PersonalOptions,'library-page':window.LibraryPage,'library-panel':window.LibraryPanel,'intake-panel':window.IntakePanel,
   'space-analysis':window.SpaceAnalysis,
-  'access-panel':window.AccessPanel,'operations-panel':window.OperationsPanel,'portable-panel':window.PortablePanel,
+  'access-panel':window.AccessPanel,'operations-panel':window.OperationsPanel,'remote-panel':window.RemotePanel,'portable-panel':window.PortablePanel,
   'collections-panel':window.CollectionsPanel,'shares-page':window.SharesPage,'public-share':window.PublicShare
 }))app.component(name,component);
 app.component('drive-feedback',DriveFeedback);

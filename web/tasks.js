@@ -7,6 +7,10 @@ const TaskCenter = {
     <template v-if="d.section==='uploads'">
      <section class="panel card stack">
       <div class="line-between"><h2>上传空间 <small>{{d.pending.length}} 项</small></h2><span class="badge">占用 {{d.bytes(d.user.reserved)}}</span></div>
+      <div class="notice" v-if="d.user.backupReserved">
+        其中 {{d.bytes(d.user.backupReserved)}} 由外部备份临时占用，在网盘主机上管理。
+        <button class="link" v-if="!d.s.remote" @click="d.openSetting({section:'外部备份'})">查看备份任务</button>
+      </div>
       <div class="actions">
        <button :aria-pressed="d.problemsOnly" :class="{soft:d.problemsOnly}" @click="d.problemsOnly=!d.problemsOnly">{{d.problemsOnly?'查看全部上传':'只看异常上传'}} · {{d.problems.length}}</button>
        <button @click="d.goSection('settings','upload')">上传与提醒</button>
@@ -63,6 +67,7 @@ const TaskCenter = {
      <file-tasks :drive="d"></file-tasks>
      <div class="actions">
       <button @click="d.goSection('space','rules')">自动清理规则</button>
+      <button v-if="d.user.admin&&!d.s.remote" @click="d.openSetting({section:'外部备份'})">外部备份</button>
       <button v-if="d.user.admin" @click="d.openSetting({section:'维护计划'})">维护计划</button>
       <button v-if="d.user.admin" @click="d.openSetting({section:'备份与迁移',title:'备份验证'})">备份验证</button>
      </div>
@@ -87,6 +92,7 @@ const TaskCenter = {
         <div v-for="r in d.s.failures" class="lib-row"><div class="flex1">{{d.labels[r.action]||r.action}} · {{d.map[r.node]?.name||''}} {{d.stamp(r.created)}}<small>{{r.message}}</small></div>
           <button v-if="d.map[r.node]&&((['move','copy','rename'].includes(r.action)&&!d.map[r.node].trash)||(r.action==='restore'&&d.map[r.node].trash===r.node))" @click="d.retryFile(r)">重新处理</button>
           <button v-else-if="d.map[r.node]&&!d.map[r.node].trash" @click="d.locate(d.map[r.node])">打开所在位置</button>
+          <button v-else-if="r.action.startsWith('remote')&&d.user.admin&&!d.s.remote" @click="d.openSetting({section:'外部备份'})">外部备份</button>
           <button v-else-if="r.action.startsWith('ops')&&d.user.admin" @click="d.openSetting({section:'维护计划'})">维护计划</button>
         </div>
       </details>

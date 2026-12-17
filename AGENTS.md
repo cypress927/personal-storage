@@ -76,4 +76,5 @@
 | 分享哪些版本，回收后影响哪些项目 | [有序分享清单](src/shares.rs)、[版本保护](src/versions.rs) | [实况视频紧跟照片](tests/live.py)、[同一分享的成员批量回收](tests/jobs.py) |
 | 关闭功能、清除结果、重建失败各保留什么 | [站点设置](src/settings.rs)、[文字索引](src/search.rs)、[照片分析](src/photos/analysis.rs)、[手动人物修正](src/photos/people.rs) | [文字和坐标](tests/background.py)、[照片与人物](tests/photos.py) |
 | 哪些数据库可打开或恢复 | [唯一建库与结构检查入口](src/database.rs)、[整站快照](src/backup.rs) | [不完整目录、异构库和恢复演练](tests/ops.py) |
+| 外部备份的归属、调度、取回与轮换 | [单向规则](docs/单向备份设计.md)、[任务与存储](src/remote/mod.rs)、[调度](src/remote/worker.rs)、[界面](web/remote.js) | [文件](tests/remote_files.py)、[空机恢复](tests/remote_site.py)、[交互](tests/remote_ui.cjs)、[存储适配](src/remote/storage/tests.rs) |
 | 构建或清理会影响哪些目录 | [仓库脚本](repo.py) | [隔离目录中的清理、版本检查和发布测试](tests/repo_check.py) |

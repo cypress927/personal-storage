@@ -68,6 +68,7 @@ const NavigationMixin = {
         ['analysis','按目录分析'],['trend','记录每日用量'],['trend','清空容量趋势']])add('空间',title,part);
       for(const title of ['常用位置','保存的视图'])add('整理与查找',title,'places');
       if(this.user.admin)for(const [section,fields] of Object.entries(window.adminDestinations)){
+        if(section==='外部备份'&&this.s.remote)continue;
         for(const title of new Set([section,...fields]))add(section,title,'admin')
       }
       return matches;
