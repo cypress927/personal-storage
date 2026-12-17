@@ -18,12 +18,10 @@ const labels = {
   description:'编辑描述',tags:'编辑标签',favorite:'更新收藏', pauseShare:'更新分享状态', revokeShare:'撤销链接',
   saveUpload:'保存文件', cancelUpload:'放弃上传', clearRecords:'清除已完成记录',
   resetPrefs:'重置偏好', password:'修改密码', more:'文件操作', profile:'账号菜单',
-  link:'分享链接', preview:'预览', prefs:'更新偏好', defer:'加入待处理',discardPlan:'取消计划',
+  prefs:'更新偏好', defer:'加入待处理',discardPlan:'取消计划',
   createUpload:'创建上传任务',extendUpload:'延长断点',retryUpload:'重新申请空间',finishUpload:'校验上传'
 };
 const navText = Object.fromEntries(nav.map(([k,,title])=>[k,title]));
-const uid = () => crypto.randomUUID?.()||Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('');
-const files = new Map();
 // Native autofocus may scroll directly to a footer or retain the offset of
 // the last form. Start at the title when the intended focus is out of view.
 function openDriveDialog(box, preferred) {
@@ -41,8 +39,6 @@ function openDriveDialog(box, preferred) {
     target.focus({preventScroll:true});
   }
 }
-let account;
-const partSize = 4*1024*1024;
 const fileType = f => {
   const ext = f?.name.split('.').pop().toLowerCase();
   if(f?.folder)return 'folder';
@@ -58,55 +54,20 @@ const asBytes = n => {
   const i=Math.min(Math.floor(Math.log10(n)/3),5);
   return Number((n/1000**i).toFixed(2))+' '+['B','KB','MB','GB','TB','PB'][i];
 };
-async function request(url, body) {
-  const options={headers:{'X-Drive':'1'},cache:'no-store'};
-  if(body!==undefined) {
-    if(account)options.headers['X-Drive-User']=String(account);
-    options.method='POST';
-    options.body=body instanceof Blob?body:JSON.stringify(body);
-    if(!(body instanceof Blob))options.headers['Content-Type']='application/json';
-  }
-  let res, data;
-  try {
-    res=await fetch(url,options);
-    data=await res.json();
-  } catch {
-    const e=new Error('连接中断，结果尚未确认。请检查本机服务并重试。');
-    e.uncertain=true;throw e;
-  }
-  if(!res.ok)throw new Error(data.error||'操作未完成');
-  return data;
-}
-// Only replay exactly the same intent when a response was lost.
-async function send(v) {
-  const body={key:uid(),...v};
-  try{return await request('/api/action',body)}
-  catch(e){ if(e.uncertain)return request('/api/action',body);throw e; }
-}
 const app=Vue.createApp({
-  mixins:[window.DriveSearch,window.LibraryMixin,window.CollectionsMixin,window.PortableMixin,window.SpacesMixin,window.PhotoQueueMixin],
+  mixins:[ClientMixin,SelectionMixin,UploadsMixin,window.DriveSearch,window.LibraryMixin,window.CollectionsMixin,window.PortableMixin,window.SpacesMixin,window.PhotoQueueMixin],
   data:()=>({
     nav, labels, mobile:[nav[0],nav[6],nav[7],['more','Menu','更多']],
-    page:'files',folder:0,s:{},clock:Math.floor(Date.now()/1000),loaded:false,syncing:false,
-    loginName:'',pass:'',quota:50,busy:false,query:'',sortBy:'modified',selection:[],mobileDetail:false,
+    page:'files',folder:0,busy:false,query:'',sortBy:'modified',
     notice:'',detail:'',error:'',mode:'',modalError:'',target:null,form:{},category:0,
-    publicToken:location.hash.match(/^#share\/([a-zA-Z0-9_-]+)$/)?.[1],
-    running:{},paused:{},taskErrors:{},uploadTarget:null,resumeId:0,readSequence:0,
-    queue:[],processing:false
+    publicToken:location.hash.match(/^#share\/([a-zA-Z0-9_-]+)$/)?.[1]
   }),
   computed:{
     drive(){return this},
-    user(){return this.s.user},
-    prefs(){return this.user?.prefs||{}},
     grid(){return this.prefs.grid||false},
-    map(){return Object.fromEntries((this.s.nodes||[]).map(f=>[f.id,f]))},
     balance(){return this.user.quota-this.user.used-this.user.reserved},
     free(){return Math.max(0,this.balance)},
     title(){return this.searching?'搜索结果':(this.page==='files'&&this.folder?this.map[this.folder]?.name:navText[this.page]||'更多')},
-    browser(){return ['files','recent','favorites','trash'].includes(this.page)},
-    folders(){return this.s.nodes.filter(f=>f.folder&&!f.trash)},
-    parents(){return this.folder?[{id:0,name:'我的文件'},...this.ancestors(this.folder).slice(0,-1)]:[]},
-    selected(){return this.selection.length===1?this.map[this.selection[0]]:null},
     settingsMatches(){
       const q=this.query.trim().toLowerCase();
       if(!q||this.filter||this.spaceScope!=='all'||this.lifeScope!=='active'||this.scopeId)return [];
@@ -125,20 +86,6 @@ const app=Vue.createApp({
         .flatMap(([s,entries])=>[s,...entries].filter(v=>v.includes(q)).map(v=>({section:s,title:v})));
     },
     emptyText(){return {files:'文件夹是空的',trash:'回收站是空的',favorites:'还没有收藏的文件',recent:this.prefs.recents?'还没有最近使用的文件':'记录最近使用已关闭，可在个人设置开启'}[this.page]},
-    rows(){
-      const search=this.searching;
-      if(search&&(this.searchBusy||this.searchError))return [];
-      if(this.page==='recent'&&!search)return this.prefs.recents?(this.prefs.recent||[]).map(i=>this.map[i]).filter(f=>f&&!f.trash):[];
-      return this.s.nodes.filter(f=>{
-        if(search)return !!this.matches[f.id];
-        if(this.page==='trash')return f.trash===f.id&&(this.trashScope==='all'||f.space===this.trashScope);
-        if(f.trash)return false;
-        if(this.page==='favorites')return f.fav;
-        return f.parent===this.folder;
-      }).sort((a,b)=>Number(b.folder)-Number(a.folder)||this.compareRows(a,b))
-    },
-    pending(){return this.s.uploads.filter(t=>['uploading','importing','ready','waiting'].includes(t.status))},
-    completed(){return this.s.uploads.filter(t=>['saved','cancelled','expired'].includes(t.status)).slice(0,60)},
     stats(){
       const sum=fn=>this.s.nodes.reduce((acc,f)=>acc+fn(f),0);
       return [{title:'当前文件',size:sum(f=>f.trash?0:f.size)},
@@ -151,7 +98,7 @@ const app=Vue.createApp({
       return this.s.nodes.filter(f=>n===2?f.id===f.trash:!f.trash&&!f.folder&&(n===0||f.history)).sort((a,b)=>size(b)-size(a))
     },
     modalTitle(){return this.mode==='purgeAll'?this.purgeTitle:this.mode==='cancelUpload'&&this.target?.status!=='ready'?'取消上传':labels[this.mode]},
-    danger(){return ['trash','purge','purgeAll','cancelUpload','deleteVersion','revokeShare'].includes(this.mode)},
+    danger(){return ['trash','purge','purgeAll','cancelUpload'].includes(this.mode)},
     linksAffected(){return this.linkCount(this.form.items)}
   },
   methods:{
@@ -162,54 +109,6 @@ const app=Vue.createApp({
     link(token){return location.origin+'/#share/'+token},
     feedback(text,detail=''){this.notice=text;this.detail=detail;this.error=''},
     fail(e){if(this.mode)this.modalError=e.message;else this.error=e.message},
-    // A command awaiting its state must not continue against an old
-    // snapshot just because a newer refresh started in another panel.
-    refresh(){return this.latestRead=this.readSnapshot(++this.readSequence)},
-    async readSnapshot(seq){
-      try{
-        const data=await request('/api/state');
-        if(seq!==this.readSequence)return this.latestRead;
-        if(account&&account!==data.user?.id){
-          files.clear();this.queue=[];location.replace('/');location.reload();return
-        }
-        account=data.user?.id;
-        this.s=data;this.loaded=true;this.error='';
-        this.clock=Math.floor(Date.now()/1000);
-        if(!data.user){this.close();return}
-        if(this.searching)this.scheduleSearch();
-        const active=new Set(this.pending.map(t=>t.id));
-        for(const id of files.keys())if(!active.has(id)&&!this.running[id])files.delete(id);
-        for(const id of Object.keys(this.taskErrors))if(!active.has(+id))delete this.taskErrors[id];
-        if(this.folder&&(!this.map[this.folder]||this.map[this.folder].trash)){this.folder=0;this.selection=[];}
-        // Search reconciles its selection in findMatches once results arrive.
-        if(this.selection.length&&this.browser&&!this.searching){
-          const visible=new Set(this.rows.map(f=>f.id));
-          this.selection=this.selection.filter(id=>visible.has(id));
-          if(!this.selection.length)this.mobileDetail=false
-        }else{
-          this.selection=this.selection.filter(id=>this.map[id]&&(this.searching||!this.map[id].trash))
-        }
-      } catch(e){if(seq!==this.readSequence)return this.latestRead;this.error=e.message;}
-    },
-    async login(){
-      if(this.busy)return;this.busy=true;
-      try{
-        await send({action:this.s.setup?'setup':'login',name:this.loginName,password:this.pass,quota:Math.round(this.quota*1e9)});
-        this.pass='';await this.refresh();this.go('files');this.feedback('已登录',this.user?.name)
-      }catch(e){this.error=e.message}finally{this.busy=false}
-    },
-    async logout(){
-      try{await send({action:'logout'});files.clear();location.replace('/');location.reload()}catch(e){this.fail(e)}
-    },
-    async run(payload){
-      try{
-        const result=await send(payload);
-        await this.refresh();
-        if(this.error)throw new Error('操作已提交，状态刷新失败。请先刷新核对结果。');
-        this.feedback((labels[payload.action]||'操作')+'已完成',payload.name||'');
-        return result;
-      }catch(e){this.fail(e);throw e;}
-    },
     go(page,folder=0,push=true){
       if(this.$refs.main)this.$refs.main.scrollTop=0;
       this.close();this.resetRange();this.query='';this.filter=null;this.scopeId=0;this.problemsOnly=false;this.unselect();this.page=page;this.folder=folder;
@@ -240,29 +139,6 @@ const app=Vue.createApp({
         this.$nextTick(()=>this.$refs.admin?.go(section,['恢复','迁移'].includes(title)?title:undefined))
       }
     },
-    selectAll(e){this.selection=e.target.checked?this.rows.map(f=>f.id):[]},
-    select(f){this.selection=[f.id];if(innerWidth<=760)this.enter(f)},
-    unselect(){this.selection=[];this.mobileDetail=false},
-    more(f){this.selection=[f.id];this.open('more',f)},
-    ancestors(id){
-      const items=[],seen=new Set();
-      while(id&&this.map[id]&&!seen.has(id)){items.unshift(this.map[id]);seen.add(id);id=this.map[id].parent}
-      return items;
-    },
-    pathOf(id){if(id===-1)return '照片空间';return ['我的文件',...this.ancestors(id).map(f=>f.name)].join(' / ')},
-    subtree(f){
-      if(!f.folder)return [f];
-      return this.s.nodes.filter(n=>n.trash===f.trash&&(n.id===f.id||this.ancestors(n.parent).some(p=>p.id===f.id)))
-    },
-    totalSize(f){return this.subtree(f).reduce((sum,n)=>sum+n.size+n.history,0)},
-    locate(f,versions=false){
-      if(f.photo&&!f.trash){this.go('photos');this.photoFocus=f.id;return}
-      if(f.trash)this.goTrash(f.space);
-      else this.go('files',f.parent);
-      this.selection=[f.id];this.mobileDetail=false;
-      if(versions)this.showVersions(f);
-      else this.$nextTick(()=>{const row=document.querySelector('[data-node="'+f.id+'"]');row?.focus();row?.scrollIntoView({block:'center'})});
-    },
     enter(f){
       if(f.trash){this.mobileDetail=true;return}
       if(f.folder)this.go('files',f.id);
@@ -274,14 +150,14 @@ const app=Vue.createApp({
       }else this.portablePreview(f);
       if(this.prefs.recents)this.savePrefs({recent:[f.id,...(this.prefs.recent||[]).filter(i=>i!==f.id)].slice(0,100)})
     },
-    download(f){if(f.live){this.selection=[f.id];this.bundle();return}location.href=this.url(f.current);this.feedback('已请求下载',f.name)},
-    bundle(){
+    download(f){if(f.live)return this.bundle([f]);location.href=this.url(f.current);this.feedback('已请求下载',f.name)},
+    bundle(items=this.pickedRows){
       const form=document.createElement('form'),input=document.createElement('input');
       form.method='post';form.action='/api/export';form.target='_blank';
       input.type='hidden';input.name='items';
-      input.value=JSON.stringify(this.selection.map(id=>({id,rev:this.map[id].rev})));
+      input.value=JSON.stringify(items.map(({id,rev})=>({id,rev})));
       form.append(input);document.body.append(form);form.submit();form.remove();
-      this.feedback('已请求打包下载',this.selection.length+' 项')
+      this.feedback('已请求打包下载',items.length+' 项')
     },
     async savePrefs(changes){
       try{await this.run({action:'prefs',prefs:{...this.prefs,...changes},previous:this.prefs});return true}catch{await this.refreshAfterError();return false}
@@ -291,10 +167,6 @@ const app=Vue.createApp({
     async favorite(f){
       try{await this.run({action:'favorite',id:f.id,rev:f.rev,value:!f.fav});this.feedback(f.fav?'已取消收藏':'已收藏',f.name)}catch{}
     },
-    async copyLink(token){
-      try{await navigator.clipboard.writeText(this.link(token));this.feedback('已复制链接');this.close()}
-      catch{this.open('link');this.form.token=token;this.modalError='无法自动复制，请选中链接手动复制'}
-    },
     async pauseShare(r){try{await this.run({action:'pauseShare',id:r.id,rev:r.rev,value:!r.paused})}catch{}},
     async defer(){
       if(this.busy)return;
@@ -302,12 +174,12 @@ const app=Vue.createApp({
       this.busy=true;
       try{
         if(d.items.length>1){
-          await this.run({action:'jobDefer',op:this.mode,parent:d.parent,key:'defer-'+d.key,
-            items:d.items.map(n=>({id:n.id,rev:n.rev,name:n.name}))});
+          await this.run({action:'jobDefer',op:this.mode,parent:d.parent,
+            items:d.items.map(n=>({id:n.id,rev:n.rev,name:n.name}))},d);
         }else{
           const n=d.items[0];
           await this.run({action:'defer',op:this.mode,id:n.id,rev:n.rev,parent:d.parent,
-            name:d.name,plan:d.plan,key:'defer-'+d.key+'-'+n.id})
+            name:d.name,plan:d.plan},d)
         }
         this.close();this.feedback('已留在任务与记录','原文件未改变')
       }catch(e){this.fail(e)}finally{this.busy=false}
@@ -315,7 +187,7 @@ const app=Vue.createApp({
     resumePlan(p){
       const f=this.map[p.node];
       if(!f){this.error='原项目已移除，请刷新';return}
-      this.selection=[f.id];this.open(p.action,f);
+      this.open(p.action,f);
       Object.assign(this.form,{parent:p.parent,name:p.name,plan:p.id});
       if(f.rev!==p.rev)this.modalError='原项目已变化，请核对当前项目“'+f.name+'”及目标位置后再决定。'
     },
@@ -323,27 +195,20 @@ const app=Vue.createApp({
     undo(r){
       const f=this.map[r.undo.id];
       if(!f||f.rev!==r.undo.rev||f.trash){this.error='文件状态已变化，请刷新并核对';return}
-      this.selection=[f.id];this.open(r.action,f);
+      this.open(r.action,f);
       Object.assign(this.form,{parent:r.undo.oldParent,name:r.undo.oldName,undo:true});
     },
 
-    open(mode,item,version){
-      const f=item||this.selected;
+    open(mode,item){
+      const items=this.operationItems(mode,item);
+      const f=item||(items.length===1?items[0]:null);
       this.mode=mode;this.modalError='';this.target=f;
-      const items=mode==='purgeAll'?this.rows.slice():mode==='saveUpload'?[]:this.selection.map(id=>this.map[id]).filter(Boolean);
-      if(items.length>1&&['trash','move','copy'].includes(mode)){
-        const chosen=new Set(items.map(i=>i.id));
-        for(let i=items.length-1;i>=0;i--)if(this.ancestors(items[i].parent).some(p=>chosen.has(p.id)))items.splice(i,1);
-      }
-      let name=mode==='mkdir'?'':f?.name||(items.length===1?items[0].name:'');
-      let parent=mode==='mkdir'?this.folder:f?.parent||0;
-      if(mode==='saveUpload' && this.conflict(f)){
-        const p=name.lastIndexOf('.');
-        const stem=p>0?name.slice(0,p):name,ext=p>0?name.slice(p):'';
-        for(let i=2;this.taken(name,parent);i++)name=stem+' ('+i+')'+ext;
-      }
-      const same=mode==='saveUpload'&&f.parent!==-1?this.s.nodes.find(n=>!n.trash&&!n.folder&&n.parent===f.parent&&n.name===f.name):null;
-      this.form={items,name,parent,restoreOriginal:mode==='restore'&&items.length>1,version,same,asNew:!f?.target,tags:f?.tags||'',description:f?.description||'',days:this.s.settings.shareDays,code:'',key:uid()};
+      // Read source and destination revisions from the same snapshot, even
+      // if returning to this tab triggers a refresh during confirmation.
+      const parent=['mkdir','mkdirTree'].includes(mode)?this.folder:f?.parent||0;
+      this.form={items,snapshot:this.map,parent,name:f?.name||'',
+        restoreOriginal:mode==='restore'&&items.length>1,tags:f?.tags||'',description:f?.description||''};
+      if(mode==='saveUpload')Object.assign(this.form,this.uploadForm(f));
       if(mode==='purge'||mode==='purgeAll'){
         const form=this.form;
         send({action:'purgePreview',ids:items.map(i=>i.id)}).then(result=>{form.estimate=result}).catch(e=>{
@@ -361,184 +226,28 @@ const app=Vue.createApp({
       const a=this.mode,f=this.target,d=this.form;
       try{
         if(a==='password'){
-          await this.run({action:a,password:d.password,current:d.current});
+          await this.run({action:a,password:d.password,current:d.current},d)
         }else if(a==='resetPrefs'){
-          await this.run({action:'prefs',prefs:{},previous:this.prefs})
+          await this.run({action:'prefs',prefs:{},previous:this.prefs},d)
         }else if(a==='clearRecords'){
-          await this.run({action:a})
+          await this.run({action:a},d)
         }else if(a==='saveUpload'){
-          await this.saveReady(f,{name:d.name,parent:d.parent,confirm:true,
-            parentRev:this.map[d.asNew?d.parent:f.parent]?.rev||0,target:d.asNew?0:(f.target||d.same?.id),target_rev:d.asNew?0:(f.target_rev||d.same?.rev),discardHistory:!!d.discardHistory});
+          await this.saveReady(f,d)
         }else if(a==='cancelUpload'){
-          await this.run({action:a,id:f.id,rev:f.rev});files.delete(f.id);
+          await this.run({action:a,id:f.id,rev:f.rev},d)
         }else if(a==='mkdir'){
-          await this.run({action:a,name:d.name,parent:this.folder,key:d.key})
+          await this.run({action:a,name:d.name,parent:d.parent,parentRev:d.snapshot[d.parent]?.rev||0},d)
         }else if(a==='mkdirTree'){
-          const sub=f=>f.webkitRelativePath.split('/').slice(1,-1).join('/');
-          const paths=[...new Set(d.batch.map(sub))];
-          const result=await this.run({action:a,name:d.name,parent:d.parent,paths,key:d.key});
-          this.go('files',result.id);
-          this.enqueue(d.batch,null,file=>result.folders[sub(file)]);
-        }else if(a==='share'){
-          const result=await this.run({action:a,id:f.id,rev:f.rev,days:d.days,code:d.code,key:d.key});
-          this.mode='link';this.form.token=result.token;return
-        }else if(a==='revokeShare'||a==='deleteVersion'||a==='restoreVersion'||a==='tags'||a==='description'){
-          await this.run({action:a,id:f.id,rev:f.rev,tags:d.tags,description:d.description,version:d.version});
-        }else if(d.pendingJob||d.items.length>1||a==='purgeAll'){
-          await window.submitFileBatch(this,a==='purgeAll'?'purge':a,d);
-          if(this.form!==d)return;
+          await this.uploadFolder(d)
+        }else if(a==='tags'||a==='description'){
+          await this.run({action:a,id:f.id,rev:f.rev,[a]:d[a]},d)
         }else{
-          const n=d.items[0];
-          const payload={action:a,id:n.id,rev:n.rev,key:d.key+'-'+n.id,plan:d.plan};
-          if(['rename','move','copy','restore'].includes(a))payload.name=d.name;
-          if(['move','copy','restore'].includes(a)){
-            payload.parent=n.photo?n.parent:d.parent;payload.parentRev=this.map[payload.parent]?.rev||0;
-          }
-          const result=await this.run(payload);
-          this.unselect();
-          if(result.lostAlbums)this.feedback('已恢复，部分相册已删除',result.lostAlbums+' 个相册关联无法恢复')
+          await window.submitFileOperation(this,a,d)
         }
+        if(this.form!==d)return;
         this.close()
       }catch(e){this.modalError=e.message}
       finally{this.busy=false}
-    },
-    taken(name,parent){return this.s.nodes.some(n=>n.name===name&&n.parent===parent&&!n.trash)},
-    conflict(t){
-      if(t.status!=='ready'||t.parent===-1)return '';
-      if(t.parent&&(!this.map[t.parent]||this.map[t.parent].trash))return '原位置已不存在，请更换保存位置。';
-      if(t.target && (this.map[t.target]?.rev!==t.target_rev||this.map[t.target]?.trash))return '原文件已经变化，可以另存为新文件。';
-      if(!t.target&&this.taken(t.name,t.parent))return '目标目录已有同名文件，请重命名或更换位置。';
-      return '';
-    },
-    status(t){
-      if(t.status==='uploading'&&t.received===t.size)return t.error?'校验待重试':'等待校验';
-      if(t.status==='uploading'&&!this.running[t.id])return '已暂停';
-      return {waiting:'等待空间',uploading:'上传中',ready:'已校验，尚未保存',importing:'正在校验',saved:'已保存',cancelled:'已放弃',expired:'断点已过期'}[t.status]
-    },
-    pick(target=null){
-      this.uploadTarget=target;
-      const input=this.$refs.picker;input.multiple=!target;input.value='';input.click()
-    },
-    picked(e){
-      const batch=[...e.target.files];e.target.value='';
-      if(batch.length>1)this.$refs.intake.review(batch,'files');else this.enqueue(batch,this.uploadTarget)
-    },
-    folderPicked(e){
-      const batch=[...e.target.files];e.target.value='';
-      if(!batch.length)return;
-      this.open('mkdirTree');
-      Object.assign(this.form,{batch,parent:this.folder,name:batch[0].webkitRelativePath.split('/')[0]})
-    },
-    dropFiles(e){
-      if(this.searching){this.error='搜索结果不能接收文件，请打开目标文件夹后上传';return}
-      if(this.mode||document.querySelector('dialog[open]'))return;
-      if(this.page==='photos')this.addPhotos([...e.dataTransfer.files]);
-      else if(this.page==='files')this.$refs.intake.drop(e.dataTransfer)
-    },
-    clearQueue(){
-      const count=this.queue.length;
-      this.queue=[];this.queuePaused=false;this.feedback('已取消 '+count+' 项排队','已创建的上传任务不受影响')
-    },
-    async enqueue(items,target,directory,auto=this.s.settings.autoSave){
-      const parent=this.folder;
-      for(const file of items)this.queue.push({file,target:typeof target==='function'?target(file):target,parent:directory?directory(file):parent,auto,key:uid()});
-      return this.processQueue()
-    },
-    async processQueue(){
-      if(this.processing||this.queuePaused)return;
-      this.processing=true;
-      try{
-        while(this.queue.length&&!this.queuePaused){
-          const job=this.queue.shift(),{file,target,parent,auto,key}=job;
-          try{
-            const t=await this.run({action:'createUpload',key,name:file.name,size:file.size,parent,autoSave:auto,target:target?.id||0,target_rev:target?.rev||0});
-            files.set(t.id,file);
-            if(t.status==='waiting'){this.error='可用配额不足，请到上传空间处理';continue}
-            await this.transferUpload(t.id,auto)
-          }catch(e){this.queue.unshift(job);this.queuePaused=true;job.issue=e.message;this.fail(e)}
-        }
-      }finally{this.processing=false}
-    },
-    async extend(t){try{await this.run({action:'extendUpload',id:t.id,rev:t.rev})}catch{}},
-    async retryUpload(t){
-      try{
-        const result=await this.run({action:'retryUpload',id:t.id,rev:t.rev});
-        if(result.status==='uploading')this.resumeTask(this.s.uploads.find(x=>x.id===t.id));
-      }catch{}
-    },
-    resumeTask(t){
-      if(t.received===t.size||files.has(t.id)){this.transferUpload(t.id,t.autoSave);return}
-      this.resumeId=t.id;this.$refs.resume.value='';this.$refs.resume.click()
-    },
-    async resumePicked(e){
-      const file=e.target.files[0],t=this.s.uploads.find(n=>n.id===this.resumeId);
-      e.target.value='';
-      if(!t||!file)return;
-      if(file.size!==t.size){this.error='文件大小与原文件不同，请重新选择';return}
-      await this.transferUpload(t.id,t.autoSave,file)
-    },
-    async transferUpload(id,auto,reselected=null){
-      if(this.running[id])return;
-      this.running[id]=true;this.paused[id]=false;delete this.taskErrors[id];
-      const t=this.s.uploads.find(x=>x.id===id),file=reselected||files.get(id);
-      try{
-        if(!t)throw Error('上传任务已变化，请刷新并核对结果');
-        // Verify the complete prefix locally, without sending old bytes again.
-        if(reselected&&t.received){
-          let verified=0;
-          for(const [start,size,hash] of await send({action:'partList',id})){
-            if(this.paused[id])return;
-            const sum=await driveHash(file.slice(start,start+size));
-            if(start!==verified||sum!==hash)
-              throw new Error('已上传部分与所选文件不一致，请重新选择原文件');
-            verified+=size;
-          }
-          if(verified!==t.received)throw new Error('任务已变化，请重新核对进度');
-        }
-        // Only retain the replacement after every accepted byte has matched.
-        if(reselected)files.set(id,reselected);
-        // Explicitly hand an older API-created upload to the server before
-        // sending the last part, keeping the original save policy intact.
-        if(!t.delegated&&t.status==='uploading'){
-          await send({action:'jobResumeUpload',id,rev:t.rev,autoSave:t.autoSave});
-        }
-        let offset=t.received;
-        while(offset<t.size){
-          if(this.paused[id]){this.feedback('已暂停上传',t.name);return}
-          const size=Math.min(partSize,this.prefs.uploadLimit?Math.max(16384,this.prefs.uploadLimit*512):partSize);
-          const part=file.slice(offset,Math.min(offset+size,t.size));
-          await this.pace(part.size,id);
-          if(this.paused[id]){this.feedback('已暂停上传',t.name);return}
-          const result=await request('/api/part?id='+id+'&offset='+offset,part);
-          offset+=part.size;
-          const row=this.s.uploads.find(x=>x.id===id);
-          if(row)row.received=result.received;
-          if(this.prefs.progress!==false)this.feedback('上传中 '+Math.floor(offset/t.size*100)+'%',t.name)
-        }
-        this.feedback('正在校验',t.name);
-        const result=await this.run({action:'finishUpload',id});
-        files.delete(id);
-        if(result.status==='saved'){this.feedback('已保存',this.map[result.node]?.name||t.name);return}
-        if(result.error)throw Error(result.error);
-        // Once the final byte reaches the server, the persisted save policy
-        // belongs to the task. Never make a second browser-side attempt.
-        this.feedback(auto?'已校验，请在上传空间确认保存':'已上传，等待保存',t.name)
-      }catch(e){
-        await this.refresh();
-        const current=this.s.uploads.find(x=>x.id===id);
-        if(!this.error&&current?.status==='saved'){
-          files.delete(id);delete this.taskErrors[id];
-          this.feedback('已保存',this.map[current.node]?.name||current.name);
-          return
-        }
-        this.taskErrors[id]=current?.error||e.message;
-        this.error=e.message+' · 进入任务与记录处理'
-      }finally{delete this.running[id];delete this.paused[id]}
-    },
-    async saveReady(t,options){
-      const result=await this.run({action:'saveUpload',id:t.id,rev:t.rev,...options});
-      delete this.taskErrors[t.id];
-      this.feedback('已保存',this.map[result.node]?.name||t.name)
     }
   },
   async mounted(){

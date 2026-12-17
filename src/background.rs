@@ -1,9 +1,19 @@
 //! Durable index intents. A source change and its dirty marker commit together.
 //! Only the dispatcher takes work. It releases SQL before decoding or inference,
 //! then checks the source, ticket and settings again in the publishing transaction.
-use crate::*;
+use crate::accounts::{is_admin, require_admin, user};
+use crate::core::{err, now, num, txt, Error, Result};
+use crate::server::writable;
+use crate::settings::setting;
+use crate::{blocking, documents, inference, models, photos, search, settings, upload, App};
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode};
+use axum::Json;
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::{json, Value};
+use std::fs;
+use std::path::Path;
 use std::time::Duration;
-const TYPES: [&str; 6] = ["documents", "geo", "ocr", "faces", "scenes", "semantic"];
 fn text(kind: &str) -> bool {
     matches!(kind, "ocr" | "documents")
 }
@@ -27,7 +37,19 @@ fn bump(c: &Connection, uid: i64) -> Result<()> {
 }
 pub fn command(c: &Connection, uid: i64, action: &str, v: &Value) -> Result<Value> {
     let cat = txt(v, "category");
-    let site = v["global"] == true;
+    let site = match v.get("global") {
+        None => false,
+        Some(Value::Bool(value)) => *value,
+        _ => return err("请指定操作范围"),
+    };
+    if action != "indexLimits"
+        && !text(cat)
+        && !photos::KINDS.contains(&cat)
+        && cat != "all"
+        && !(cat == "similar" && action == "indexPause")
+    {
+        return err("无效的索引类别");
+    }
     if site || action == "indexLimits" {
         require_admin(c, uid)?
     }
@@ -51,9 +73,6 @@ pub fn command(c: &Connection, uid: i64, action: &str, v: &Value) -> Result<Valu
             )?;
         }
         "indexPause" => {
-            if !TYPES.contains(&cat) && !matches!(cat, "all" | "similar") {
-                return err("无效的索引类别");
-            }
             let Some(value) = v["paused"].as_bool() else {
                 return err("请明确指定暂停或继续");
             };
@@ -63,7 +82,15 @@ pub fn command(c: &Connection, uid: i64, action: &str, v: &Value) -> Result<Valu
             )?;
         }
         "indexRetry" => {
-            let id = num(v, "id");
+            // Omitting an ID explicitly requests all failures in the category.
+            // Invalid IDs must never silently widen the scope.
+            let id = match v.get("id") {
+                None => 0,
+                Some(value) => match value.as_i64() {
+                    Some(id) if id > 0 => id,
+                    _ => return err("请选择需要重试的项目"),
+                },
+            };
             let count=c.execute("UPDATE index_tasks SET issue='',attempts=0,again=0,ticket=lower(hex(randomblob(16))) WHERE issue<>'' AND (?1='all' OR category=?1)
       AND version IN (SELECT current FROM nodes WHERE (?2=0 OR uid=?2) AND trash IS NULL AND (?3=0 OR id=?3))",params![cat,owner,id])?;
             if count == 0 {
@@ -82,10 +109,9 @@ pub fn rescan(c: &Connection) -> Result<()> {
 }
 fn enabled(c: &Connection) -> Result<Value> {
     let mut cfg = photos::settings(c)?;
-    let opts = settings(c)?;
-    for k in ["documents", "ocr"] {
-        cfg[k] = opts[k].clone()
-    }
+    let opts = settings::read(c)?;
+    cfg["documents"] = opts.documents.into();
+    cfg["ocr"] = opts.ocr.into();
     cfg["textEpoch"] = setting(c, "indexEpoch", "initial")?.into();
     Ok(cfg)
 }
@@ -159,7 +185,7 @@ fn discover(c: &Connection, cfg: &Value) -> Result<bool> {
             create.execute(params![ver, cat, fmt])?;
         }
         if row.get::<_, i64>(3)? == -1 {
-            for k in ["faces", "scenes", "semantic", "geo"] {
+            for k in photos::KINDS {
                 if cfg[k] == true && !photo.query_row(params![id, k], |r| r.get::<_, bool>(0))? {
                     create.execute(params![ver, k, k])?;
                 }
@@ -248,7 +274,7 @@ impl Work {
             k => inference::predict(root, k, &self.object, "", memory),
         }
     }
-    fn publish(&self, c: &Connection, mut value: Value) -> Result<()> {
+    fn publish(&self, c: &rusqlite::Transaction<'_>, mut value: Value) -> Result<()> {
         let kind = self.kind.as_str();
         if text(kind) {
             let body = value["text"].take();
@@ -268,32 +294,7 @@ impl Work {
             // One immutable object can have multiple current filenames.
             c.execute("DELETE FROM index_tasks WHERE category=? AND format=? AND version IN (SELECT v.id FROM versions v JOIN nodes n ON v.node=n.id WHERE n.uid=? AND v.object=?)",params![kind,self.fmt,self.uid,self.object])?;
         } else {
-            if self.rebuild {
-                c.execute(
-                    "DELETE FROM photo_analysis WHERE node=? AND kind=?",
-                    params![self.id, kind],
-                )?;
-                if kind == "faces" {
-                    c.execute(
-                        "DELETE FROM photo_faces WHERE node=? AND manual=0",
-                        [self.id],
-                    )?;
-                    c.execute(
-                        "UPDATE photo_faces SET embedding=NULL WHERE node=?",
-                        [self.id],
-                    )?;
-                }
-            }
-            let data = match kind {
-                "semantic" => value["vector"].take(),
-                "scenes" => value["scenes"].take(),
-                _ => value,
-            };
-            let v = json!({"id":self.id,"version":self.version,"epoch":self.epoch,"kind":kind,"value":data});
-            photos::publish(c, self.uid, &v)?;
-            if self.rebuild && kind == "faces" {
-                photos::clean_empty(c, self.uid)?
-            }
+            photos::publish(c, self.uid, self.id, kind, value, self.rebuild)?;
             c.execute("DELETE FROM index_tasks WHERE ticket=?", [&self.ticket])?;
         }
         bump(c, self.uid)
@@ -491,10 +492,10 @@ pub async fn embedding(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::database;
 
     fn fixture() -> Result<Connection> {
-        let c = Connection::open_in_memory()?;
-        c.execute_batch(SCHEMA)?;
+        let c = database::memory()?;
         c.execute_batch(
             "INSERT INTO users(id,name,password,quota) VALUES(1,'owner','',100);
              INSERT INTO objects VALUES('a','a',1),('b','b',1);
@@ -548,10 +549,12 @@ mod tests {
              INSERT INTO content_index VALUES(1,'a','ocr','existing','');",
         )?;
         let item = take(&c)?;
+        let tx = c.unchecked_transaction()?;
         item.publish(
-            &c,
+            &tx,
             json!({"text":"a","width":10,"height":8,"boxes":[[0,1,0,0,4,4]]}),
         )?;
+        tx.commit()?;
         rescan(&c)?;
         let cfg = enabled(&c)?;
         discover(&c, &cfg)?;

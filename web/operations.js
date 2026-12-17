@@ -68,7 +68,7 @@ window.OperationsPanel = {
       if(this.busy||!this.action)return
       this.busy=true;this.error=''
       try{
-        const result=await this.run({...this.draft})
+        const result=await this.run({...this.draft},this.draft)
         if(result.report)this.download(result.report)
         if(this.review)this.reportKind=this.action
         if(result.name)this.name=result.name
@@ -160,7 +160,7 @@ window.OperationsPanel = {
       </section>
       <section class="panel card stack">
         <div class="line-between ops-top"><h2>升级与回退</h2><small>当前版本 {{ops.version}}</small></div>
-        <p>升级检查会核对当前数据库和引用，并在独立目录演练还原所选备份。需要为备份解包及新旧实例预留空间。请使用可信来源、对应平台的程序。</p>
+        <p>升级检查会核对数据库和文件引用，并用当前程序在独立目录演练恢复。开发版只接受与自身结构一致的数据库和备份。请为备份解包及新旧实例预留空间。</p>
         <div class="actions">
           <button :disabled="!selected" @click="show('opsUpgradeCheck')">升级检查</button>
           <button @click="show('opsHealth')">下载健康报告</button>
@@ -168,7 +168,7 @@ window.OperationsPanel = {
         </div>
         <ol class="admin-steps">
           <li><h3>准备可回退的副本</h3><p>暂停自动计划，关闭局域网访问。创建手动备份并完成升级检查。等到安全停机完成后，再把原程序、整个 data 目录及可选的 models 目录复制到独立目录。旧目录完整保留。</p></li>
-          <li><h3>在副本中启动新版本</h3><p>只替换副本里的程序，用新程序在本机启动。先核对文件、配额、任务和索引，再运行“校验文件内容”和“恢复演练”。检查通过后再恢复计划和访问范围。</p></li>
+          <li><h3>在副本中启动新版本</h3><p>用来源可信、适合当前平台的新程序启动副本。如果数据库结构不匹配，请保留原目录，在空目录启动新程序。副本能启动时，核对文件、配额、任务和索引，运行“校验文件内容”和“恢复演练”后再恢复计划和访问范围。</p></li>
           <li><h3>需要回退时</h3><p>停止新程序。没有新增写入时，重新启动原目录的程序即可。已有新写入时先保留新目录，导出变更后再回退并核对。不要让旧程序直接打开已升级的数据库。</p></li>
         </ol>
       </section>

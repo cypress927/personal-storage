@@ -2,14 +2,10 @@
 import argparse
 import hashlib
 import json
-import os
-from pathlib import Path
 import secrets
-import shutil
-import tempfile
 import time
 
-from smoke import Client, server, WORK
+from support import Client, WORK, instance, server
 
 MANIFEST = json.loads((WORK.parent / "tools/models.json").read_text(encoding="utf-8"))
 API = "/api/models"
@@ -123,7 +119,5 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--download", choices=["faces", "clip", "all"])
     pack = parser.parse_args().download
-    with tempfile.TemporaryDirectory(dir=WORK, prefix="model-check-") as scratch:
-        exe = Path(scratch) / ("cloud-drive.exe" if os.name == "nt" else "cloud-drive")
-        shutil.copy(WORK / "target" / os.environ.get("PROFILE", "debug") / exe.name, exe)
-        check(exe, ["faces", "clip"] if pack == "all" else ([pack] if pack else []))
+    with instance("model-check") as binary:
+        check(binary, ["faces", "clip"] if pack == "all" else ([pack] if pack else []))

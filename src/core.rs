@@ -1,7 +1,8 @@
-use super::*;
-use argon2::{password_hash::SaltString, Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use rusqlite::Connection;
+use serde_json::{json, Value};
+use std::path::Path;
 
 #[derive(Debug)]
 pub struct Error(pub StatusCode, pub String);
@@ -65,23 +66,13 @@ pub fn check_name(s: &str) -> Result<()> {
     }
     Ok(())
 }
-pub fn hash_password(s: &str) -> Result<String> {
-    let salt = SaltString::encode_b64(&token().as_bytes()[..24]).unwrap();
-    Argon2::default()
-        .hash_password(s.as_bytes(), &salt)
-        .map(|v| v.to_string())
-        .map_err(|_| Error(StatusCode::INTERNAL_SERVER_ERROR, "无法加密密码".into()))
-}
-pub fn check_password(s: &str) -> Result<String> {
-    if !(8..=128).contains(&s.chars().count()) {
-        return err("密码长度应为 8 到 128 个字符");
-    }
-    hash_password(s)
-}
-pub fn verify(s: &str, hash: &str) -> bool {
-    PasswordHash::new(hash)
-        .map(|p| Argon2::default().verify_password(s.as_bytes(), &p).is_ok())
-        .unwrap_or(false)
+/// Persist changes to directory entries on systems supporting directory fsync.
+pub fn sync_dir(path: &Path) -> Result<()> {
+    #[cfg(unix)]
+    std::fs::File::open(path)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
 }
 // The filesystem and the account quota are different limits. Check at
 // each materialization, after the idempotent replay path has returned.
@@ -99,136 +90,4 @@ pub fn space(c: &Connection, uid: i64) -> Result<(i64, i64, i64)> {
         (SELECT coalesce(sum(size),0) FROM versions v JOIN nodes n ON n.id=v.node WHERE n.uid=?1),
         (SELECT coalesce(sum(size),0) FROM uploads WHERE uid=?1 AND status IN ('uploading','importing','ready'))
         FROM users WHERE id=?1",[uid],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?)
-}
-pub fn setting(c: &Connection, key: &str, default: &str) -> Result<String> {
-    Ok(
-        c.query_row("SELECT value FROM settings WHERE key=?", [key], |r| {
-            r.get(0)
-        })
-        .optional()?
-        .unwrap_or_else(|| default.into()),
-    )
-}
-pub fn settings(c: &Connection) -> Result<Value> {
-    Ok(
-        json!({"autoSave":setting(c,"autoSave","true")?=="true","dedup":setting(c,"dedup","true")?=="true",
-        "history":setting(c,"history","true")?=="true","shareDays":setting(c,"shareDays","7")?.parse::<i64>().unwrap_or(7),
-        "documents":setting(c,"documents","true")?=="true","ocr":setting(c,"ocr","true")?=="true",
-        "resumeHours":setting(c,"resumeHours","24")?.parse::<i64>().unwrap_or(24)}),
-    )
-}
-pub fn cookie(h: &HeaderMap) -> String {
-    let raw = h
-        .get("cookie")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .split(';')
-        .find_map(|p| p.trim().strip_prefix("drive_session="))
-        .unwrap_or("");
-    hex::encode(Sha256::digest(raw.as_bytes()))
-}
-pub fn user(c: &Connection, h: &HeaderMap) -> Result<i64> {
-    access::check_session(c, h)?;
-    let uid: i64=c.query_row("SELECT uid FROM sessions s JOIN users u ON u.id=s.uid WHERE s.token=? AND s.expires>? AND u.disabled=0",
-        params![cookie(h),now()],|r|r.get(0)).optional()?.ok_or_else(||Error(StatusCode::UNAUTHORIZED,"请登录后继续".into()))?;
-    // Tabs share a cookie. Never apply an old tab's edits to a new account.
-    if let Some(expected) = h.get("x-drive-user") {
-        if expected.as_bytes() != uid.to_string().as_bytes() {
-            return err("登录账号已变化，请刷新页面后继续");
-        }
-    }
-    Ok(uid)
-}
-pub fn is_admin(c: &Connection, uid: i64) -> Result<bool> {
-    Ok(c.query_row("SELECT admin FROM users WHERE id=?", [uid], |r| r.get(0))?)
-}
-pub fn require_admin(c: &Connection, uid: i64) -> Result<()> {
-    if !is_admin(c, uid)? {
-        return err("仅管理员可以执行此操作");
-    }
-    Ok(())
-}
-pub fn login(c: &mut Connection, v: &Value, h: &HeaderMap) -> Result<(Value, String)> {
-    let name = txt(v, "name");
-    let pass = txt(v, "password");
-    let tx = c.transaction()?;
-    let uid = if txt(v, "action") == "setup" {
-        if tx.query_row("SELECT count(*) FROM users", [], |r| r.get::<_, i64>(0))? != 0 {
-            return err("已完成初始化，请登录");
-        }
-        check_name(name)?;
-        tx.execute(
-            "INSERT INTO users(name,password,admin,quota) VALUES(?,?,1,?)",
-            params![
-                name,
-                check_password(pass)?,
-                if num(v, "quota") > 0 {
-                    num(v, "quota").min(9000000000000000)
-                } else {
-                    50000000000
-                }
-            ],
-        )?;
-        tx.last_insert_rowid()
-    } else {
-        let row = tx
-            .query_row(
-                "SELECT id,password FROM users WHERE name=? AND disabled=0",
-                [name],
-                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
-            )
-            .optional()?;
-        match row {
-            Some((id, hash)) if verify(pass, &hash) => id,
-            _ => return err("账号或密码不正确，或账号已停用"),
-        }
-    };
-    let session = token();
-    tx.execute("DELETE FROM sessions WHERE expires<=?", [now()])?;
-    tx.execute(
-        "INSERT INTO sessions(token,uid,expires) VALUES(?,?,?)",
-        params![hex::encode(Sha256::digest(&session)), uid, now() + 604800],
-    )?;
-    if let Some(generation) = access::remote(h) {
-        tx.execute(
-            "INSERT INTO lan_sessions VALUES(?,?)",
-            params![hex::encode(Sha256::digest(&session)), generation],
-        )?;
-    }
-    tx.commit()?;
-    Ok((
-        json!({"ok":true}),
-        format!("drive_session={session}; HttpOnly; SameSite=Strict; Path=/; Max-Age=604800"),
-    ))
-}
-pub fn snapshot(c: &Connection, root: &Path, h: &HeaderMap) -> Result<Value> {
-    let Ok(uid) = user(c, h) else {
-        return Ok(
-            json!({"setup":!c.query_row("SELECT EXISTS(SELECT 1 FROM users)",[],|r|r.get::<_,bool>(0))?}),
-        );
-    };
-    let (name, admin, prefs): (String, bool, String) = c.query_row(
-        "SELECT name,admin,prefs FROM users WHERE id=?",
-        [uid],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-    )?;
-    let (quota, used, reserved) = space(c, uid)?;
-    let mut data = files::state(c, uid)?;
-    data["user"] = json!({"id":uid,"name":name,"admin":admin,"quota":quota,"used":used,"reserved":reserved,
-        "prefs":serde_json::from_str::<Value>(&prefs).unwrap_or(json!({}))});
-    data["uploads"] = upload::state(c, uid)?;
-    data["settings"] = settings(c)?;
-    search::annotate(c, uid, &mut data)?;
-    library::annotate(c, uid, &mut data)?;
-    access::annotate(c, h, uid, &mut data)?;
-    photos::annotate(c, uid, &mut data)?;
-    background::annotate(c, uid, &mut data)?;
-    live::annotate(c, uid, &mut data)?;
-    data["collections"] = collections::state(c, uid)?;
-    records::annotate(c, uid, &mut data)?;
-    if admin {
-        data["admin"] = admin::state(c, root)?;
-        data["admin"]["ops"] = operations::state(c, root)?;
-    }
-    Ok(data)
 }

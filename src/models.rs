@@ -1,12 +1,24 @@
 //! Optional local inference packs. Both the installer and the server use
 //! the same pinned resource list as the offline deployment utility.
 mod install;
-use crate::*;
+use crate::accounts::{is_admin, require_admin, user};
+use crate::core::{err, txt, Error, Result};
+use crate::server::writable;
+use crate::{access, blocking, App};
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode};
+use axum::routing::get;
+use axum::{Json, Router};
 pub(crate) use install::{recover, shutdown};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
+use std::fs;
 use std::fs::File;
 use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
+use std::sync::Mutex;
 
 #[derive(serde::Deserialize)]
 struct Resource {

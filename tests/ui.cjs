@@ -14,7 +14,12 @@ fs.copyFileSync(path.join(work,"target",process.env.PROFILE||"debug",program),ex
 const server = spawn(exe, ["--port","0"],{cwd:root,stdio:["ignore","pipe","inherit"]});
 let browser, page;
 const errors=[];
-const shot = name=>page.screenshot({path:path.join(work,name+".png")});
+const shot = async name=>{
+  if(name!=="error"&&process.env.UI_SCREENSHOTS!=="1")return;
+  const file=path.join(work,"screenshots",name+".png");
+  await page.screenshot({path:file});
+  if(name==="error")console.error("失败截图",file);
+};
 (async()=>{
   const [line]=await once(server.stdout,"data");
   const url=line.toString().match(/http:\/\/127\.0\.0\.1:\d+/)[0];
@@ -24,15 +29,32 @@ const shot = name=>page.screenshot({path:path.join(work,name+".png")});
   page.on("pageerror",e=>{console.log(e.message);errors.push(e.message)});
   page.on("console",m=>{if(m.type()==="warning")console.log(m.text().slice(0,250))});
   const btn=(name,outer=page)=>outer.getByRole("button",{name,exact:true});
-  const nav=name=>btn(name,page.locator(".sidebar")).click();
+  // Pending tasks and expiring shares append a count to the accessible name.
+  // Anchor both ends so 空间 never matches 照片空间.
+  const nav=name=>page.locator(".sidebar nav").getByRole("button",{
+    name:new RegExp("^"+name+"(?:\\s*\\d+)?$")
+  }).click();
   const dialog=page.locator("dialog[open]").first();
   const file={name:"春季画册.txt",mimeType:"text/plain",buffer:Buffer.from("My drive")};
   await page.goto(url);
   await page.locator('input[autocomplete=username]').fill("林然");
   await page.locator('input[type=password]').fill(randomUUID());
   await shot("setup");
-  await btn("创建管理员账号").click();
-  await btn("新建文件夹").waitFor();
+  // Commit setup and set the cookie, then corrupt the response body.
+  // The client must reconcile the session instead of creating a second one.
+  let setupCalls=0;
+  const lostSetup=async route=>{
+    if(route.request().postDataJSON().action!=="setup")return route.continue();
+    setupCalls++;
+    const response=await route.fetch();
+    await route.fulfill({response,body:"{"});
+  };
+  await page.route("**/api/action",lostSetup);
+  try {
+    await btn("创建管理员账号").click();
+    await btn("新建文件夹").waitFor();
+    assert.equal(setupCalls,1);
+  } finally { await page.unroute("**/api/action",lostSetup); }
   await btn("新建文件夹").click();
   await dialog.locator("input").fill("设计资料");
   await dialog.locator("button[type=submit],footer .primary").last().click();
@@ -51,7 +73,7 @@ const shot = name=>page.screenshot({path:path.join(work,name+".png")});
   await upload();
   await page.locator(".feedback.error").waitFor();
   await page.reload();
-  await page.locator(".sidebar .nav-item").filter({hasText:"任务与记录"}).click();
+  await nav("任务与记录");
   await btn("处理保存").click();
   await shot("conflict");
   await btn("重试保存").click();
@@ -74,7 +96,7 @@ const shot = name=>page.screenshot({path:path.join(work,name+".png")});
   await btn("重命名",dialog).click();
   await dialog.locator("input").fill("第一次计划.txt");
   await btn("稍后处理",dialog).click();
-  await page.locator(".sidebar .nav-item").filter({hasText:"任务与记录"}).click();
+  await nav("任务与记录");
   await btn("继续处理").click();
   await dialog.locator("input").fill("更新画册.txt");
   await btn("稍后处理",dialog).click();
@@ -131,6 +153,12 @@ const shot = name=>page.screenshot({path:path.join(work,name+".png")});
   await page.locator(".admin-tabs").first().waitFor();
   await shot("admin");
   await btn("备份与迁移",page.locator(".admin-tabs").first()).click();
+  const backups=async()=> (await (await page.request.get(url+"/api/state")).json()).admin.backups;
+  const beforeBackup=(await backups()).length;
+  await btn("创建备份").click();
+  await require("./retry.cjs")(page, "backup", dialog, btn("创建备份",dialog),
+    ()=>dialog.waitFor({state:"hidden"}));
+  assert.equal((await backups()).length,beforeBackup+1);
   await btn("迁移").click();
   await shot("migration");
   await nav("我的文件");

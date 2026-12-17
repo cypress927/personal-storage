@@ -82,8 +82,8 @@
        <div class="actions" v-else>
         <button v-if="searching&&selected" @click="showLocation(selected)"><ic n="FolderOpen"></ic>打开所在位置</button>
         <button v-if="selected&&!selected.folder" @click="download(selected)"><ic n="Download"></ic>下载</button>
-        <button v-else @click="bundle"><ic n="Download"></ic>打包下载</button>
-        <button v-if="selection.every(id=>!map[id]?.folder)" @click="shareSelection()"><ic n="Link"></ic>分享链接</button>
+        <button v-else @click="bundle()"><ic n="Download"></ic>打包下载</button>
+        <button v-if="canShare" @click="shareSelection()"><ic n="Link"></ic>分享链接</button>
         <button v-if="selection.length>1" @click="$refs.library.show('rename')">批量重命名</button>
         <button v-if="canTransfer" @click="transfer('copy',pickedRows)">复制到{{transferDest}}</button>
         <button v-if="canTransfer" @click="transfer('move',pickedRows)">移动到{{transferDest}}</button>
@@ -121,7 +121,7 @@
        <thead><tr><th><input type="checkbox" aria-label="全选" :checked="rows.length===selection.length" :indeterminate="selection.length>0&&rows.length!==selection.length" @change="selectAll"></th>
         <th @click="sortColumn('name')">名称 {{arrow('name')}}</th><th @click="sortColumn('size')">大小 {{arrow('size')}}</th><th @click="sortColumn('modified')">{{page==='trash'?'删除时间':'修改时间'}} {{arrow('modified')}}</th><th>操作</th>
        </tr></thead>
-       <tbody><tr v-for="f in rows" :data-node="f.id" :key="f.id" :class="{selected:selection.includes(f.id)}" tabindex="0" @click="select(f)" @dblclick="enter(f)" @keydown.enter.self.prevent="enter(f)" @contextmenu.prevent="more(f)">
+       <tbody><tr v-for="f in rows" :data-node="f.id" :key="f.id" :class="{selected:selectedIds.has(f.id)}" tabindex="0" @click="select(f)" @dblclick="enter(f)" @keydown.enter.self.prevent="enter(f)" @contextmenu.prevent="more(f)">
         <td @click.stop><input type="checkbox" :aria-label="'选择 '+f.name" :value="f.id" v-model="selection"></td>
         <td><div class="filename">
           <search-image v-if="previewHit(f)?.boxes.length" :key="f.current" :src="f.photo&&s.photoSettings.thumbs?thumb(f):url(f.current,true)"
@@ -138,7 +138,7 @@
        </tr></tbody>
       </table>
       <div v-else-if="rows.length" class="grid-view">
-       <div v-for="f in rows" :key="f.id" class="tile" :data-node="f.id" tabindex="0" @keydown.enter.self.prevent="enter(f)" :class="{selected:selection.includes(f.id)}" @click="select(f)" @dblclick="enter(f)" @contextmenu.prevent="more(f)">
+       <div v-for="f in rows" :key="f.id" class="tile" :data-node="f.id" tabindex="0" @keydown.enter.self.prevent="enter(f)" :class="{selected:selectedIds.has(f.id)}" @click="select(f)" @dblclick="enter(f)" @contextmenu.prevent="more(f)">
         <input type="checkbox" :value="f.id" v-model="selection" @click.stop :aria-label="'选择 '+f.name">
         <search-image v-if="previewHit(f)?.boxes.length" :key="f.current" :src="f.photo&&s.photoSettings.thumbs?thumb(f):url(f.current,true)" :alt="'图片文字匹配 '+previewHit(f).boxes.length+' 处'" :hit="previewHit(f)"></search-image>
         <img v-else-if="!f.trash&&kind(f)==='image'" loading="lazy" :src="url(f.current,true)" alt=""><file-icon v-else :file="f"></file-icon>
@@ -223,7 +223,7 @@
       <div v-for="t in shownPending" :key="t.id" class="task-row">
        <div class="row"><file-icon :file="t"></file-icon><div class="flex1"><b>{{t.name}}</b><div class="muted">{{t.path}} · {{bytes(t.received)}} / {{bytes(t.size)}}</div></div><span class="badge">{{status(t)}}</span></div>
        <div v-if="t.status==='uploading'" class="meter"><i :style="{width:(100*t.received/(t.size||1))+'%'}"></i></div>
-       <p class="notice" v-if="taskErrors[t.id]||t.error||conflict(t)">{{taskErrors[t.id]||t.error||conflict(t)}}</p>
+       <p class="notice" v-if="uploadIssue(t)">{{uploadIssue(t)}}</p>
        <div class="actions">
         <template v-if="t.status==='ready'">
          <button class="btn primary" @click="open('saveUpload',t)">处理保存</button>
@@ -291,7 +291,7 @@
        <div class="actions"><button @click="open('password')">修改密码</button><button @click="open('resetPrefs')">重置偏好</button><button v-if="user.admin" @click="go('admin')">管理员</button><button @click="logout">退出登录</button></div>
      </section>
      <section class="panel card stack"><h2>关于云盘</h2>
-       <p>本机版 0.4.0 · 登录会话有效期 7 天。操作记录与重试凭据保留 30 天。清除已完成记录不会清除用于防止重复执行的凭据。</p>
+       <p>本机版 0.5.0 · 登录会话有效期 7 天。操作记录与重试凭据保留 30 天。清除已完成记录不会清除用于防止重复执行的凭据。</p>
        <a href="/licenses" target="_blank" rel="noopener">前端组件许可</a>
      </section>
     </template>
@@ -310,7 +310,7 @@
  <dialog ref="filterBox" class="search-editor" aria-labelledby="search-editor-title" @cancel.prevent="closeFilter">
   <search-filters v-if="editingFilters" v-model="filter" @apply="applyFilter" @cancel="closeFilter" @clear="applyFilter(null)"></search-filters>
  </dialog>
- <dialog ref="modal" :class="{viewer:mode==='preview'}" @cancel.prevent="close">
+ <dialog ref="modal" @cancel.prevent="close">
   <form v-if="mode" @submit.prevent="submit">
    <div class="line-between"><h2>{{modalTitle}}</h2><button type="button" class="icon-btn" aria-label="关闭" @click="close"><ic n="X"></ic></button></div>
    <template v-if="mode==='profile'">
@@ -326,29 +326,25 @@
        <button type="button" @click="close();enter(target)">{{target.folder?'打开':'预览'}}</button>
        <button type="button" @click="close();mobileDetail=true">查看详情</button>
        <button type="button" v-if="searching" @click="showLocation(target)">打开所在位置</button>
-       <button type="button" v-for="a in (target.photo?['rename','tags','description']:['rename','move','copy','tags','description'])" @click="open(a)">{{labels[a]}}</button>
+       <button type="button" v-for="a in (target.photo?['rename','tags','description']:['rename','move','copy','tags','description'])" @click="open(a,target)">{{labels[a]}}</button>
        <button type="button" v-if="canTransfer" @click="transfer('copy',[target])">复制到{{transferDest}}</button>
        <button type="button" v-if="canTransfer" @click="transfer('move',[target])">移动到{{transferDest}}</button>
        <button type="button" v-if="target.folder" @click="pin(target.id);close()">{{isPinned(target.id)?'移出常用位置':'添加常用位置'}}</button>
        <button type="button" v-if="page==='recent'" @click="savePrefs({recent:prefs.recent.filter(i=>i!==target.id)});close()">移除记录</button>
        <button type="button" @click="portableExport(false)">导出文件</button>
        <button type="button" @click="favorite(target);close()">{{target.fav?'取消收藏':'收藏'}}</button>
-       <button type="button" v-if="!target.folder&&!target.photo" @click="showVersions(selected)">历史版本</button>
-       <button type="button" v-if="!target.folder" @click="shareSelection()">分享链接</button>
-       <button type="button" @click="open('trash')" class="danger">移入回收站</button>
+       <button type="button" v-if="!target.folder&&!target.photo" @click="showVersions(target)">历史版本</button>
+       <button type="button" v-if="!target.folder" @click="shareSelection([target])">分享链接</button>
+       <button type="button" @click="open('trash',target)" class="danger">移入回收站</button>
       </template>
-      <template v-else><button type="button" @click="open('restore')">恢复</button><button type="button" class="danger" @click="open('purge')">彻底删除</button></template>
+      <template v-else><button type="button" @click="open('restore',target)">恢复</button><button type="button" class="danger" @click="open('purge',target)">彻底删除</button></template>
      </div>
-   </template>
-   <template v-else-if="mode==='link'">
-     <p>已创建分享链接，仅在本机可访问。</p><input readonly :value="link(form.token)" @click="$event.target.select()">
-     <button type="button" @click="copyLink(form.token)">复制链接</button>
    </template>
    <template v-else>
     <div v-if="mode==='saveUpload'" class="stack">
      <span class="badge">已校验 · 尚未保存 · {{bytes(target.size)}}</span>
      <p>{{target.name}} · 原位置 {{target.path}}</p>
-     <p v-if="conflict(target)||target.error||taskErrors[target.id]" class="notice">{{conflict(target)||target.error||taskErrors[target.id]}}</p>
+     <p v-if="uploadIssue(target)" class="notice">{{uploadIssue(target)}}</p>
      <p>完整内容会保留到保存或主动放弃。改名或换位置后无需重传。</p>
      <label v-if="!target.target&&form.same"><input type="checkbox" :checked="!form.asNew" @change="form.asNew=!$event.target.checked">作为同名文件「{{form.same.name}}」的新版本保存</label>
      <label v-if="target.target"><input type="checkbox" v-model="form.asNew">另存为独立新文件</label>
@@ -392,9 +388,6 @@
        </div>
        <p v-else>正在核对文件引用和去重占用…</p>
      </template>
-    <p v-if="mode==='restoreVersion'">将版本 {{form.version}} 设为当前版本，原版本转入历史。</p>
-    <p v-if="mode==='deleteVersion'" class="error">彻底删除历史版本 {{form.version}} 后无法恢复。</p>
-    <p v-if="mode==='revokeShare'">撤销 {{target.name}} 的链接后，旧网址永久失效。</p>
     <p v-if="mode==='clearRecords'">清除本人的已完成记录和失败历史。正在上传、等待保存的文件和管理员记录不受影响。</p>
     <p v-if="mode==='resetPrefs'">恢复个人偏好默认值，移除最近使用、播放进度、常用位置和保存的视图。文件、索引和自动清理规则不变。</p>
     <p v-if="mode==='cancelUpload'" class="notice">放弃 {{target.name}} 的上传内容并释放占用。已保存的文件不会改变。</p>
@@ -407,3 +400,10 @@
  </dialog>
 </div>
 </div>
+<script src="/vue.js"></script>
+<script src="/icons.js"></script>
+<script src="/admin.js"></script>
+<script src="/filters.js"></script>
+<script src="/search.js"></script>
+<script src="/app.js"></script>
+</body></html>

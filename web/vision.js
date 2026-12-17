@@ -1,19 +1,7 @@
 (() => {
   'use strict';
-  async function resources(action, pack, id) {
-    const headers={'X-Drive':'1','Content-Type':'application/json'};
-    if (typeof account!=='undefined' && account) headers['X-Drive-User']=String(account);
-    let response, result;
-    try {
-      response = await fetch('/api/models',action ? {
-        method:'POST',headers,body:JSON.stringify({action,pack,id,confirm:action==='remove'})
-      } : {cache:'no-store',headers});
-      result = await response.json();
-    } catch {
-      throw Error('连接中断，请刷新模型状态后核对结果');
-    }
-    if (!response.ok) throw new Error(result.error||'未能读取本机模型状态');
-    return result;
+  function resources(action, pack, id) {
+    return request('/api/models',action ? {action,pack,id,confirm:action==='remove'} : undefined);
   }
   window.DriveVision = {
     threshold:0.34,

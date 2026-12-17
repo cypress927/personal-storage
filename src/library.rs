@@ -1,6 +1,10 @@
 //! Operations over file metadata. All writes share the command transaction.
-use crate::*;
+use crate::core::{check_name, err, now, num, space, token, txt, Result};
+use crate::{files, photos, records, search, upload};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 
 pub fn annotate(c: &Connection, uid: i64, data: &mut Value) -> Result<()> {
     let hashes = c
@@ -87,55 +91,9 @@ fn rename(c: &Connection, uid: i64, v: &Value) -> Result<Value> {
     Ok(json!({"count":updates.len(),"items":undo}))
 }
 
-fn ensure_paths(c: &Connection, uid: i64, v: &Value) -> Result<Value> {
-    let parent = num(v, "parent");
-    if parent!=0 && !c.query_row("SELECT EXISTS(SELECT 1 FROM nodes WHERE uid=? AND id=? AND rev=? AND folder=1 AND trash IS NULL)",
-        params![uid,parent,num(v,"parentRev")],|r|r.get::<_,bool>(0))?{return err("目标位置已变化，请重新预览")}
-    let Some(paths) = v["paths"].as_array().filter(|a| a.len() <= 10000) else {
-        return err("请分批导入目录");
-    };
-    let mut ids = HashMap::from([(String::new(), parent)]);
-    for path in paths {
-        let Some(path) = path.as_str() else {
-            return err("无效目录");
-        };
-        if path.is_empty() {
-            continue;
-        }
-        if path.split('/').count() > 128 {
-            return err("目录超过 128 层，请分批导入");
-        }
-        let mut p = parent;
-        let mut prefix = String::new();
-        for part in path.split('/') {
-            check_name(part)?;
-            if !prefix.is_empty() {
-                prefix.push('/')
-            }
-            prefix.push_str(part);
-            if let Some(&id) = ids.get(&prefix) {
-                p = id;
-                continue;
-            }
-            let existing=c.query_row("SELECT id,folder FROM nodes WHERE uid=? AND parent=? AND name=? AND trash IS NULL",params![uid,p,part],
-                |r|Ok((r.get::<_,i64>(0)?,r.get::<_,bool>(1)?))).optional()?;
-            p = match existing {
-                Some((_, false)) => return err("同名文件阻挡了目录创建，请调整目标后重试"),
-                Some((id, true)) => id,
-                None => num(
-                    &files::command(c, uid, "mkdir", &json!({"name":part,"parent":p}))?,
-                    "id",
-                ),
-            };
-            ids.insert(prefix.clone(), p);
-        }
-    }
-    Ok(json!({"folders":ids}))
-}
-
 fn rule(c: &Connection, uid: i64, v: &Value) -> Result<Value> {
     let photo = match txt(v, "space") {
-        "files" | "" => false,
+        "files" => false,
         "photos" => true,
         _ => return err("清理范围无效"),
     };
@@ -154,7 +112,7 @@ fn rule(c: &Connection, uid: i64, v: &Value) -> Result<Value> {
         )
         .optional()?
         .unwrap_or_default();
-    if rev != num(v, "rev") {
+    if v["rev"].as_i64() != Some(rev) {
         return err("清理规则已更新，请重新查看");
     }
     c.execute(
@@ -188,7 +146,6 @@ fn rule(c: &Connection, uid: i64, v: &Value) -> Result<Value> {
 pub fn command(c: &Connection, uid: i64, a: &str, v: &Value) -> Result<Value> {
     match a {
         "batchRename" => rename(c, uid, v),
-        "ensurePaths" => ensure_paths(c, uid, v),
         "recycleRule" => rule(c, uid, v),
         "clearTrend" => {
             c.execute("DELETE FROM capacity WHERE uid=?", [uid])?;
@@ -320,11 +277,11 @@ pub fn tick(c: &Connection, root: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::database;
+
     #[test]
     fn cleanup_only_deletes_opted_in_expired_items_without_protected_versions() -> Result<()> {
-        let c = Connection::open_in_memory()?;
-        c.execute_batch(include_str!("schema.sql"))?;
-        upload::init(&c)?;
+        let c = database::memory()?;
         c.execute_batch("
             INSERT INTO users(id,name,password,quota) VALUES (1,'a','',100),(2,'b','',100);
             INSERT INTO recycle_rules(uid,enabled,days,rev) VALUES(1,1,30,1),(2,0,1,1);

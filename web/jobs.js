@@ -12,18 +12,29 @@
     if(result.owner!==d.user?.id)throw Error('账号已变化，请刷新页面');
     return result;
   };
-  window.submitFileBatch=async (d,kind,form)=>{
+  window.submitFileOperation=async (d,mode,form)=>{
+    const kind=mode==='purgeAll'?'purge':mode;
     const pending=form.pendingJob;
     const details=n=>{
       const parent=form.restoreOriginal||n.photo?n.parent:form.parent;
-      return {id:n.id,rev:n.rev,parent,parentRev:d.map[parent]?.rev||0}
+      return {id:n.id,rev:n.rev,parent,parentRev:form.snapshot[parent]?.rev||0}
     };
     const first=details(form.items[0]);
+    if(!pending&&form.items.length===1&&mode!=='purgeAll'){
+      const payload={action:kind,id:first.id,rev:first.rev,plan:form.plan};
+      if(['rename','move','copy','restore'].includes(kind))payload.name=form.name;
+      if(['move','copy','restore'].includes(kind))Object.assign(payload,first);
+      const result=await d.run(payload,form);
+      if(d.form!==form)return;
+      d.unselect();
+      if(result.lostAlbums)d.feedback('已恢复，部分相册已删除',result.lostAlbums+' 个相册关联无法恢复');
+      return
+    }
     const intent=pending?{
       action:'jobRetry',id:pending.id,rev:pending.rev,node:first.id,nodeRev:first.rev,
       name:form.name,parent:first.parent,parentRev:first.parentRev
     }:{action:'jobBatch',kind,items:form.items.map(details)};
-    const {id}=await send({...intent,key:form.key,confirm:true});
+    const {id}=await send({...intent,confirm:true},form);
     // For short jobs present the result immediately. Execution never depends
     // on these reads. A lost response can safely replay the same request.
     let job;
@@ -34,10 +45,10 @@
         if(job?.state!=='running')break;
       }
     } catch {job=null}
-    await d.refresh();
+    const refreshed=await d.refresh();
     if(d.form!==form)return;
     d.unselect();
-    if(d.error)return;
+    if(!refreshed)return;
     if(job?.state==='done'){
       d.feedback(labels[kind]+'已完成',job.done+' 项'+(job.skipped?'，跳过 '+job.skipped+' 项':'')+(job.lost?'，有 '+job.lost+' 个相册关联已失效':''));
     }else if(job?.state==='blocked'){
@@ -128,7 +139,7 @@
             this.error='原项目不在此前的位置，请跳过这一项或停止剩余操作。';
             return
           }
-          this.d.selection=[f.id];this.d.open(job.kind,f);
+          this.d.open(job.kind,f);
           Object.assign(this.d.form,{name:job.name,parent:job.parent,pendingJob:job});
           if(f.rev!==job.nodeRev)this.d.modalError='原项目已经变化，请核对当前项目和影响范围后重新确认。'
         }finally{this.busy=false}

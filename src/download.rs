@@ -1,5 +1,17 @@
-use crate::*;
+use crate::accounts::{require_admin, user, verify};
+use crate::core::{err, now, Result};
+use crate::server::writable;
+use crate::{backup, blocking, upload, App};
+use axum::extract::{Query, State};
+use axum::http::{header, HeaderMap};
+use axum::response::Response;
+use axum::Json;
 use axum::{body::Body, Form};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::{json, Value};
+use std::fs;
+use std::path::Path;
+use std::sync::Arc;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
 #[derive(serde::Deserialize)]
@@ -20,30 +32,56 @@ pub struct Backup {
     name: String,
 }
 
-fn open(root: &Path, name: String, object: String) -> Result<(fs::File, String)> {
-    check_name(&object)?;
-    let file = root.join("objects").join(object);
-    if file.is_symlink() {
-        return err("文件路径异常");
+// Object, backup and generated ZIP paths each have one storage directory
+// below the instance root. Check that directory too, even after startup.
+pub(crate) fn file_info(path: &Path) -> Result<fs::Metadata> {
+    if !path
+        .parent()
+        .is_some_and(|dir| dir.symlink_metadata().is_ok_and(|m| m.is_dir()))
+    {
+        return err("文件存储目录不可用，请检查存储");
     }
-    Ok((fs::File::open(file)?, name))
+    match path.symlink_metadata() {
+        Ok(info) if info.is_file() => Ok(info),
+        _ => err("文件不存在或不是普通文件，请检查存储"),
+    }
 }
+
+fn open(path: &Path) -> Result<fs::File> {
+    file_info(path)?;
+    Ok(fs::File::open(path)?)
+}
+
 pub async fn private(
     State(app): State<App>,
     Query(q): Query<Download>,
     h: HeaderMap,
 ) -> Result<Response> {
     let headers = h.clone();
-    let (file,name)=blocking(app,move|s|{
-        let c=s.db.lock().unwrap();
-        let uid=user(&c,&h)?;
-        let row=if let Some(id)=q.upload{
-            c.query_row("SELECT name,object FROM uploads WHERE uid=? AND id=? AND status='ready'",params![uid,id],|r|Ok((r.get(0)?,r.get(1)?))).optional()?
-        }else{
-            c.query_row("SELECT coalesce(p.name,n.name),v.object FROM versions v JOIN nodes n ON n.id=v.node LEFT JOIN live_pairs p ON p.version=v.id WHERE n.uid=? AND n.trash IS NULL AND v.id=?",params![uid,q.version],|r|Ok((r.get(0)?,r.get(1)?))).optional()?
+    let (file, name) = blocking(app, move |s| {
+        let c = s.db.lock().unwrap();
+        let uid = user(&c, &h)?;
+        let (sql, id) = if let Some(id) = q.upload {
+            (
+                "SELECT name,object FROM uploads WHERE uid=? AND id=? AND status='ready'",
+                Some(id),
+            )
+        } else {
+            ("SELECT coalesce(p.name,n.name),v.object FROM versions v JOIN nodes n ON n.id=v.node
+              LEFT JOIN live_pairs p ON p.version=v.id
+              WHERE n.uid=? AND n.trash IS NULL AND v.id=?", q.version)
         };
-        match row{Some((name,key))=>open(&s.root,name,key),None=>err("文件不可用或版本已删除")}
-    }).await?;
+        let row = c
+            .query_row(sql, params![uid, id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })
+            .optional()?;
+        let Some((name, key)) = row else {
+            return err("文件不可用或版本已删除");
+        };
+        Ok((open(&upload::object_path(&s.root, &key)?)?, name))
+    })
+    .await?;
     send(file, name, q.preview == Some(1), &headers, None).await
 }
 pub async fn archive(
@@ -55,12 +93,8 @@ pub async fn archive(
     let (file, name) = blocking(app, move |s| {
         let c = s.db.lock().unwrap();
         require_admin(&c, user(&c, &h)?)?;
-        check_name(&q.name)?;
         let path = backup::archive_path(&s.root, &q.name)?;
-        if !q.name.ends_with(".zip") || path.is_symlink() {
-            return err("无效的备份名");
-        }
-        Ok((fs::File::open(path)?, q.name))
+        Ok((open(&path)?, q.name))
     })
     .await?;
     send(file, name, false, &headers, None).await
@@ -71,8 +105,8 @@ fn authorize(c: &Connection, h: &HeaderMap, f: &Share) -> Result<(i64, i64, i64)
     crate::access::share_allowed(c, h, &f.token)?;
     let row = c
         .query_row(
-            "SELECT s.id,s.version,s.expires,s.code
-      FROM shares s JOIN users u ON u.id=s.uid WHERE s.token=?1 AND s.expires>?2
+            "SELECT s.id,first.version,s.expires,s.code
+      FROM shares s JOIN share_versions first ON first.share=s.id AND first.position=0 JOIN users u ON u.id=s.uid WHERE s.token=?1 AND s.expires>?2
       AND s.paused=0 AND u.disabled=0
       AND NOT EXISTS(SELECT 1 FROM share_versions x LEFT JOIN versions v ON v.id=x.version
           LEFT JOIN nodes n ON n.id=v.node WHERE x.share=s.id AND
@@ -99,13 +133,13 @@ pub async fn manifest(
     writable(&h)?;
     blocking(app, move |s| {
         let c = s.db.lock().unwrap();
-        let (id, first, expires) = authorize(&c, &h, &f)?;
+        let (id, _, expires) = authorize(&c, &h, &f)?;
         let mut stmt = c.prepare(
             "SELECT x.name,v.id,v.size,v.created FROM share_versions x
-          JOIN versions v ON v.id=x.version WHERE x.share=? ORDER BY v.id<>?,v.id",
+          JOIN versions v ON v.id=x.version WHERE x.share=? ORDER BY x.position",
         )?;
         let entries = stmt
-            .query_map(params![id, first], |r| {
+            .query_map([id], |r| {
                 Ok(json!({
                     "name":r.get::<_,String>(0)?,"version":r.get::<_,i64>(1)?,
                     "size":r.get::<_,i64>(2)?,"created":r.get::<_,i64>(3)?
@@ -137,7 +171,7 @@ pub async fn public(
         let Some((name, key)) = row else {
             return err(UNAVAILABLE);
         };
-        let (file, name) = open(&s.root, name, key)?;
+        let file = open(&upload::object_path(&s.root, &key)?)?;
         Ok((file, name, id, f.token))
     })
     .await?;

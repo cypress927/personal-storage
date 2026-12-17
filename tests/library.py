@@ -1,13 +1,10 @@
 """Account-scoped file organization, receipts, quota, policies and backup."""
 import hashlib
-import os
-from pathlib import Path
 import secrets
-import shutil
 import subprocess
-import tempfile
 import time
-from smoke import Client, CONTENT, SIZE, WORK, server
+
+from support import Client, CONTENT, SIZE, instance, server
 
 
 def check_directory_rename(api):
@@ -70,10 +67,15 @@ def check(binary):
         assert first == api.action("ensurePaths", **paths)
         api.action("ensurePaths",paths=["new","a.bin/test"],parent=0,expected=409)
         assert not any(n["name"]=="new" for n in api.state()["nodes"])
+        for entry in ("ensurePaths", "mkdirTree"):
+            for invalid in ("a/../b", "x/" * 128 + "y", "/leading", "double//separator"):
+                api.action(entry, name="new", paths=["valid", invalid], parent=0, expected=409)
+            api.action(entry, name="new", paths=["valid"], parent=None, expected=409)
+        assert not any(n["name"] in {"new", "valid"} for n in api.state()["nodes"])
         check_directory_rename(api)
         print("通过：同内容双份配额、批量互换、幂等重放、撤销、冲突回滚、目录复用和账号隔离")
         api.edit("trash", a)
-        rule = dict(enabled=True,days=1,rev=0)
+        rule = dict(enabled=True,days=1,rev=0,space="files")
         api.action("recycleRule", expected=409, **rule)
         api.action("recycleRule",expected=409,confirm=True,include=True,items=[],**rule)
         api.action("recycleRule",confirm=True,include=False,**rule)
@@ -81,11 +83,14 @@ def check(binary):
         assert api.state()["rule"]["items"]==[b]
         api.edit("restore",b,parent=0,name="b.bin")
         assert not api.state()["rule"]["items"]
-        api.action("prefs",prefs={"trackUsage":False})
+        api.action("prefs", prefs={"trackUsage":False}, expected=409)
+        api.action("prefs", previous=api.state()["user"]["prefs"], prefs={"trackUsage":False})
         api.action("clearTrend")
         api.edit("trash",b)
         assert api.state()["trend"]==[]
         api.action("localAccess",address="0.0.0.0:8100",confirm=True,expected=409)
+        api.action("localAccess", address=None, expected=409)
+        api.action("lanShare", id=0, value=None, expected=409)
         assert api.state()["lan"]==""
         api.action("clearRecords")
         assert not api.state()["failures"]
@@ -130,7 +135,5 @@ def check(binary):
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory(dir=WORK,prefix="library-") as temp:
-        binary=Path(temp)/("cloud-drive.exe" if os.name=="nt" else "cloud-drive")
-        shutil.copy(WORK/"target"/os.environ.get("PROFILE","debug")/binary.name,binary)
+    with instance("library") as binary:
         check(binary)

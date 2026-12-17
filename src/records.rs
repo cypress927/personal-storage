@@ -1,7 +1,13 @@
 //! Command receipts and their history views. A client key is checked before
 //! doing work. The receipt and metadata effects share the command transaction.
 //! Clearing a user's history must retain replay protection and admin records.
-use crate::*;
+use crate::accounts::{hash_password, verify};
+use crate::core::{err, now, num, txt, Error, Result};
+use crate::jobs;
+use axum::http::StatusCode;
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
 pub enum Check {
     New(String),
@@ -267,11 +273,11 @@ pub fn annotate(c: &Connection, uid: i64, data: &mut Value) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{core::token, database};
 
     #[test]
     fn clearing_history_preserves_replay_and_separates_accounts() -> Result<()> {
-        let mut c = Connection::open_in_memory()?;
-        c.execute_batch(SCHEMA)?;
+        let mut c = database::memory()?;
         let request = json!({"action":"share","key":token(),"id":1});
         let response = json!({"token":"private-token"});
         let Check::New(digest) = check(&c, 1, &request)? else {
@@ -300,8 +306,7 @@ mod tests {
 
     #[test]
     fn damaged_receipt_is_not_replayed_or_reported_as_success() -> Result<()> {
-        let c = Connection::open_in_memory()?;
-        c.execute_batch(SCHEMA)?;
+        let c = database::memory()?;
         let request = json!({"action":"rename","key":token()});
         let Check::New(digest) = check(&c, 1, &request)? else {
             panic!("unexpected replay")

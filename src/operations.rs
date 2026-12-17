@@ -1,8 +1,15 @@
 //! The service serializes actions and timer ticks under the database lock.
 //! Checksums are receipts for immutable objects, never a source of file data.
-use crate::*;
+use crate::accounts::require_admin;
+use crate::core::{err, now, num, token, txt, Result};
+use crate::{backup, maintenance, upload};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
+use std::fs;
 use std::io::Read;
+use std::path::Path;
 use std::time::UNIX_EPOCH;
 
 const BATCH_BYTES: i64 = 64 * 1024 * 1024;
@@ -381,7 +388,7 @@ fn compare(c: &Connection, root: &Path, action: &str, v: &Value) -> Result<Value
             if changed+before_only+after_only>0 || snapshot.summary!=baseline.summary{
                 "备份可在当前版本恢复，但与在线数据存在差异。升级前请新建备份并重新检查。"
             }else{
-                "当前数据库与引用检查通过，所选备份可由当前程序恢复。请在独立目录用目标版本验证兼容性。"
+                "当前数据库与引用检查通过，所选备份可由当前程序恢复。请保留原目录，用目标版本在副本上另行验证。"
             }
         },
         "opsRehearse"=>"已在独立副本中还原数据库及全部内容，并重新核对引用与摘要。演练副本已清理，在线实例未切换。",
@@ -492,6 +499,8 @@ pub fn tick(c: &Connection, root: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{database, settings};
+    use std::path::PathBuf;
 
     struct Scratch(PathBuf);
     impl Scratch {
@@ -510,22 +519,19 @@ mod tests {
             fs::remove_dir_all(&self.0).unwrap()
         }
     }
-    fn db(schema: &str) -> Connection {
-        let c = Connection::open_in_memory().unwrap();
-        c.execute_batch(schema).unwrap();
-        upload::init(&c).unwrap();
+    fn db() -> Result<Connection> {
+        let c = database::memory()?;
         c.execute(
             "INSERT INTO users(name,password,admin,quota) VALUES('owner','test',1,1000)",
             [],
-        )
-        .unwrap();
-        c
+        )?;
+        Ok(c)
     }
 
     #[test]
     fn inspection_receipts_are_bounded_restartable_and_expire() -> Result<()> {
         let tmp = Scratch::new();
-        let c = db(SCHEMA);
+        let c = db()?;
         for i in 0..65 {
             let id = format!("key-{i:02}");
             fs::write(tmp.0.join("objects").join(&id), b"abc")?;
@@ -570,7 +576,7 @@ mod tests {
     #[test]
     fn due_backup_runs_once_preserves_manual_and_detaches_replacements() -> Result<()> {
         let tmp = Scratch::new();
-        let c = db(SCHEMA);
+        let c = db()?;
         let folder = tmp.0.join("backups");
         backup::create(&c, &tmp.0, "manual.zip")?;
         schedule(
@@ -603,40 +609,51 @@ mod tests {
     }
 
     #[test]
-    fn rehearsal_migrates_both_legacy_formats_without_touching_live_data() -> Result<()> {
+    fn rehearsal_keeps_disabled_indexes_without_touching_live_data() -> Result<()> {
         let tmp = Scratch::new();
-        let full = SCHEMA;
-        let v1 = full.split_once("-- Search v2").unwrap().0;
-        let v2 = full.split_once("-- Extensions v3").unwrap().0;
-        for (name, schema, ocr) in [("v1.zip", v1, false), ("v2.zip", v2, true)] {
-            let c = db(schema);
-            let key = "test-obj";
-            fs::write(tmp.0.join("objects").join(key), b"xyz")?;
-            c.execute(
-                "INSERT INTO objects VALUES(?,?,3)",
-                params![key, hex::encode(Sha256::digest(b"xyz"))],
-            )?;
-            c.execute(
-                "INSERT INTO nodes(uid,parent,name,current,modified) VALUES(1,0,'pic.png',1,1)",
-                [],
-            )?;
-            c.execute(
-                "INSERT INTO versions(node,object,size,created) VALUES(1,?,3,1)",
-                [key],
-            )?;
-            if ocr {
-                c.execute(
-                    "INSERT INTO content_index VALUES(1,?,'ocr','新图片','')",
-                    [key],
-                )?;
-            }
-            backup::create(&c, &tmp.0, name)?;
-            let data = backup::inspect(&tmp.0, name, true, inventory)?;
-            assert_eq!(data.summary["index"], i64::from(ocr));
-            assert_eq!(data.summary["files"], 1);
-            assert!(!tmp.0.join("maintenance/inspecting-backup").exists());
-            assert_eq!(fs::read(tmp.0.join("objects").join(key))?, b"xyz");
-        }
+        let c = db()?;
+        let key = "test-obj";
+        fs::write(tmp.0.join("objects").join(key), b"xyz")?;
+        c.execute(
+            "INSERT INTO objects VALUES(?,?,3)",
+            params![key, hex::encode(Sha256::digest(b"xyz"))],
+        )?;
+        c.execute_batch(
+            "INSERT INTO nodes(uid,parent,name,current,modified) VALUES(1,0,'pic.png',1,1);
+             INSERT INTO versions(node,object,size,created) VALUES(1,'test-obj',3,1);
+             INSERT INTO settings VALUES('ocr','false');
+             INSERT INTO content_index VALUES(1,'test-obj','ocr','新图片','');
+             INSERT INTO ocr_layout(uid,object,layout) VALUES(1,'test-obj','[]');",
+        )?;
+        backup::create(&c, &tmp.0, "current.zip")?;
+        c.execute("DELETE FROM content_index", [])?;
+        backup::inspect(&tmp.0, "current.zip", true, |copy| {
+            assert!(!settings::read(copy)?.ocr);
+            assert_eq!(count(copy, "SELECT count(*) FROM ocr_layout")?, 1);
+            assert_eq!(inventory(copy)?.summary["index"], 1);
+            Ok(())
+        })?;
+        assert_eq!(count(&c, "SELECT count(*) FROM ocr_layout")?, 0);
+        assert!(!tmp.0.join("maintenance/inspecting-backup").exists());
+        assert_eq!(fs::read(tmp.0.join("objects").join(key))?, b"xyz");
+        Ok(())
+    }
+
+    #[test]
+    fn incomplete_database_is_neither_repaired_nor_published() -> Result<()> {
+        let tmp = Scratch::new();
+        let c = db()?;
+        c.execute("DROP TABLE index_control", [])?;
+        assert!(backup::create(&c, &tmp.0, "incomplete.zip").is_err());
+        assert!(!tmp.0.join("backups/incomplete.zip").exists());
+        assert!(!tmp.0.join("maintenance/creating-backup").exists());
+        assert_eq!(
+            count(
+                &c,
+                "SELECT count(*) FROM sqlite_schema WHERE name='index_control'"
+            )?,
+            0
+        );
         Ok(())
     }
 }

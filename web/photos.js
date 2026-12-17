@@ -113,7 +113,7 @@
       tabs,titles,tab:'all',albumId:0,personId:0,scene:'',showHidden:false,
       area:initialMap(), unit:'month', field:'taken',oldest:false,year:'',
       mode:'',form:{},problem:'',busy:false,playing:false,timer:0,expanded:false,
-      badImage:false,badVideo:false,requestId:'',intent:''
+      badImage:false,badVideo:false
     }),
     computed:{
       d(){return this.drive},
@@ -180,9 +180,8 @@
         }
         return [...groups.entries()]
       },
-      chosen(){return this.d.selection.map(id=>this.d.map[id]).filter(n=>n&&!n.trash&&n.parent===-1)},
-      selectedIds(){return new Set(this.d.selection)},
-      allChecked(){return this.visible.length>0&&this.visible.every(n=>this.selectedIds.has(n.id))},
+      chosen(){return this.d.pickedRows.filter(n=>!n.trash&&n.parent===-1)},
+      allChecked(){return this.visible.length>0&&this.visible.every(n=>this.d.selectedIds.has(n.id))},
       item(){const n=this.d.map[this.form.id];return n?.parent===-1&&!n.trash?n:null},
       hit(){return window.validPreviewHit(this.d,this.item,this.form.hit)},
       metaChanged(){
@@ -207,6 +206,7 @@
       }
     },
     watch:{
+      visible(rows){this.d.keepVisible(rows)},
       'drive.photoFocus':{immediate:true,handler(id){
         if(id)this.$nextTick(()=>this.focusPhoto(id))
       }}
@@ -296,7 +296,7 @@
         if(this.busy)return;
         this.pause();
         this.expanded=false;this.problem='';this.mode=mode;this.form=form;
-        this.requestId='';this.intent='';this.badVideo=false;this.badImage=false;
+        this.badVideo=false;this.badImage=false;
         this.$nextTick(()=>{if(this.mode)openDriveDialog(this.$refs.box)})
       },
       close(){
@@ -410,9 +410,7 @@
         if(this.busy)return;
         this.busy=true;this.problem='';
         try{
-          const v=this.payload(),signature=JSON.stringify(v);
-          if(signature!==this.intent){this.requestId=uid();this.intent=signature}
-          await this.d.run({...v,key:this.requestId});
+          await this.d.run(this.payload(),this.form);
           const msg={album:'已创建相册',person:'已创建人物',add:'已添加到相册',remove:'已从相册移除，原件仍在照片库',
             editAlbum:'已保存相册',editPerson:'已保存人物',deleteAlbum:'已删除相册，原件仍在照片库',deletePerson:'已删除人物',
             meta:'已保存照片信息',faces:'已更新人物标记',merge:'已合并人物'}[this.mode];
@@ -592,7 +590,7 @@
               {{dateTitle(dateKey)}} <small>{{items.length}} 张</small>
             </button></h3>
             <div class="ph-wall">
-              <article v-for="n in items" :key="n.id" :class="{'ph-selected':selectedIds.has(n.id)}">
+              <article v-for="n in items" :key="n.id" :class="{'ph-selected':d.selectedIds.has(n.id)}">
                 <button class="ph-photo" :data-node="n.id" :aria-label="'查看照片 '+n.name" @click="beginView(n)">
                   <span class="ph-image"><ic n="Image"></ic>
                     <img v-if="opts.thumbs" :src="d.thumb(n)" loading="lazy" decoding="async" alt="" @error="$event.target.hidden=true">

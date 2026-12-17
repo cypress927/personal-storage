@@ -1,7 +1,16 @@
 //! The companion is a second immutable stream of the same node. It is
 //! deliberately absent from the history picker and version cleanup.
-use crate::*;
+use crate::accounts::user;
+use crate::core::{err, now, num, Error, Result};
+use crate::{blocking, photos, upload, App};
+use axum::extract::{Query, State};
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::{json, Value};
+use std::fs;
 use std::io::{Read, Seek, SeekFrom};
+use std::path::Path;
 
 struct PartInfo {
     id: i64,

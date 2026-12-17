@@ -29,9 +29,6 @@
 .sync{position:fixed;inset:0;z-index:100;display:grid;place-items:center;background:#ffffffec;color:var(--teal)}
 .menu-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:10px}
 .chosen{padding-left:18px;max-height:160px;overflow:auto;margin:0}
-dialog.viewer{width:min(1000px,93vw)}
-.viewer iframe{width:100%;height:58vh;border:1px solid var(--line)}
-.viewer audio{width:100%}
 .grid-view .tile img{width:90%;height:80px;object-fit:contain}
 .task-row>.row{flex-wrap:wrap}
 @media(max-width:760px){

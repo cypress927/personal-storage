@@ -228,10 +228,9 @@
         } else if(mode==='export') {
           this.personal=arg; this.versions=arg?'all':'current';
           this.mkKey=uid();
-          this.items=arg?[]:this.drive.selection.map(id=>({id,rev:this.drive.map[id].rev}));
+          this.items=arg?[]:this.drive.pickedRows.map(({id,rev})=>({id,rev}));
         } else {
           this.target=this.drive.folder;
-          this.mkKey=uid();
         }
         this.$nextTick(()=>{if(gen===this.generation)openDriveDialog(this.$refs.dialog)});
       },
@@ -382,7 +381,7 @@
         const gen=this.generation,stop=()=>gen!==this.generation;
         this.busy=true;this.error='';
         const picked=this.picked.filter(r=>!r.folder);
-        const batch=[], dirs=new Map();
+        const batch=[];
         const parent=this.target;
         const expected=this.drive.map[parent]?.rev||0;
         const expectedPath=this.targetPath;
@@ -393,26 +392,26 @@
             if(stop())return;
             if(digest!==r.hash)throw new Error(r.path+' 未通过 SHA-256 校验，本次未导入任何文件。');
             const file=new File([r.data],r.name);
-            batch.push(file);dirs.set(file,r.dir);
+            batch.push({file,dir:r.dir});
           }
           await this.drive.refresh();
           if(stop())return;
           if(this.drive.error)throw new Error(this.drive.error);
           if(this.problem||expectedPath!==this.targetPath||expected!==(this.drive.map[parent]?.rev||0))
             throw new Error('目标位置已变化，请重新核对冲突后再试。');
-          let location=parent, destination=()=>parent;
+          let location=parent, folders;
           if(this.tree){
             this.committing=true;
             this.note='正在创建目录…';
             const tree=await this.drive.run({action:'mkdirTree',parent,parentRev:expected,
-              name:this.folderName,paths:[...this.folders].sort(),key:this.mkKey});
+              name:this.folderName,paths:[...this.folders].sort()},this.records);
             this.committing=false;
             if(stop())return;
-            location=tree.id;destination=f=>tree.folders[dirs.get(f)];
+            location=tree.id;folders=tree.folders;
           }
           this.close();
           this.drive.go('files',location);
-          if(batch.length)this.drive.enqueue(batch,null,destination);
+          if(batch.length)this.drive.enqueue(batch.map(({file,dir})=>({file,parent:folders?folders[dir]:parent})));
           this.drive.feedback('已核对导入内容',batch.length?'已加入上传队列 '+batch.length+' 项':'已创建所选目录');
         }catch(e){
           if(!stop()){this.error=e.message;this.note=''}

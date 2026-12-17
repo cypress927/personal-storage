@@ -1,62 +1,71 @@
 """Run ./dev python3 -B tests/ops.py against a newly built, isolated instance."""
+from contextlib import closing
+import hashlib
 import json
-import os
 from pathlib import Path
 import secrets
-import shutil
 import sqlite3
 import subprocess
 import tempfile
+import zipfile
 
-from smoke import Client, CONTENT, WORK, server
+from support import Client, CONTENT, WORK, instance, server
 
 
-def check_access_schema():
-    """Exercise scope lifecycle constraints without opening a network socket."""
-    db = sqlite3.connect(":memory:")
-    try:
-        db.executescript((WORK.parent / "src/schema.sql").read_text(encoding="utf-8"))
+def reject(binary, *args):
+    result = subprocess.run([binary, *args], cwd=binary.parent, input=b"RESET\n",
+                            capture_output=True, timeout=10)
+    assert result.returncode != 0 and "数据库" in result.stderr.decode(), result
+
+
+def check_incompatible_database(binary):
+    """Neither startup nor offline admin commands may modify a foreign database."""
+    root = binary.parent / "data"
+    path = root / "state/drive.sqlite3"
+    path.parent.mkdir(parents=True)
+    unknown = root / "objects/unregistered"
+    unknown.parent.mkdir()
+    unknown.write_bytes(CONTENT)
+    reject(binary, "--port", "0")
+    assert not path.exists() and unknown.read_bytes() == CONTENT
+
+    with closing(sqlite3.connect(path)) as db:
         db.executescript("""
-            INSERT INTO users(name,password,admin,quota) VALUES('owner','unused',1,1000);
-            INSERT INTO sessions VALUES('local',1,123),('remote',1,123);
-            INSERT INTO objects VALUES('one','unused',10);
-            INSERT INTO nodes(uid,parent,name,current,modified) VALUES(1,0,'a.txt',1,1);
-            INSERT INTO versions(node,object,size,created) VALUES(1,'one',10,1);
-            INSERT INTO shares(uid,version,token,name,expires) VALUES(1,1,'share','a.txt',123);
-            INSERT INTO local_access VALUES('private-address','first');
-            INSERT INTO lan_sessions VALUES('remote','first');
-            INSERT INTO lan_shares VALUES(1,'first');
+            CREATE TABLE users(id INTEGER, name TEXT, admin INTEGER, password TEXT);
+            CREATE TABLE sessions(uid INTEGER);
+            CREATE TABLE recycle_rules(uid INTEGER);
+            INSERT INTO recycle_rules VALUES(22);
         """)
-        assert db.execute("PRAGMA foreign_keys").fetchone() == (1,)
-        # A failed scope change must leave both sessions and grants intact.
-        db.execute("BEGIN")
-        db.execute("DELETE FROM sessions WHERE token IN (SELECT token FROM lan_sessions)")
-        db.execute("DELETE FROM local_access")
-        db.rollback()
-        assert db.execute("SELECT token FROM lan_sessions").fetchall() == [("remote",)]
-        assert db.execute("SELECT share FROM lan_shares").fetchall() == [(1,)]
-        # Closing and reusing the same address must not resurrect the old scope.
-        with db:
-            db.execute("DELETE FROM sessions WHERE token IN (SELECT token FROM lan_sessions)")
-            db.execute("DELETE FROM local_access")
-            db.execute("INSERT INTO local_access VALUES('private-address','second')")
-        assert db.execute("SELECT token FROM sessions").fetchall() == [("local",)]
-        assert db.execute("SELECT token FROM shares").fetchall() == [("share",)]
-        assert not db.execute("SELECT * FROM lan_sessions").fetchall()
-        assert not db.execute("SELECT * FROM lan_shares").fetchall()
-        try:
-            with db:
-                db.execute("INSERT INTO lan_shares VALUES(1,'first')")
-        except sqlite3.IntegrityError:
-            pass
-        else:
-            raise AssertionError("已关闭的访问范围接受了旧授权")
-        db.execute("INSERT INTO lan_shares VALUES(1,'second')")
-        db.execute("DELETE FROM shares")
-        assert not db.execute("SELECT * FROM lan_shares").fetchall()
-        print("通过：内存数据库访问范围回滚、会话隔离、同址重开、旧授权拒绝和撤销级联")
-    finally:
-        db.close()
+        before = path.read_bytes()
+        reject(binary, "--port", "0")
+        assert path.read_bytes() == before
+        db.executescript("INSERT INTO users VALUES(1,'owner',1,'original');")
+    before = path.read_bytes()
+    reject(binary, "--reset-owner")
+    assert path.read_bytes() == before and unknown.read_bytes() == CONTENT
+    print("通过：缺失数据库时保留已有对象，拒绝改写未知数据库或重置其所有者密码")
+
+
+def foreign_backup(source):
+    # Recompute the digest so the test reaches the schema check. The underscore
+    # in SQLite's reserved sqlite_ prefix must match a literal underscore.
+    with zipfile.ZipFile(source) as archive:
+        entries = {name: archive.read(name) for name in archive.namelist()}
+    key = "state/drive.sqlite3"
+    with tempfile.TemporaryDirectory(dir=WORK) as isolated:
+        path = Path(isolated) / "copy.sqlite3"
+        path.write_bytes(entries[key])
+        with closing(sqlite3.connect(path)) as db:
+            db.executescript("CREATE TRIGGER sqliteX AFTER DELETE ON sessions BEGIN SELECT 1; END;")
+        entries[key] = path.read_bytes()
+    manifest = json.loads(entries["manifest.json"])
+    manifest["database"] = hashlib.sha256(entries[key]).hexdigest()
+    entries["manifest.json"] = json.dumps(manifest).encode()
+    target = source.with_name("foreign.zip")
+    with zipfile.ZipFile(target, "x") as archive:
+        for name, content in entries.items():
+            archive.writestr(name, content)
+    return target.name
 
 
 def exercise(binary):
@@ -65,8 +74,21 @@ def exercise(binary):
     data = binary.parent / "data"
     archives = data / "backups"
     work = data / "maintenance/inspecting-backup"
+    # A process stopped halfway through writing a fresh database. Another
+    # unknown file must still block initialization, preserving all evidence.
+    state = data / "state"
+    state.mkdir(parents=True)
+    scratch = [state / f"drive.sqlite3.initializing{suffix}" for suffix in ("", "-journal")]
+    unknown = state / "drive.sqlite3-wal"
+    for item in [*scratch, unknown]:
+        item.write_bytes(CONTENT)
+    reject(binary, "--port", "0")
+    assert all(item.read_bytes() == CONTENT for item in [*scratch, unknown])
+    unknown.unlink()
     with server(binary) as api:
+        assert not any(item.exists() for item in scratch)
         api.action("setup", quota=1000000, **owner)
+        print("通过：首次建库中断后可重试，发现其他实例文件则保留现场")
         api.action("addUser", quota=100000, **member)
         other = Client(api.port)
         other.action("login", **member)
@@ -126,6 +148,10 @@ def exercise(binary):
         api.action("opsRehearse", name="../manual.zip", expected=409)
         (archives / "broken.zip").write_bytes(b"broken")
         api.action("opsRehearse", name="broken.zip", expected=409)
+        foreign = foreign_backup(archives / manual)
+        for action in ("opsCompare", "opsRehearse", "opsUpgradeCheck"):
+            error = api.action(action, name=foreign, expected=409)
+            assert "数据库结构" in error["error"]
         assert not work.exists()
         assert api.node(node) == now
         assert api.request(f"/api/download?version={version}") == CONTENT
@@ -139,6 +165,11 @@ def exercise(binary):
             assert secret not in text
         print("通过：两份备份互比、在线差异检查、恢复演练、损坏包隔离、升级检查、健康报告脱敏")
 
+    database = data / "state/drive.sqlite3"
+    before = database.read_bytes()
+    reject(binary, "--restore", foreign)
+    assert database.read_bytes() == before and not (data / "maintenance/restoring").exists()
+    assert not list((data / "maintenance").glob("previous-*"))
     subprocess.run([binary, "--restore", manual], cwd=binary.parent, check=True, timeout=30)
     with server(binary) as api:
         api.action("login", **owner)
@@ -156,8 +187,7 @@ def exercise(binary):
 
 
 if __name__ == "__main__":
-    check_access_schema()
-    with tempfile.TemporaryDirectory(prefix="ops-", dir=WORK) as isolated:
-        binary = Path(isolated) / ("cloud-drive.exe" if os.name == "nt" else "cloud-drive")
-        shutil.copy(WORK / "target" / os.environ.get("PROFILE", "debug") / binary.name, binary)
+    with instance("incompatible") as binary:
+        check_incompatible_database(binary)
+    with instance("ops") as binary:
         exercise(binary)

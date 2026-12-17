@@ -1,111 +1,15 @@
 """Offline HTTP and restore check. Run ./dev cargo build, then ./dev python3 -B tests/smoke.py."""
-
-import http.client
 import io
-import json
 import os
-from contextlib import contextmanager
-from pathlib import Path
 import re
 import secrets
 import shutil
 import subprocess
-import tempfile
 import time
-from urllib.parse import urlencode
 import zipfile
 
-if not __debug__:
-    raise SystemExit("接口测试依赖断言，请移除 -O 或 PYTHONOPTIMIZE 后重试")
-
-
-WORK = Path(__file__).resolve().parents[1] / ".work"
-CONTENT = "同一份文件，独立的逻辑副本".encode() + bytes(range(256))
-SIZE = len(CONTENT)
-
-
-@contextmanager
-def server(binary):
-    # Let the OS allocate a free loopback port. Only contact our own child.
-    proc = subprocess.Popen(
-        [binary, "--port", "0"], cwd=binary.parent, stdout=subprocess.PIPE
-    )
-    try:
-        first = proc.stdout.readline()
-        match = re.search(rb"http://127\.0\.0\.1:(\d+)", first)
-        assert match, f"服务未就绪 {first!r}"
-        api = Client(int(match[1]))
-        yield api
-        api.request("/api/stop", b"")
-        assert proc.wait(timeout=15) == 0
-    finally:
-        if proc.poll() is None:
-            proc.kill()
-            proc.wait()
-        proc.stdout.close()
-
-
-class Client:
-    def __init__(self, port):
-        self.port = port
-        self.cookie = ""
-
-    def request(self, path, body=None, expected=200):
-        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
-        headers = {"X-Drive": "1", "Cookie": self.cookie}
-        if isinstance(body, dict):
-            headers["Content-Type"] = "application/json"
-            body = json.dumps(body).encode()
-        elif isinstance(body, list):
-            headers = {"Cookie": self.cookie, "Content-Type": "application/x-www-form-urlencoded"}
-            body = urlencode({"items": json.dumps(body)}).encode()
-        try:
-            conn.request("GET" if body is None else "POST", path, body, headers)
-            response = conn.getresponse()
-            raw = response.read()
-            assert response.status == expected, (path, response.status, raw[:512])
-            if response.getheader("Set-Cookie"):
-                self.cookie = response.getheader("Set-Cookie").split(";")[0]
-            return json.loads(raw) if response.getheader("Content-Type", "").startswith("application/json") else raw
-        finally:
-            conn.close()
-
-    def action(self, action, expected=200, **fields):
-        fields.setdefault("key", secrets.token_hex(16))
-        return self.request("/api/action", dict(action=action, **fields), expected)
-
-    def state(self):
-        return self.request("/api/state")
-
-    def node(self, node_id):
-        return next(n for n in self.state()["nodes"] if n["id"] == node_id)
-
-    def wait_index(self, nid, photo=None):
-        end = time.monotonic()+25
-        while time.monotonic()<end:
-            n=self.node(nid)
-            state=n["photo"]["index"][photo] if photo else n["index"]
-            if state=="ready":
-                return n
-            assert state=="pending", n
-            time.sleep(.1)
-        raise AssertionError("索引超时")
-
-    def edit(self, action, node_id, **fields):
-        return self.action(action, id=node_id, rev=self.node(node_id)["rev"], **fields)
-
-    def selection(self, *ids):
-        return [{"id": i, "rev": self.node(i)["rev"]} for i in ids]
-
-    def upload(self, name):
-        task = self.action("createUpload", name=name, parent=0, size=SIZE)
-        assert task["status"] == "uploading"
-        url = f"/api/part?id={task['id']}&offset=0"
-        self.request(url, CONTENT)
-        self.request(url, CONTENT)
-        result = self.action("finishUpload", id=task["id"])
-        assert result["status"] == "ready"
-        return dict(id=result["id"], rev=result["rev"])
+from photo_fixtures import label
+from support import Client, CONTENT, SIZE, instance, server
 
 
 def run(binary):
@@ -122,6 +26,37 @@ def run(binary):
         state = api.state()
         assert len(state["nodes"]) == 1 and state["user"]["reserved"] == SIZE
         assert api.request(f"/api/download?upload={again['id']}") == CONTENT
+        # A persisted reference is not enough to serve a directory as a file.
+        # Test the saved and pending references to the same object, including
+        # both ZIP paths after they have acquired a staging file.
+        version = api.node(original)["current"]
+        selected = api.selection(original)
+        objects = binary.parent / "data/objects"
+        blob, = objects.iterdir()
+        held = blob.rename(binary.parent / "held-object")
+        blob.mkdir()
+        try:
+            unavailable = api.request(f"/api/download?version={version}", expected=409)
+            api.request(f"/api/download?upload={again['id']}", expected=409)
+            # The invalid path must be rejected before checking the extension.
+            assert api.request("/api/portable/preview", dict(version=version), expected=409) == unavailable
+            api.request("/api/export", selected, expected=409)
+            api.request("/api/portable/export", dict(items=selected, versions="current"), expected=409)
+            assert not list(staging.glob("export-*.zip.part"))
+        finally:
+            blob.rmdir()
+            held.rename(blob)
+        if os.name != "nt":
+            # A regular leaf reached through a substituted directory is unsafe.
+            moved = objects.rename(binary.parent / "held-objects")
+            objects.symlink_to(moved, target_is_directory=True)
+            try:
+                api.request(f"/api/download?version={version}", expected=409)
+            finally:
+                objects.unlink()
+                moved.rename(objects)
+        assert api.request(f"/api/download?version={version}") == CONTENT
+        print("通过：异常对象路径拒读、打包失败清理和恢复后重试")
         change = dict(name="副本.bin", confirm=True, key=secrets.token_hex(16), **again)
         other = api.action("saveUpload", **change)["node"]
         assert api.action("saveUpload", **change)["node"] == other
@@ -137,6 +72,8 @@ def run(binary):
         old = api.selection(folder)
         api.action("mkdir", parent=folder, name="空目录")
         api.request("/api/export", old, expected=409)
+        api.request("/api/export", [], expected=409)
+        api.request("/api/portable/export", dict(items=[], versions="current"), expected=409)
         selected = api.selection(folder, original, original, other)
         with zipfile.ZipFile(io.BytesIO(api.request("/api/export", selected))) as archive:
             assert sorted(archive.namelist()) == sorted(
@@ -167,6 +104,12 @@ def run(binary):
         api.action("createUpload", parent=0, name="未完成.bin", size=SIZE)
         key = secrets.token_hex(16)
         folder_path = binary.parent / "data/backups"
+        invalid = folder_path / f"{key}.zip"
+        invalid.mkdir()
+        try:
+            api.request(f"/api/backup?name={invalid.name}", expected=409)
+        finally:
+            invalid.rmdir()
         (folder_path / f"{key}.zip").write_bytes(b"incomplete")
         api.action("backup", key=key, expected=409)
         assert (folder_path / f"{key}.zip").read_bytes() == b"incomplete"
@@ -227,7 +170,11 @@ def run(binary):
         member_id = child.state()["user"]["id"]
         child.action("verifyObjects", expected=409)
         api.action("deleteUser", expected=409, id=member_id, name=member["name"])
-        api.action("editUser",id=member_id,quota=SIZE,disabled=True)
+        change = dict(id=member_id, quota=SIZE, disabled=True)
+        api.action("editUser", expected=409, **change)
+        api.action("editUser", previous=dict(quota=SIZE+1, disabled=False), expected=409, **change)
+        assert child.state()["user"]["id"] == member_id
+        api.action("editUser", previous=dict(quota=SIZE, disabled=False), **change)
         assert "user" not in child.state()
         api.action("deleteUser", expected=409, id=member_id, name="拼错")
         api.action("deleteUser", id=member_id, name=member["name"])
@@ -368,7 +315,6 @@ def search_checks(binary):
         api.action("indexPause",category="documents",paused=True,**{"global": True})
         pending = upload("未处理.txt", "等待提取".encode())
         other_doc = upload("新内容.txt", "再次更新".encode(), other)
-        from background import label
         image = upload("截屏.png", label())
         other_image = upload("截屏.png", label(), other)
         api.wait_index(image)
@@ -429,10 +375,7 @@ def search_checks(binary):
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory(prefix="smoke-", dir=WORK) as isolated:
-        binary = Path(isolated) / ("cloud-drive.exe" if os.name == "nt" else "cloud-drive")
-        shutil.copy(WORK / "target" / os.environ.get("PROFILE", "debug") / binary.name, binary)
+    with instance("smoke") as binary:
         run(binary)
-        nested = Path(isolated) / "search"
-        nested.mkdir()
-        search_checks(Path(shutil.copy(binary,nested)))
+    with instance("search") as binary:
+        search_checks(binary)

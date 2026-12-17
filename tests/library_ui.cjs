@@ -80,6 +80,25 @@ module.exports=async ({page,btn,nav,dialog,url,shot})=>{
   await shot("import");
   await btn("关闭",dialog).last().click();
 
+  // An automatic refresh while a dialog is open must not silently approve
+  // the new target revision. Reopening is an explicit fresh confirmation.
+  const child="目录确认测试";
+  const startFolder=async()=>{
+    await btn("新建文件夹").click();
+    await dialog.locator("input").fill(child);
+  };
+  await startFolder();
+  await send("mkdir",{name:"其他窗口新增",parent:folder});
+  await page.evaluate(()=>document.dispatchEvent(new Event("visibilitychange")));
+  await page.locator(".filename",{hasText:"其他窗口新增"}).waitFor();
+  await btn("新建文件夹",dialog).click();
+  await dialog.getByRole("alert").filter({hasText:"目标文件夹已变化"}).waitFor();
+  assert(!(await state()).nodes.some(n=>n.name===child));
+  await btn("取消",dialog).click();
+  await startFolder();
+  await btn("新建文件夹",dialog).click();
+  await page.locator(".filename",{hasText:child}).waitFor();
+
   // Favorites can show a directory and its descendants in the same list.
   const favorite=async name=>{
     await btn(name+" 更多").click();
@@ -111,6 +130,28 @@ module.exports=async ({page,btn,nav,dialog,url,shot})=>{
   await btn("保存规则").click();await dialog.waitFor({state:"hidden"});
   assert.equal((await state()).rule.enabled,false);
   await shot("space");
+  // A second tab wrote a foreign prefix while this tab kept a local File.
+  // Do not append the rest of our file to a prefix we have never checked.
+  await nav("我的文件");
+  const race=pickFile("断点并发.txt","original");
+  await page.route("**/api/part?*",async route=>{
+    const prefix=await page.request.post(route.request().url(),{
+      headers:{"X-Drive":"1"},data:Buffer.from("new")
+    });
+    assert(prefix.ok());
+    await route.fulfill({status:400,json:{error:"模拟另一窗口抢先写入"}});
+  },{times:1});
+  await choose(btn("上传"),race);
+  await page.locator(".feedback.error",{hasText:"模拟另一窗口"}).waitFor();
+  await nav("任务与记录");
+  const raceRow=page.locator(".task-row",{hasText:race.name});
+  await btn("继续上传",raceRow).click();
+  await raceRow.locator(".notice",{hasText:"不一致"}).waitFor();
+  assert.equal((await state()).uploads.find(t=>t.name===race.name).received,3);
+  await choose(btn("继续上传",raceRow),pickFile(race.name,"new-data"));
+  await page.locator(".record",{hasText:"已保存 · "+race.name}).waitFor();
+  const saved=(await state()).nodes.find(n=>n.name===race.name);
+  assert.equal(await (await page.request.get(url+"/api/download?version="+saved.current)).text(),"new-data");
   await nav("个人设置");
   await page.getByLabel("上传限速（KiB/s）").fill("256");
   await btn("保存限速").click();

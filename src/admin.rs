@@ -1,4 +1,10 @@
-use crate::*;
+use crate::accounts::{check_password, require_admin};
+use crate::core::{check_name, err, num, space, txt, Result};
+use crate::{backup, maintenance, records, search, settings};
+use rusqlite::{params, Connection};
+use serde_json::{json, Value};
+use std::fs;
+use std::path::Path;
 
 fn previous_date(name: &str) -> Option<i64> {
     let (time, id) = name.strip_prefix("previous-")?.split_once('-')?;
@@ -74,7 +80,7 @@ pub fn state(c: &Connection, root: &Path) -> Result<Value> {
     }
     Ok(
         json!({"diskFree":fs2::available_space(root).ok(),"unused":unused,"unlinked":unlinked,"stages":stages,"users":list,"root":root,"previous":previous,"backups":backups,"objects":objects,"logical":logical,"logs":logs,"indexed":indexed,"indexStats":stats,
-        "settings":settings(c)?,"settingsRev":setting(c,"rev","0")?.parse::<i64>().unwrap_or_default()}),
+        "defaults":settings::Site::default(),"settingsRev":settings::revision(c)?}),
     )
 }
 
@@ -107,47 +113,7 @@ pub fn command(c: &Connection, root: &Path, uid: i64, a: &str, v: &Value) -> Res
             }
             c.execute("DELETE FROM users WHERE id=?", [id])?;
         }
-        "adminSettings" => {
-            let rev = setting(c, "rev", "0")?.parse::<i64>().unwrap_or_default();
-            if v["settingsRev"].as_i64() != Some(rev) {
-                return err("配置已变化，请刷新后重新核对");
-            }
-            for k in [
-                "autoSave",
-                "dedup",
-                "resumeHours",
-                "history",
-                "shareDays",
-                "documents",
-                "ocr",
-            ] {
-                if matches!(k, "documents" | "ocr") {
-                    if v.get(k).is_none() {
-                        continue;
-                    }
-                    if v[k].as_bool() != Some(setting(c, k, "true")? == "true") {
-                        background::rescan(c)?;
-                        search::advance_epoch(c)?
-                    }
-                }
-                let valid = match k {
-                    "resumeHours" => (1..=720).contains(&num(v, k)),
-                    "shareDays" => (1..=365).contains(&num(v, k)),
-                    _ => v[k].is_boolean(),
-                };
-                if !valid {
-                    return err("请检查系统设置的取值范围");
-                }
-                c.execute(
-                    "INSERT OR REPLACE INTO settings VALUES(?,?)",
-                    params![k, v[k].to_string()],
-                )?;
-            }
-            c.execute(
-                "INSERT OR REPLACE INTO settings VALUES('rev',?)",
-                [(rev + 1).to_string()],
-            )?;
-        }
+        "adminSettings" => settings::save(c, v)?,
         "addUser" | "editUser" => {
             let quota = num(v, "quota");
             if !(1..=9000000000000000i64).contains(&quota) {
@@ -162,30 +128,25 @@ pub fn command(c: &Connection, root: &Path, uid: i64, a: &str, v: &Value) -> Res
                     params![name, check_password(pass)?, quota],
                 )?;
             } else {
-                let disabled = v["disabled"].as_bool().unwrap_or(false);
-                if let Some(prev) = v["previous"].as_object() {
-                    let unchanged: bool = c.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM users WHERE id=? AND quota=? AND disabled=?)",
-                        params![
-                            id,
-                            prev.get("quota").and_then(Value::as_i64),
-                            prev.get("disabled").and_then(Value::as_bool)
-                        ],
-                        |r| r.get(0),
-                    )?;
-                    if !unchanged {
-                        return err("账号已变化，请刷新后核对当前配额和状态");
-                    }
-                }
+                let Some(disabled) = v["disabled"].as_bool() else {
+                    return err("请选择账号的启用状态");
+                };
+                let prev = &v["previous"];
                 if id == uid && disabled {
                     return err("不能停用当前管理员");
                 }
                 if c.execute(
-                    "UPDATE users SET quota=?,disabled=? WHERE id=?",
-                    params![quota, disabled, id],
+                    "UPDATE users SET quota=?,disabled=? WHERE id=? AND quota=? AND disabled=?",
+                    params![
+                        quota,
+                        disabled,
+                        id,
+                        prev["quota"].as_i64(),
+                        prev["disabled"].as_bool()
+                    ],
                 )? == 0
                 {
-                    return err("账号不存在");
+                    return err("账号已变化，请刷新后核对当前配额和状态");
                 }
                 if !pass.is_empty() {
                     c.execute(

@@ -1,55 +1,11 @@
 """Photo library integration checks using a disposable instance in .work."""
-import os
-import sqlite3
 import json
-from pathlib import Path
 import secrets
-import shutil
-import struct
+import sqlite3
 import subprocess
-import tempfile
-import zlib
 
-from smoke import Client, WORK, server
-
-
-def png():
-    """Tiny lossless fixture with camera, capture time and GPS in a TIFF IFD."""
-    def chunk(kind, data):
-        return (struct.pack(">I", len(data)) + kind + data
-                + struct.pack(">I", zlib.crc32(kind + data)))
-
-    def field(tag, kind, count, value):
-        return struct.pack("<HHII", tag, kind, count, value)
-
-    def angle(x):
-        return struct.pack("<IIIIII", x, 1, 30, 1, 0, 1)
-
-    exif = (b"II*\0\x08\0\0\0\x03\0" + field(0x110, 2, 8, 50)
-            + field(0x132, 2, 20, 58) + field(0x8825, 4, 1, 78)
-            + bytes(4) + b"TestCam\0" + b"2025:06:23 04:05:06\0"
-            + b"\x04\0" + field(1, 2, 2, ord("N")) + field(2, 5, 3, 132)
-            + field(3, 2, 2, ord("W")) + field(4, 5, 3, 156)
-            + bytes(4) + angle(25) + angle(121))
-    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
-            + chunk(b"eXIf", exif) + chunk(b"IDAT", zlib.compress(b"\0\xcc\xdd\xee")) + chunk(b"IEND", b""))
-
-
-IMAGE = png()
-SIZE = len(IMAGE)
-
-
-def upload(api, name="旅行.png", parent=-1, content=IMAGE, **extra):
-    task = api.action("createUpload", name=name, size=len(content), parent=parent, **extra)
-    assert task["status"] == "uploading"
-    api.request("/api/part?id=%d&offset=0" % task["id"], content)
-    ready = api.action("finishUpload", id=task["id"])
-    return dict(id=task["id"], rev=ready["rev"])
-
-
-def transfer(api, parent, *ids, move=False, expected=200, **extra):
-    return api.action("photoTransfer", items=api.selection(*ids), move=move, parent=parent,
-                      confirm=True, expected=expected, **extra)
+from photo_fixtures import SIZE, transfer, upload
+from support import Client, instance, server
 
 
 def check(binary):
@@ -244,7 +200,5 @@ def check(binary):
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory(dir=WORK, prefix="photos-") as directory:
-        program = Path(directory) / ("cloud-drive.exe" if os.name == "nt" else "cloud-drive")
-        shutil.copy(WORK / "target" / os.environ.get("PROFILE", "debug") / program.name, program)
-        check(program)
+    with instance("photos") as binary:
+        check(binary)

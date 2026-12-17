@@ -1,5 +1,11 @@
 //! A LAN listener is an explicit, temporary grant for this process only.
-use crate::*;
+use crate::accounts::{cookie, require_admin};
+use crate::core::{err, now, num, token, txt, Error, Result};
+use crate::{server, App};
+use axum::http::{HeaderMap, StatusCode};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::net::{SocketAddr, SocketAddrV4, TcpListener};
 use tokio::sync::mpsc;
 pub type Change = Option<(TcpListener, String)>;
@@ -25,7 +31,10 @@ pub fn check_session(c: &Connection, h: &HeaderMap) -> Result<()> {
         )
         .optional()?;
     if remote(h) != generation.as_deref() {
-        return err("访问范围已变化，请重新登录");
+        return Err(Error(
+            StatusCode::UNAUTHORIZED,
+            "访问范围已变化，请重新登录".into(),
+        ));
     }
     Ok(())
 }
@@ -49,7 +58,10 @@ pub fn grant(c: &Connection, uid: i64, v: &Value) -> Result<Value> {
     if revision(c)? != txt(v, "revision") {
         return err("访问范围已变化，请刷新");
     }
-    if v["value"] == true {
+    let Some(enabled) = v["value"].as_bool() else {
+        return err("请选择是否允许局域网访问");
+    };
+    if enabled {
         if c.execute("INSERT OR REPLACE INTO lan_shares SELECT id,generation FROM shares,local_access WHERE uid=? AND id=? AND expires>?",
             params![uid,id,now()])?!=1{return err("局域网未开启或链接已失效")}
     } else {
@@ -73,7 +85,9 @@ pub fn configure(c: &Connection, h: &HeaderMap, uid: i64, v: &Value) -> Result<C
     {
         return err("访问范围已变化，请刷新");
     }
-    let address = txt(v, "address");
+    let Some(address) = v["address"].as_str() else {
+        return err("请明确指定访问地址，或选择关闭局域网访问");
+    };
     if address.is_empty() {
         close(c)?;
         return Ok(None);
@@ -228,7 +242,7 @@ pub async fn supervise(app: App, mut rx: mpsc::UnboundedReceiver<Change>) {
         let Ok(addr) = listener.local_addr() else {
             break;
         };
-        let service = web(Some((addr, generation))).with_state(app.clone());
+        let service = server::router(Some((addr, generation))).with_state(app.clone());
         let listener = BoundListener(listener, watch::channel(()).0);
         tokio::select! {
             _=axum::serve(listener,service)=>break,
@@ -243,10 +257,12 @@ pub async fn supervise(app: App, mut rx: mpsc::UnboundedReceiver<Change>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::accounts::{login, user};
+    use crate::database;
+
     #[test]
     fn remote_sessions_cannot_outlive_their_scope() -> Result<()> {
-        let mut c = Connection::open_in_memory()?;
-        c.execute_batch(include_str!("schema.sql"))?;
+        let mut c = database::memory()?;
         let mut local = HeaderMap::new();
         let mut credentials = json!({"action":"setup","name":"user","password":"abc-1234"});
         let (_, value) = login(&mut c, &credentials, &local)?;

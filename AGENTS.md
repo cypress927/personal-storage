@@ -48,14 +48,20 @@
 - 比较同一意图的不同入口。单项与批量、手动与自动、文件与照片视图应遵守相同的权限、修订和重试规则。以文件身份和版本核对操作，避免依赖列表位置或显示名称。
 - 传输、校验、保存分开。逻辑配额按引用计量，物理去重不改变配额。关闭索引保留结果，清除另行确认，整站备份包含已有索引。详见[后台任务与搜索定位](docs/后台任务与搜索定位.md)。
 - 先用能复现具体问题的最小测试，再按受影响的范围验证其他入口。涉及交互时检查窄屏、缩放、滚动、焦点和失败后的再次操作。
-- 使用[仓库工具](docs/构建.md)管理构建和验证。开发缓存、临时文件和测试实例放在仓库内的 `.work/`。不要用日常实例的 `data/` 做测试。完整验证会先清理编译产物并重建 `dist/` 中的程序。
+- 使用[仓库工具](docs/构建.md)管理构建和验证。开发缓存、临时文件和测试实例放在仓库内的 `.work/`。不要用日常实例的 `data/` 做测试。日常优先用 `python3 repo.py test --all` 或 `test --ui`，两者复用编译产物，保留 `dist/`。发布用 `verify` 或 `verify --ui`，文档检查通过后会清理编译产物并重建 `dist/` 中的程序。
 
 ## 从具体问题找到代码
+
+服务入口在 [main.rs](src/main.rs)。[server.rs](src/server.rs) 负责 HTTP 和状态快照，[commands.rs](src/commands.rs) 负责命令授权、重放和事务边界。功能实现显式导入所需依赖。新增网页脚本时在 [assets.rs](src/assets.rs) 指定组合次序。[测试助手](tests/support.py)统一管理临时实例和接口客户端，各组测试可以独立运行。
 
 | 要核对的行为 | 先看哪里 | 可复现的场景 |
 | --- | --- | --- |
 | 改名后，旧确认还能否生效 | [目录修订](src/files.rs)和[批量改名](src/library.rs) | [父子同批改名、撤销与回收项隔离](tests/library.py) |
 | 重试、撤销和清除记录分别保留什么 | [操作凭据与记录](src/records.rs)，事务收尾在 `library::complete` | [请求重放与备份恢复](tests/smoke.py)、[批量冲突](tests/jobs.py) |
-| 关页后谁负责继续处理 | [上传与文件任务](src/jobs.rs)、[索引调度](src/background.rs) | [跨重启暂停、失败重试、还原](tests/background.py) |
-| 列表操作或导入涉及不同空间 | [文件视图](web/app.js)、[导入预览](web/intake.js) | [跨层选择](tests/library_ui.cjs)、[跨空间同名](tests/space_ui.cjs) |
+| 关页后谁负责继续处理 | [任务调度](src/jobs.rs)、[批量操作](src/jobs/batch.rs)、[索引调度](src/background.rs) | [跨重启暂停、失败重试、还原](tests/background.py) |
+| 列表操作或导入涉及不同空间 | [视图与选区](web/selection.js)、[导入预览](web/intake.js) | [跨层选择](tests/library_ui.cjs)、[跨空间同名](tests/space_ui.cjs) |
+| 表单重试和续传是否重复写入 | [请求编号](web/client.js)、[浏览器上传](web/uploads.js)、[保存目标](src/upload.rs)、[分片与对象](src/upload/storage.rs) | [两次响应丢失](tests/collections_ui.cjs)、[断点校验](tests/library_ui.cjs)、[发布与回收](src/upload/tests.rs) |
+| 分享哪些版本，回收后影响哪些项目 | [有序分享清单](src/shares.rs)、[版本保护](src/versions.rs) | [实况视频紧跟照片](tests/live.py)、[同一分享的成员批量回收](tests/jobs.py) |
+| 关闭功能、清除结果、重建失败各保留什么 | [站点设置](src/settings.rs)、[文字索引](src/search.rs)、[照片分析](src/photos/analysis.rs)、[手动人物修正](src/photos/people.rs) | [文字和坐标](tests/background.py)、[照片与人物](tests/photos.py) |
+| 哪些数据库可打开或恢复 | [唯一建库与结构检查入口](src/database.rs)、[整站快照](src/backup.rs) | [不完整目录、异构库和恢复演练](tests/ops.py) |
 | 构建或清理会影响哪些目录 | [仓库脚本](repo.py) | [隔离目录中的清理、版本检查和发布测试](tests/repo_check.py) |

@@ -4,19 +4,16 @@
   const props=['drive'],d=function(){return this.drive};
   const live=f=>f&&!f.trash;
   const sum=rows=>rows.reduce((total,f)=>total+f.size,0);
-  const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
   function exportJSON(name,data){
     const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
     const a=document.createElement('a');a.href=url;a.download=name;a.click();
     setTimeout(()=>URL.revokeObjectURL(url),1000)
   }
   window.LibraryMixin={
-    data:()=>({scopeId:0,ascending:false,queuePaused:false,nextPart:0,problemsOnly:false}),
+    data:()=>({scopeId:0,ascending:false}),
     computed:{
       usagePercent(){return Math.floor(100*(this.user.used+this.user.reserved)/this.user.quota)},
       quotaWarning(){return this.usagePercent>=(this.prefs.warnAt??90)&&(this.prefs.warnAt??90)>0},
-      problems(){return this.pending.filter(t=>this.taskErrors[t.id]||t.error||t.status==='waiting'||this.conflict(t)||t.status==='importing'&&!this.running[t.id])},
-      shownPending(){return this.problemsOnly?this.problems:this.pending},
       folderBytes(){
         const sizes={};
         for(const f of this.s.nodes){
@@ -52,45 +49,26 @@
         if(await this.savePrefs({places:remove?items.filter(i=>i!==id):[...items,id]}))
           this.feedback(remove?'已移出常用位置':'已添加常用位置',this.map[id]?.name||'')
       },
-      async pace(bytes,id){
-        const rate=this.prefs.uploadLimit;
-        if(!rate)return;
-        this.nextPart=Math.max(performance.now(),this.nextPart)+bytes*1000/(rate*1024);
-        const until=this.nextPart;
-        while(performance.now()<until&&!this.paused[id]&&this.prefs.uploadLimit===rate)await wait(Math.min(until-performance.now(),150))
-      },
-      reorder(i,remove=false){
-        const [job]=this.queue.splice(i,1);
-        if(!remove)this.queue.unshift(job);
-        if(!this.queue.length)this.queuePaused=false;
-        this.feedback(remove?'已移出排队':'已移至队首',job.file.name)
-      },
-      queueToggle(){
-        this.queuePaused=!this.queuePaused;
-        if(!this.queuePaused)this.processQueue();
-        this.feedback(this.queuePaused?'已暂停排队，当前上传继续':'已继续排队')
-      },
       retryFile(record){
         const f=this.map[record.node];
         if(!f||record.action==='restore'&&f.trash!==f.id||record.action!=='restore'&&f.trash)return;
-        this.selection=[f.id];this.open(record.action,f)
+        this.open(record.action,f)
       },
       exportTasks(){
-        exportJSON('云盘任务明细.json',{time:new Date().toISOString(),uploads:this.s.uploads.map(t=>({...t,issue:this.taskErrors[t.id]||this.conflict(t)||t.error})),
+        exportJSON('云盘任务明细.json',{time:new Date().toISOString(),uploads:this.s.uploads.map(t=>({...t,issue:this.uploadIssue(t)})),
           failures:this.s.failures,queued:this.queue.map(j=>({name:j.file.name,size:j.file.size,issue:j.issue||'',parent:j.parent})),
           pending:this.s.plans,records:this.s.records.map(({action,created,name,count,node,success,message})=>({action,created,name,count,node,success,message,title:labels[action]})),
           failedIndexes:this.indexFailed.map(f=>({name:f.name,error:f.indexError})),recycle:this.s.rule,photoRecycle:this.s.photoRule,
           maintenance:this.s.admin?.ops?.reports});
         this.feedback('已请求下载任务明细')
       }
-    },
-    watch:{'prefs.uploadLimit'(){this.nextPart=0}}
+    }
   };
 
   window.LibraryPanel={
     props,
     data:()=>({mode:'',items:[],rev:0,prefix:'',suffix:'',find:'',replace:'',number:false,start:1,overrides:{},
-      title:'',ruleSpace:'files',enabled:false,days:30,include:false,confirm:false,problem:'',busy:false,request:'',key:''}),
+      title:'',ruleSpace:'files',enabled:false,days:30,include:false,confirm:false,problem:'',busy:false,viewId:''}),
     computed:{
       d,
       changes(){
@@ -121,7 +99,8 @@
           const rule=space==='photos'?this.d.s.photoRule:this.d.s.rule;
           Object.assign(this,{ruleSpace:space,days:rule.days,rev:rule.rev,enabled:rule.enabled});
           this.items=this.d.s.nodes.filter(f=>f.id===f.trash&&f.space===space);
-        }else if(mode==='rename')this.items=this.d.selection.map(i=>this.d.map[i]);
+        }else if(mode==='rename')this.items=this.d.pickedRows;
+        else if(mode==='view')this.viewId=uid();
         else if(mode==='undo'){
           this.items=undo.map(x=>({...this.d.map[x.id],rev:x.rev}));
           this.overrides=Object.fromEntries(undo.map(x=>[x.id,x.name]))
@@ -139,7 +118,7 @@
             if(!title)throw Error('请填写视图名称');
             const views=this.d.prefs.views||[];
             if(views.some(v=>v.title===title))throw Error('视图名称已存在，请换一个名称');
-            const view={id:uid(),...this.d.searchRange,title,query:this.d.query,filter:this.d.filter,scope:this.d.scopeId,sort:this.d.sortBy,ascending:this.d.ascending};
+            const view={id:this.viewId,...this.d.searchRange,title,query:this.d.query,filter:this.d.filter,scope:this.d.scopeId,sort:this.d.sortBy,ascending:this.d.ascending};
             payload={action:'prefs',prefs:{...this.d.prefs,views:[...views,view]},previous:this.d.prefs}
           }else if(this.mode==='rule'){
             payload={action:'recycleRule',space:this.ruleSpace,enabled:this.enabled,days:this.days,include:this.include,rev:this.rev,confirm:this.confirm,items:this.items.map(n=>[n.id,n.rev])}
@@ -148,9 +127,7 @@
             if(this.changes.some(x=>x.error)||!this.count)throw Error('请先核对名称');
             payload={action:'batchRename',items:this.changes.map(({f,name})=>({id:f.id,rev:f.rev,name}))}
           }
-          const request=JSON.stringify(payload);
-          if(request!==this.request){this.request=request;this.key=uid()}
-          await this.d.run({...payload,key:this.key});
+          await this.d.run(payload,this.items);
           if(this.mode==='view')this.d.feedback('已保存视图',this.title);
           if(payload.action==='batchRename')this.d.unselect();
           this.busy=false;this.close()
@@ -307,7 +284,7 @@
           <button @click="d.queueToggle()">{{d.queuePaused?'继续排队':'暂停排队'}}</button></div>
         <div class="lib-list"><div v-for="(job,i) in d.queue" :key="job.key" class="lib-row">
           <span>{{i+1}}</span><div class="flex1">{{job.file.name}}<small>{{d.pathOf(job.parent)}} · {{d.bytes(job.file.size)}}</small><div class="error" v-if="job.issue">{{job.issue}}</div></div>
-          <button :disabled="!i" @click="d.reorder(i)">移至队首</button><button @click="d.reorder(i,true)">移出排队</button>
+          <button :disabled="!i" @click="d.reorder(job)">移至队首</button><button @click="d.reorder(job,true)">移出排队</button>
         </div></div>
       </template>
     </section>`

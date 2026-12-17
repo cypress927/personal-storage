@@ -1,4 +1,4 @@
-# Personal Storage · 个人网盘 0.4.0
+# Personal Storage · 个人网盘 0.5.0
 
 **简体中文** · [English](README.en.md)
 
@@ -30,7 +30,7 @@ cd personal-storage
 
 打开 [http://127.0.0.1:7878/](http://127.0.0.1:7878/)，创建管理员账号。上传一份文件或一张照片即可开始。人脸、场景和语义分析默认关闭，使用前需[安装可选模型](docs/照片分析模型.md)。
 
-> **程序使用同级的 `data/` 和 `models/`。** 上述命令使用 `dist/data/` 和 `dist/models/`。长期使用建议将可执行文件复制到独立的空目录再启动。本版采用新的开发数据库结构。旧开发版已有账号时，请保留原程序和整个数据目录，在另一个目录启动本版。
+> **程序使用同级的 `data/` 和 `models/`。** 上述命令使用 `dist/data/` 和 `dist/models/`。长期使用建议将可执行文件复制到独立的空目录再启动。**0.5.0 使用新的数据库和整站备份格式。** 旧开发版的数据库和备份不能直接使用。请保留原程序和整个数据目录，在另一个空目录启动本版。
 
 ## 启动和停机
 
@@ -113,7 +113,7 @@ python3 tools/models.py verify all --dist
 | 上传队列 | “任务与记录”可暂停排队、置顶或移出未开始的文件，当前上传有独立的暂停按钮。“个人设置 → 上传限速与通知”按 KiB/s 限制当前页面的总上传速度，0 关闭。任务异常可集中查看，失败的文件操作可重新核对目标 |
 | 文件预览 | 支持图片旋转缩放、只读文本、浏览器 PDF 翻页、ZIP 目录和办公文档正文转换。文档预览不保留原排版。音视频支持本地 VTT 和 SRT 字幕，播放进度默认关闭，个人设置中可停用或清空 |
 | 历史版本 | 支持 UTF-8 文本逐行对比、版本备注和指定保留。按数量或天数清理前先预演，跳过当前、指定保留和未过期分享所用版本。手动彻底删除整个文件会删除其全部版本 |
-| 固定清单分享 | 同时选择多个文件，在“分享链接”中逐个选版本。分享管理可查看清单、批量撤销、暂停、恢复。默认提前三天在站内提醒。回收任一成员会撤销整条链接 |
+| 固定清单分享 | 同时选择多个文件，在“分享链接”中逐个选版本。清单保持选择顺序，实况视频紧跟对应照片。分享管理可查看清单、批量撤销、暂停、恢复。默认提前三天在站内提醒。回收任一成员会撤销整条链接 |
 | 任务历史 | “任务与记录”展示上传、计划、后台文件任务、后台索引、失败历史和最近结果。“导出任务明细”下载任务明细 JSON，不含密码、访问码和链接令牌。操作记录最多显示 500 条，失败历史最多 100 条 |
 
 ### 导出文件与重新导入
@@ -221,6 +221,8 @@ python3 tools/models.py verify all --dist
 
 整站备份随 SQLite 快照保存已完成的索引及图片文字坐标，无需等待全部任务结束。恢复后复用已有结果，关闭的功能保持关闭。功能开启、后台处理继续且所需模型可用时，主机会补建缺失项。相似图片报告随备份保留，进行中的分析恢复为暂停。恢复不会重放批量文件操作或自动保存待处理的上传。
 
+只有当前格式的整站备份可以恢复。启动、离线重置密码和恢复演练使用相同的数据库结构检查。数据库缺失但仍有原件或分片时，程序会停下，请保留目录并检查副本是否完整。
+
 从可信的同版本备份恢复前，先停机，将 ZIP 放在 `data/backups/`，保留生成的文件名并给旧实例和恢复内容留足空间。将下列示例中的文件名换成实际文件名。
 
 ```sh
@@ -248,22 +250,16 @@ python3 repo.py docs --check
 python3 repo.py verify
 ```
 
-修改设计文档或插图后，运行 `python3 repo.py docs` 更新单文件离线预览。`verify` 核对版本与文档，清理并构建，检查格式和 Clippy，执行仓库脚本、Rust 和接口测试。用 `python3 repo.py verify --ui` 加入浏览器回归，包括文字定位和窗口缩放。全部所选检查通过后才发布到 `dist/`。在 macOS 或 Linux 可单独运行下列命令，接口测试需要先构建发布版。
+修改设计文档或插图后，运行 `python3 repo.py docs` 更新离线预览。[开发原则和代码入口](AGENTS.md)列出了常见场景的实现和测试位置。
 
-```sh
-python3 repo.py test
-./dev python3 -B tests/repo_check.py
-./dev cargo clippy --locked --all-targets -- -D warnings
-PROFILE=release ./dev python3 -B tests/smoke.py
-PROFILE=release ./dev python3 -B tests/library.py
-PROFILE=release ./dev python3 -B tests/collections_check.py
-PROFILE=release ./dev python3 -B tests/photos.py
-PROFILE=release ./dev python3 -B tests/live.py
-PROFILE=release ./dev python3 -B tests/ops.py
-PROFILE=release ./dev python3 -B tests/jobs.py
-PROFILE=release ./dev python3 -B tests/background.py
-PROFILE=release ./dev python3 -B tests/models_check.py
-```
+| 目的 | 命令 | 对构建产物的影响 |
+| --- | --- | --- |
+| 只运行 Rust 单测 | `python3 repo.py test` | 保留 `dist/` |
+| 开发时检查文档、格式、Clippy、仓库工具、Rust 和全部接口 | `python3 repo.py test --all`（菜单 **13**） | 在 `.work/` 中增量编译，成功或失败都保留 `dist/` |
+| 同时验证浏览器交互、缩放和滚动 | `python3 repo.py test --ui` | 自动包含 `--all`，保留 `dist/` |
+| 从头验证并发布 | `python3 repo.py verify --ui`（菜单 **6**） | 文档检查通过后清理并构建，全部验证通过后才发布。去掉 `--ui` 可跳过浏览器 |
+
+已备好依赖时可加 `--offline`。排查单个场景时，可在已有发布版编译产物的 macOS 或 Linux 上运行 `PROFILE=release ./dev python3 -B tests/jobs.py`，将文件名换成对应脚本。
 
 浏览器回归需要 Node、Playwright 和已安装的 Chromium，可单独运行 `PROFILE=release ./dev node tests/ui.cjs`。测试使用 `.work/` 中的独立实例，会故意提交损坏的 ZIP 和错误内容验证失败路径。常规测试无需安装照片模型，真实下载和推理的单独测试见[照片分析模型](docs/照片分析模型.md#来源与复测)。后台处理与搜索定位的设计见[改造方案](docs/后台任务与搜索定位.md)。
 

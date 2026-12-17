@@ -1,7 +1,12 @@
 //! File mutations run in the caller's transaction. They change references only:
 //! publishing uploaded bytes and reclaiming unreferenced objects live elsewhere.
-use crate::*;
+use crate::accounts::is_admin;
+use crate::core::{check_name, err, now, num, space, txt, Result};
+use crate::{photos, shares, versions};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::path::Path;
 
 /// A blob only becomes reclaimable if every referring version is in the
 /// selection and no completed upload still owns it.
@@ -62,19 +67,29 @@ pub fn state(c: &Connection, uid: i64) -> Result<Value> {
             }))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    let shares = c.prepare(
-        "SELECT s.id,s.version,s.token,s.name,s.paused,s.expires,s.code<>'',n.id,n.rev
-         FROM shares s JOIN versions v ON v.id=s.version JOIN nodes n ON n.id=v.node
-         WHERE s.uid=?1 AND n.uid=?1 AND n.trash IS NULL ORDER BY s.id DESC"
-    )?.query_map([uid], |r| Ok(json!({
-        "id":r.get::<_,i64>(0)?, "version":r.get::<_,i64>(1)?, "token":r.get::<_,String>(2)?,
-        "name":r.get::<_,String>(3)?, "paused":r.get::<_,bool>(4)?,
-        "expires":r.get::<_,i64>(5)?, "protected":r.get::<_,bool>(6)?,
-        "node":r.get::<_,i64>(7)?, "rev":r.get::<_,i64>(8)?
-    })))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let shares = shares::list_links(c, uid)?;
     let plans=c.prepare("SELECT id,node,action,rev,parent,name,created FROM plans WHERE uid=? ORDER BY id DESC")?
       .query_map([uid],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"node":r.get::<_,i64>(1)?,"action":r.get::<_,String>(2)?,"rev":r.get::<_,i64>(3)?,"parent":r.get::<_,i64>(4)?,"name":r.get::<_,String>(5)?,"created":r.get::<_,i64>(6)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(json!({"nodes":nodes,"versions":versions,"shares":shares,"plans":plans}))
+}
+
+/// Only explicit user operations can consume a previously deferred plan.
+/// A stale or mismatched plan rolls the entire transaction back.
+pub fn interactive(c: &rusqlite::Transaction<'_>, uid: i64, a: &str, v: &Value) -> Result<Value> {
+    if matches!(a, "defer" | "discardPlan") {
+        return plan(c, uid, a, v);
+    }
+    let result = command(c, uid, a, v)?;
+    if let Some(plan) = v["plan"].as_i64() {
+        if c.execute(
+            "DELETE FROM plans WHERE id=? AND uid=? AND node=? AND action=?",
+            params![plan, uid, num(v, "id"), a],
+        )? != 1
+        {
+            return err("该计划已处理，请刷新查看结果");
+        }
+    }
+    Ok(result)
 }
 
 /// A plan never owns file data and does not reserve a directory name.
@@ -132,8 +147,13 @@ pub fn touch_parents(c: &Connection, uid: i64, parent: i64) -> Result<()> {
 // A changed path invalidates live descendants as well as the containing
 // directories. Walk up and down separately so siblings keep their revisions.
 // Overlapping paths in one rename batch must only bump each node once.
-pub fn touch_revisions(c: &Connection, uid: i64, paths: &[i64], old_parent: i64) -> Result<()> {
-    c.execute(
+pub fn touch_revisions(
+    c: &Connection,
+    uid: i64,
+    paths: &[i64],
+    old_parent: i64,
+) -> Result<Vec<(i64, i64)>> {
+    let mut update = c.prepare(
         "WITH RECURSIVE changed(id) AS (SELECT value FROM json_each(?2)),
          descendants(id) AS (
            SELECT id FROM changed
@@ -144,10 +164,13 @@ pub fn touch_revisions(c: &Connection, uid: i64, paths: &[i64], old_parent: i64)
            UNION SELECT n.parent FROM nodes n JOIN ancestors a ON n.id=a.id
            WHERE n.uid=?1 AND n.trash IS NULL AND n.parent>0
          ) UPDATE nodes SET rev=rev+1 WHERE uid=?1 AND trash IS NULL
-           AND id IN (SELECT id FROM descendants UNION SELECT id FROM ancestors)",
-        params![uid, json!(paths).to_string(), old_parent],
+           AND id IN (SELECT id FROM descendants UNION SELECT id FROM ancestors)
+           RETURNING id,rev",
     )?;
-    Ok(())
+    let changed = update.query_map(params![uid, json!(paths).to_string(), old_parent], |row| {
+        Ok((row.get(0)?, row.get(1)?))
+    })?;
+    Ok(changed.collect::<rusqlite::Result<_>>()?)
 }
 
 struct Node {
@@ -447,214 +470,132 @@ fn relocate(c: &Connection, uid: i64, a: &str, v: &Value, n: &Node) -> Result<Va
     Ok(json!({"id":id,"oldParent":n.parent,"oldName":n.name,"rev":n.rev+1}))
 }
 
-fn update_share(c: &Connection, uid: i64, a: &str, v: &Value) -> Result<Value> {
-    let id = num(v, "id");
-    let row = c
-        .query_row(
-            "SELECT n.id,n.rev,s.paused,s.expires FROM shares s
-         JOIN versions ver ON s.version=ver.id JOIN nodes n ON n.id=ver.node
-         WHERE n.uid=?1 AND s.uid=?1 AND s.id=?2 AND n.trash IS NULL",
-            params![uid, id],
-            |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, bool>(2)?,
-                    r.get::<_, i64>(3)?,
-                ))
-            },
-        )
-        .optional()?;
-    let Some((node, rev, paused, expires)) = row else {
-        return err("链接已撤销或不存在，请刷新分享管理");
+/// A folder upload reserves a new root. Archive import can reuse existing
+/// directories. Both validate the same paths and commit the whole tree at once.
+fn directories(c: &Connection, uid: i64, action: &str, v: &Value) -> Result<Value> {
+    let Some(parent) = v["parent"].as_i64().filter(|id| *id >= 0) else {
+        return err("请选择目标文件夹");
     };
-    if v.get("rev").is_some() && num(v, "rev") != rev {
-        return err("分享状态已变化，请刷新后重新确认");
-    }
-    if a == "revokeShare" {
-        collections::revoke(c, uid, id)?;
+    let reuse = action == "ensurePaths";
+    let root = if reuse {
+        if parent != 0 {
+            let target = node(c, uid, parent)?;
+            if target.trash.is_some()
+                || !target.folder
+                || Some(target.rev) != v["parentRev"].as_i64()
+            {
+                return err("目标位置已变化，请重新预览");
+            }
+        }
+        parent
     } else {
-        let Some(value) = v["value"].as_bool() else {
-            return err("请选择暂停或恢复分享");
-        };
-        if expires <= now() {
-            return err("分享链接已过期，请新建链接");
-        }
-        if paused == value {
-            return Ok(json!({"id":id,"unchanged":true}));
-        }
-        c.execute(
-            "UPDATE shares SET paused=?1 WHERE uid=?2 AND id=?3",
-            params![value, uid, id],
-        )?;
-        collections::touch_members(c, uid, id)?;
-        touch_parents(c, uid, node)?;
-    }
-    Ok(json!({"id":id}))
-}
-
-fn version_action(c: &Connection, uid: i64, a: &str, v: &Value, n: &Node) -> Result<Value> {
-    let Some(current) = n.current.filter(|_| !n.folder) else {
-        return err("请选择有可用版本的文件");
-    };
-    let version = if a == "share" && v.get("version").is_none() {
-        current
-    } else {
-        num(v, "version")
-    };
-    let found: bool = c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM versions WHERE node=?1 AND id=?2)",
-        params![n.id, version],
-        |r| r.get(0),
-    )?;
-    if !found {
-        return err("所选版本不存在，请刷新版本列表");
-    }
-    let mut result = json!({"id":n.id});
-    match a {
-        "share" => {
-            if n.parent == photos::LIBRARY && version != current {
-                return err("实况照片必须成组分享");
-            }
-            let days = if v.get("days").is_some() {
-                num(v, "days")
-            } else {
-                setting(c, "shareDays", "7")?.parse().unwrap_or(7)
-            };
-            if !(1..=3650).contains(&days) {
-                return err("分享有效期应为 1 至 3650 天");
-            }
-            if v.get("code").is_some() && !v["code"].is_string() {
-                return err("访问码格式无效");
-            }
-            let code = txt(v, "code");
-            if code.len() > 128 || code.chars().any(char::is_control) {
-                return err("访问码不能超过 128 字节或包含控制字符");
-            }
-            let hash = if code.is_empty() {
-                String::new()
-            } else {
-                hash_password(code)?
-            };
-            let secret = token();
-            let expires = now() + days * 86400;
-            c.execute(
-                "INSERT INTO shares(uid,version,token,name,code,expires) VALUES(?1,?2,?3,?4,?5,?6)",
-                params![uid, version, secret, n.name, hash, expires],
-            )?;
-            let link = c.last_insert_rowid();
-            if n.parent == photos::LIBRARY {
-                c.execute(
-                    "INSERT INTO share_files(share,version,name) SELECT ?,version,name FROM live_pairs WHERE photo=?",
-                    params![link, n.id],
-                )?;
-            }
-            result = json!({"id":link,"token":secret,"expires":expires});
-        }
-        "restoreVersion" => {
-            if version == current {
-                return Ok(json!({"id":n.id,"unchanged":true}));
-            }
-            c.execute(
-                "UPDATE nodes SET current=?1,modified=?2 WHERE uid=?3 AND id=?4",
-                params![version, now(), uid, n.id],
-            )?;
-        }
-        "deleteVersion" => {
-            if version == current {
-                return err("不能单独删除当前版本，请先恢复其他版本");
-            }
-            collections::guard_delete(c, version)?;
-            c.execute(
-                "DELETE FROM versions WHERE node=?1 AND id=?2",
-                params![n.id, version],
-            )?;
-        }
-        _ => return err("未知版本操作"),
-    }
-    touch_parents(c, uid, n.id)?;
-    Ok(result)
-}
-
-pub fn command(c: &Connection, uid: i64, a: &str, v: &Value) -> Result<Value> {
-    if a == "mkdirTree" {
-        // Directory import is a single metadata operation. Only after this
-        // commits does the browser create independent file upload tasks.
-        let Some(paths) = v["paths"].as_array() else {
-            return err("缺少目录清单");
-        };
-        let parent = num(v, "parent");
-        let name = txt(v, "name");
-        destination(c, uid, parent, name, None, false, v)?;
-        let root = insert_node(c, uid, parent, name, true)?;
-        let mut ids = HashMap::from([(String::new(), root)]);
-        for sub in paths {
-            let Some(sub) = sub.as_str() else {
-                return err("无效的子目录路径");
-            };
-            if sub.is_empty() {
-                continue;
-            }
-            let mut prefix = String::new();
-            let mut dest = root;
-            for part in sub.split('/') {
-                check_name(part)?;
-                if !prefix.is_empty() {
-                    prefix.push('/')
-                }
-                prefix.push_str(part);
-                if let Some(id) = ids.get(&prefix) {
-                    dest = *id
-                } else {
-                    dest = insert_node(c, uid, dest, part, true)?;
-                    ids.insert(prefix.clone(), dest);
-                }
-            }
-        }
-        touch_parents(c, uid, parent)?;
-        return Ok(json!({"id":root,"folders":ids}));
-    }
-    if a == "mkdir" {
-        let parent = num(v, "parent");
         let name = txt(v, "name");
         destination(c, uid, parent, name, None, false, v)?;
         let id = insert_node(c, uid, parent, name, true)?;
         touch_parents(c, uid, parent)?;
-        return Ok(json!({"id":id}));
+        if action == "mkdir" {
+            return Ok(json!({"id":id}));
+        }
+        id
+    };
+    let Some(paths) = v["paths"].as_array().filter(|a| a.len() <= 10000) else {
+        return err("请分批导入，每次最多 10000 条目录路径");
+    };
+    let mut ids = HashMap::from([(String::new(), root)]);
+    let mut lookup = c.prepare(
+        "SELECT id,folder FROM nodes WHERE uid=? AND parent=? AND name=? AND trash IS NULL",
+    )?;
+    for path in paths {
+        let Some(path) = path.as_str() else {
+            return err("无效目录");
+        };
+        if path.is_empty() {
+            continue;
+        }
+        let mut dest = root;
+        let mut prefix = String::new();
+        for (depth, part) in path.split('/').enumerate() {
+            if depth >= 128 {
+                return err("目录超过 128 层，请分批导入");
+            }
+            check_name(part)?;
+            if !prefix.is_empty() {
+                prefix.push('/')
+            }
+            prefix.push_str(part);
+            if let Some(&id) = ids.get(&prefix) {
+                dest = id;
+                continue;
+            }
+            let existing = if reuse {
+                lookup
+                    .query_row(params![uid, dest, part], |r| {
+                        Ok((r.get::<_, i64>(0)?, r.get::<_, bool>(1)?))
+                    })
+                    .optional()?
+            } else {
+                None
+            };
+            dest = match existing {
+                Some((_, false)) => return err("同名文件阻挡了目录创建，请调整目标后重试"),
+                Some((id, true)) => id,
+                None => {
+                    let id = insert_node(c, uid, dest, part, true)?;
+                    if reuse {
+                        touch_parents(c, uid, dest)?;
+                    }
+                    id
+                }
+            };
+            ids.insert(prefix.clone(), dest);
+        }
     }
-    if matches!(a, "pauseShare" | "revokeShare") {
-        return update_share(c, uid, a, v);
-    }
+    Ok(json!({"id":root,"folders":ids}))
+}
+
+fn confirmed(c: &Connection, uid: i64, v: &Value, trashed: bool) -> Result<Node> {
     let id = num(v, "id");
     let n = node(c, uid, id)?;
     if num(v, "rev") != n.rev {
         return err("项目或其内容已变化，请刷新后重新确认");
     }
-    if matches!(a, "restore" | "purge") {
+    if trashed {
         if n.trash != Some(id) {
             return err("请在回收站选择完整的回收项");
         }
     } else if n.trash.is_some() {
         return err("项目已在回收站，请先恢复");
     }
+    Ok(n)
+}
+
+/// Return just the live revisions advanced by revocation, so a batch can
+/// distinguish its own writes from intervening edits to another member.
+pub fn trash(c: &Connection, uid: i64, v: &Value) -> Result<Vec<(i64, i64)>> {
+    let n = confirmed(c, uid, v, false)?;
+    c.execute(&format!(
+        "{TREE} UPDATE nodes SET trash=?2,trashed_at=?3,rev=rev+1 WHERE id IN (SELECT id FROM tree)"),
+        params![uid, n.id, now()])?;
+    touch_parents(c, uid, n.parent)?;
+    shares::revoke_trashed(c, uid, n.id)
+}
+
+pub fn command(c: &Connection, uid: i64, a: &str, v: &Value) -> Result<Value> {
+    match a {
+        "mkdir" | "mkdirTree" | "ensurePaths" => return directories(c, uid, a, v),
+        "trash" => {
+            trash(c, uid, v)?;
+            return Ok(json!({"id":v["id"]}));
+        }
+        "pauseShare" | "revokeShare" => return shares::update(c, uid, a, v),
+        "share" => return shares::create(c, uid, v, false),
+        "restoreVersion" | "deleteVersion" => return versions::command(c, uid, a, v),
+        _ => {}
+    }
+    let n = confirmed(c, uid, v, matches!(a, "restore" | "purge"))?;
+    let id = n.id;
     match a {
         "rename" | "move" | "copy" | "restore" => return relocate(c, uid, a, v, &n),
-        "trash" => {
-            c.execute(
-                &format!(
-                    "{TREE} UPDATE nodes SET trash=?2,trashed_at=?3,rev=rev+1
-                 WHERE id IN (SELECT id FROM tree)"
-                ),
-                params![uid, id, now()],
-            )?;
-            c.execute(
-                "DELETE FROM shares WHERE uid=?1 AND id IN
-                 (SELECT x.share FROM share_versions x JOIN versions v ON x.version=v.id JOIN nodes n ON n.id=v.node
-                  WHERE n.uid=?1 AND n.trash=?2)",
-                params![uid, id],
-            )?;
-            touch_parents(c, uid, n.parent)?;
-        }
         "purge" => {
             // Versions cascade. Object reclamation must still check all other
             // versions and uploads, including references from other accounts.
@@ -715,10 +656,6 @@ pub fn command(c: &Connection, uid: i64, a: &str, v: &Value) -> Result<Value> {
                 touch_parents(c, uid, id)?;
             }
         }
-        "restoreVersion" | "deleteVersion" if n.parent == photos::LIBRARY => {
-            return err("照片空间不支持替换或删除版本")
-        }
-        "share" | "restoreVersion" | "deleteVersion" => return version_action(c, uid, a, v, &n),
         _ => return err("未知文件操作"),
     }
     Ok(json!({"id":id}))
@@ -727,10 +664,10 @@ pub fn command(c: &Connection, uid: i64, a: &str, v: &Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::database;
 
     fn fixture() -> Result<Connection> {
-        let db = Connection::open_in_memory()?;
-        db.execute_batch(include_str!("schema.sql"))?;
+        let db = database::memory()?;
         db.execute_batch(
             "INSERT INTO users(id,name,password,quota) VALUES(1,'a','',100),(2,'b','',100);
              INSERT INTO nodes(id,uid,parent,name,folder,current,modified) VALUES

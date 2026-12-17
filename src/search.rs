@@ -1,6 +1,15 @@
 //! Content is derived from immutable objects. A session only searches its own
 //! current files and explicitly requested recycle bin entries. Never send whole documents as part of a drive snapshot.
-use crate::*;
+use crate::accounts::user;
+use crate::core::{err, num, token, txt, Result};
+use crate::server::writable;
+use crate::settings::setting;
+use crate::{background, blocking, database, documents, settings, App};
+use axum::extract::State;
+use axum::http::HeaderMap;
+use axum::Json;
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::{json, Value};
 use std::collections::HashMap;
 
 pub(crate) fn format(name: &str) -> String {
@@ -73,7 +82,12 @@ pub fn maintain(c: &Connection, action: &str, v: &Value) -> Result<Value> {
     if !matches!(engine, "ocr" | "documents") {
         return err("请指定文档或图片文字索引");
     }
-    let active = setting(c, engine, "true")? == "true";
+    let opts = settings::read(c)?;
+    let active = if engine == "ocr" {
+        opts.ocr
+    } else {
+        opts.documents
+    };
     if active != (action == "rebuildIndex") {
         return err("搜索开关已经变化，请刷新后重新核对");
     }
@@ -98,14 +112,13 @@ pub fn maintain(c: &Connection, action: &str, v: &Value) -> Result<Value> {
 // The same bytes may still be owned by a different user. Keep only derived
 // entries for an owner's current references and their current file formats.
 pub fn prune(c: &Connection, uid: i64) -> Result<()> {
-    c.execute("DELETE FROM content_index AS i WHERE uid=? AND NOT EXISTS (
+    c.execute(
+        "DELETE FROM content_index AS i WHERE uid=? AND NOT EXISTS (
         SELECT 1 FROM versions v JOIN nodes n ON n.current=v.id AND n.uid=i.uid
-        WHERE v.object=i.object AND
-          ((i.kind='ocr' AND lower(n.name) GLOB '*.*' AND
-            (lower(n.name) LIKE '%.jpg' OR lower(n.name) LIKE '%.jpeg' OR lower(n.name) LIKE '%.png'
-             OR lower(n.name) LIKE '%.webp' OR lower(n.name) LIKE '%.gif' OR lower(n.name) LIKE '%.bmp'))
-           OR lower(n.name) LIKE '%.'||i.kind)
-    )",[uid])?;
+        WHERE v.object=i.object AND index_format(n.name)=i.kind
+    )",
+        [uid],
+    )?;
     Ok(())
 }
 
@@ -230,13 +243,12 @@ fn query(app: &App, h: HeaderMap, v: Value) -> Result<Value> {
     }
     // A read-only WAL snapshot avoids holding the writer during a scan.
     let c = Connection::open_with_flags(
-        app.root.join("state/drive.sqlite3"),
+        app.root.join(database::FILE),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )?;
     c.execute_batch("PRAGMA temp_store=MEMORY; BEGIN;")?;
     let uid = user(&c, &h)?;
-    let documents = setting(&c, "documents", "true")? == "true";
-    let ocr = setting(&c, "ocr", "true")? == "true";
+    let settings::Site { documents, ocr, .. } = settings::read(&c)?;
     if !documents && !ocr {
         return Ok(json!([]));
     }
@@ -322,6 +334,32 @@ pub async fn search(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn index_lifetime_follows_current_formats_even_when_paused() -> Result<()> {
+        let c = database::memory()?;
+        c.execute_batch("INSERT INTO users(id,name,password,quota) VALUES(1,'owner','',10);
+            INSERT INTO objects VALUES('a','a',1);
+            INSERT INTO nodes(id,uid,name,current,modified) VALUES(1,1,'one.JpG',1,0),(2,1,'two.ocr',2,0);
+            INSERT INTO versions VALUES(1,1,'a',1,0),(2,2,'a',1,0);
+            INSERT INTO content_index VALUES(1,'a','ocr','body','');
+            INSERT INTO ocr_layout(uid,object,layout) VALUES(1,'a','{}');
+            INSERT INTO settings VALUES('ocr','false');")?;
+        let has_boxes = || {
+            c.query_row("SELECT EXISTS(SELECT 1 FROM ocr_layout)", [], |r| {
+                r.get::<_, bool>(0)
+            })
+        };
+        prune(&c, 1)?;
+        assert!(has_boxes()?);
+        c.execute("UPDATE nodes SET name='one.JPEG',trash=1 WHERE id=1", [])?;
+        prune(&c, 1)?;
+        assert!(has_boxes()?);
+        c.execute("DELETE FROM nodes WHERE id=1", [])?;
+        prune(&c, 1)?;
+        assert!(!has_boxes()?);
+        Ok(())
+    }
 
     #[test]
     fn regions_follow_utf16_and_split_wrapped_lines() {

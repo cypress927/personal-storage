@@ -2,18 +2,13 @@
 import hashlib
 import io
 import json
-import os
-from pathlib import Path
 import secrets
-import shutil
 import struct
 import subprocess
-import tempfile
 import zipfile
 
-from collections_check import public, selection
-from photos import IMAGE, SIZE, transfer, upload
-from smoke import Client, WORK, server
+from photo_fixtures import IMAGE, SIZE, transfer, upload
+from support import Client, instance, public, selection, server
 
 
 def movie(handler=b"vide"):
@@ -118,11 +113,19 @@ def check(binary):
         assert public(api, single) == IMAGE and public(api, single, companion) == MOVIE
         grouped = api.action("collShare", items=selection(api, (photo, still), (file, api.node(file)["current"])), days=1)
         manifest = api.request("/api/share-list", dict(token=grouped["token"]))["entries"]
-        assert {e["version"] for e in manifest} == {still, companion, api.node(file)["current"]}
+        assert [e["version"] for e in manifest] == [still, companion, api.node(file)["current"]]
+        reversed_link = api.action("collShare", items=selection(api, (file, api.node(file)["current"]), (photo, still)))
+        ordered = api.request("/api/share-list", dict(token=reversed_link["token"]))["entries"]
+        assert [e["version"] for e in ordered] == [api.node(file)["current"], still, companion]
+        assert [row["version"] for row in api.state()["collections"]["entries"]
+                if row["share"] == reversed_link["id"]] == [entry["version"] for entry in ordered]
+        api.action("revokeShare", id=reversed_link["id"], rev=api.node(file)["rev"])
         assert api.node(photo)["shares"] == 2
         for space, days in [("photos", 3), ("files", 7)]:
             api.action("recycleRule", space=space, days=days, enabled=True, include=False, rev=0, confirm=True)
+        before_trash = api.node(file)["rev"]
         api.edit("trash", photo)
+        assert api.node(file)["rev"] > before_trash and api.node(file)["shares"] == 0
         api.edit("trash", file)
         public(api, single, companion, expected=409)
         public(api, grouped["token"], expected=409)
@@ -155,7 +158,5 @@ def check(binary):
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory(dir=WORK, prefix="live-") as directory:
-        program = Path(directory) / ("cloud-drive.exe" if os.name == "nt" else "cloud-drive")
-        shutil.copy(WORK / "target" / os.environ.get("PROFILE", "debug") / program.name, program)
-        check(program)
+    with instance("live") as binary:
+        check(binary)

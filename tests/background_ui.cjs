@@ -128,7 +128,7 @@ module.exports=async ({page,url})=>{
       await act(page,'indexLimits',{global:true,limits:before.limits})
     }
     if(user){
-      await act(page,'editUser',{id:user.id,quota:user.quota,disabled:true});
+      await act(page,'editUser',{id:user.id,quota:user.quota,disabled:true,previous:{quota:user.quota,disabled:false}});
       await act(page,'deleteUser',{id:user.id,name:account.name})
     }
   }

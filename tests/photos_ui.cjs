@@ -74,6 +74,15 @@ module.exports = async ({page,btn,nav,dialog,url,shot})=>{
   }
   await wall.locator(".ph-image img").evaluateAll(imgs=>Promise.all(imgs.slice(0,2).map(img=>img.decode().catch(()=>{}))));
   await shot("photos");
+  // Removing a star removes the item from this view and its action bar.
+  await choose("收藏 "+first);
+  await btn("取消收藏 "+first,wall).waitFor();
+  await choose("收藏");
+  await label("选择照片 "+first,wall).check();
+  await choose("取消收藏 "+first);
+  await label("选择照片 "+first,wall).waitFor({state:"detached"});
+  assert.equal(await btn("移入回收站",wall).count(),0);
+  await choose("照片库");
   for(const name of [first,second])await label("选择照片 "+name,wall).check();
   await choose("添加到相册");
   const album="山间的落日";
@@ -201,6 +210,30 @@ module.exports = async ({page,btn,nav,dialog,url,shot})=>{
   assert(await btn("确认移动到文件空间",dialog).isDisabled());
   await submit("取消");
   await resize(1440,900);
+  // Choose the newer Live Photo first. Neither list may sort by version id,
+  // and its companion must remain adjacent to the still image.
+  await label("选择照片 "+first,wall).check();
+  await choose("分享链接");
+  await btn("创建分享链接",dialog).click();
+  await dialog.getByText(/已固定 3 个文件版本/).waitFor();
+  const address=await dialog.getByLabel("本机链接").inputValue();
+  await submit("分享管理");
+  const share=page.locator(".collection-share").filter({hasText:live});
+  await share.locator("summary").click();
+  const names=[live,"天际-实况.MOV",first];
+  assert.deepEqual((await share.locator(".collection-list span").allTextContents())
+      .map(row=>row.split(" · ")[0]),names);
+  const visitor=await page.context().browser().newPage();
+  try{
+    visitor.setDefaultTimeout(5000);
+    await visitor.goto(address);
+    await btn("查看分享清单",visitor).click();
+    const files=visitor.locator(".collection-public .collection-list strong");
+    await files.nth(2).waitFor();
+    assert.deepEqual(await files.allTextContents(),names);
+  }finally{await visitor.close()}
+  await btn("撤销链接",share).click();
+  await submit("撤销链接");
   await nav("我的文件");
   await page.locator(".filename",{hasText:second}).first().waitFor();
 };

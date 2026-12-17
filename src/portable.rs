@@ -1,11 +1,26 @@
 //! Portable, user-scoped ZIPs. Import reads these locally in the browser,
 //! verifies the selected bytes, then hands ordinary files to the upload queue.
-use crate::*;
+use crate::accounts::{cookie, user};
+use crate::core::{err, now, num, token, txt, Error, Result};
+use crate::server::writable;
+use crate::{blocking, documents, download, export, upload, App};
+use axum::body::Body;
+use axum::extract::{Query, State};
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::response::Response;
+use axum::routing::{get, post};
 use axum::Extension;
+use axum::{Json, Router};
 use export::{zip_error, Object, Temporary};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
+use std::fs;
 use std::io::Write;
+use std::path::Path;
 use std::pin::Pin;
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, ReadBuf};
 use tokio::sync::oneshot;
@@ -61,10 +76,7 @@ fn source(c: &Connection, h: &HeaderMap, version: i64) -> Result<(i64, String, S
 }
 
 fn read_preview(path: &Path, ext: &str, locate: bool) -> Result<Value> {
-    let info = path.symlink_metadata()?;
-    if !info.is_file() {
-        return err("预览来源异常，请检查存储");
-    }
+    let info = download::file_info(path)?;
     if ext == "zip" {
         // List central-directory entries only. No extraction, no HTML.
         let mut z = ZipArchive::new(fs::File::open(path)?).map_err(|_| {
@@ -360,16 +372,7 @@ async fn build(
             let uid = user(&c, &h)?;
             (uid, plan(&c, uid, &v)?)
         };
-        let staging = app.root.join("staging");
-        if !staging.symlink_metadata()?.is_dir()
-            || !app.root.join("objects").symlink_metadata()?.is_dir()
-        {
-            return err("文件存储目录不可用");
-        }
-        let path = staging.join(format!("export-{}.zip.part", token()));
-        let pending = fs::File::create_new(&path)?;
-        let temporary = Temporary(path);
-        let mut file = pending;
+        let (temporary, mut file) = Temporary::create(&app.root)?;
         let hash = write_zip(&mut file, &app.root, &p, &cancel)?;
         let size = file.metadata()?.len();
         let split = if split == 0 { size } else { split as u64 };
@@ -503,10 +506,10 @@ async fn download_part(
         String::new()
     };
     let filename = format!("cloud-drive-{}.zip{ext}", &query.ticket[..12]);
-    let path = &package.file.0;
-    if !path.symlink_metadata()?.is_file() {
-        return err(EXPIRED);
-    }
+    let path = package
+        .file
+        .path()
+        .map_err(|_| Error(StatusCode::CONFLICT, EXPIRED.into()))?;
     let mut file = tokio::fs::File::open(path).await?;
     if file.metadata().await?.len() != package.size {
         return err(EXPIRED);

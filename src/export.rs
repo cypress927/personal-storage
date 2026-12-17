@@ -1,8 +1,18 @@
 //! Selected live files and directories, frozen at their requested revisions.
-use crate::*;
+use crate::accounts::user;
+use crate::core::{check_name, err, room, token, Error, Result};
+use crate::{blocking, download, upload, App};
+use axum::body::Body;
+use axum::extract::State;
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::response::Response;
 use axum::Form;
+use rusqlite::{params, Connection};
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
+use std::fs;
 use std::io::{Read, Seek, Write};
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::task::{Context, Poll};
 use tokio::io::{AsyncRead, ReadBuf};
@@ -56,6 +66,11 @@ fn verify_items(c: &Connection, uid: i64, items: &str) -> Result<()> {
 }
 
 fn snapshot(c: &Connection, uid: i64, items: &str) -> Result<HashMap<i64, Node>> {
+    if !serde_json::from_str::<Vec<Item>>(items)
+        .is_ok_and(|items| !items.is_empty() && items.iter().all(|i| i.id > 0 && i.rev > 0))
+    {
+        return err("请选择有效的文件或文件夹");
+    }
     verify_items(c, uid, items)?;
     // UNION visits each selected node once. Ancestors outside the selection
     // provide path components only, never siblings or additional content.
@@ -178,12 +193,6 @@ fn paths(nodes: &HashMap<i64, Node>) -> Result<Vec<(String, i64)>> {
 }
 
 pub(crate) fn selected_paths(c: &Connection, uid: i64, items: &str) -> Result<Vec<(String, i64)>> {
-    let Ok(parsed) = serde_json::from_str::<Vec<Item>>(items) else {
-        return err("请选择有效的文件或文件夹");
-    };
-    if parsed.is_empty() || parsed.iter().any(|i| i.id <= 0 || i.rev <= 0) {
-        return err("请选择有效的文件或文件夹");
-    }
     paths(&snapshot(c, uid, items)?)
 }
 
@@ -206,7 +215,7 @@ pub(crate) fn write_object<W: Write + Seek>(
 ) -> Result<()> {
     room(root, obj.size as u64)?;
     let source = upload::object_path(root, &obj.key)?;
-    if !fs::symlink_metadata(&source).is_ok_and(|m| m.is_file() && m.len() == obj.size as u64) {
+    if download::file_info(&source)?.len() != obj.size as u64 {
         return err("所选文件已变化或内容缺失，请刷新后重试");
     }
     let mut src =
@@ -238,10 +247,6 @@ fn write_archive(
     nodes: &HashMap<i64, Node>,
     cancel: &oneshot::Sender<()>,
 ) -> Result<()> {
-    let objects = root.join("objects");
-    if !fs::symlink_metadata(&objects)?.is_dir() {
-        return err("内容目录不可用");
-    }
     let mut zip = ZipWriter::new(out);
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
     let mut buf = vec![0u8; 128 * 1024];
@@ -272,11 +277,37 @@ fn write_archive(
 
 // Keep the guard alive until the HTTP body is dropped, including a client
 // disconnect. The file handle drops first, which also permits deletion on Windows.
-pub(crate) struct Temporary(pub PathBuf);
+pub(crate) struct Temporary(PathBuf);
+
+fn staging(root: &Path) -> Result<PathBuf> {
+    let dir = root.join("staging");
+    if !dir.symlink_metadata()?.is_dir() {
+        return err("暂存目录不可用");
+    }
+    Ok(dir)
+}
+
+impl Temporary {
+    pub(crate) fn create(root: &Path) -> Result<(Self, fs::File)> {
+        let staging = staging(root)?;
+        if !root.join("objects").symlink_metadata()?.is_dir() {
+            return err("内容目录不可用");
+        }
+        let path = staging.join(format!("export-{}.zip.part", token()));
+        let file = fs::File::create_new(&path)?;
+        Ok((Self(path), file))
+    }
+
+    pub(crate) fn path(&self) -> Result<&Path> {
+        download::file_info(&self.0)?;
+        Ok(&self.0)
+    }
+}
+
 impl Drop for Temporary {
     fn drop(&mut self) {
-        if let Err(e) = fs::remove_file(&self.0) {
-            eprintln!("下载暂存清理将在重启后重试 {e}");
+        if let Err(e) = self.path().and_then(|path| Ok(fs::remove_file(path)?)) {
+            eprintln!("下载暂存清理将在重启后重试 {e:?}");
         }
     }
 }
@@ -298,11 +329,7 @@ impl AsyncRead for Download {
 /// Startup only, after taking the instance lock. Ignore upload parts and all
 /// other files, including links and unrecognized temporary names.
 pub fn cleanup(root: &Path) -> Result<()> {
-    let staging = root.join("staging");
-    if !fs::symlink_metadata(&staging)?.is_dir() {
-        return err("暂存目录不可用");
-    }
-    for entry in fs::read_dir(staging)? {
+    for entry in fs::read_dir(staging(root)?)? {
         let entry = entry?;
         let name = entry.file_name();
         let token = name
@@ -328,29 +355,12 @@ pub async fn bundle(
     };
     let (cancel, _client) = oneshot::channel::<()>();
     blocking(app, move |app| {
-        let Ok(items) = serde_json::from_str::<Vec<Item>>(&f.items) else {
-            return err("请选择有效的文件或文件夹");
-        };
-        if items.is_empty() || items.iter().any(|i| i.id <= 0 || i.rev <= 0) {
-            return err("请选择有效的文件或文件夹");
-        }
         let (uid, nodes) = {
             let c = app.db.lock().unwrap();
             let uid = user(&c, &h)?;
             (uid, snapshot(&c, uid, &f.items)?)
         };
-        let staging = app.root.join("staging");
-        if !fs::symlink_metadata(&staging)?.is_dir() {
-            return err("暂存目录不可用");
-        }
-        let path = staging.join(format!("export-{}.zip.part", token()));
-        let pending = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .open(&path)?;
-        let temporary = Temporary(path);
-        let mut file = pending;
+        let (temporary, mut file) = Temporary::create(&app.root)?;
         write_archive(&mut file, &app.root, &nodes, &cancel)?;
         {
             let c = app.db.lock().unwrap();

@@ -19,10 +19,6 @@
       hasStateFilter(){return conditions(this.filter).some(t=>t.field==='state')},
       albumById(){return Object.fromEntries((this.s.albums||[]).map(a=>[a.id,a]))},
       personById(){return Object.fromEntries((this.s.people||[]).map(p=>[p.id,p]))},
-      pickedRows(){return this.selection.map(id=>this.map[id]).filter(Boolean)},
-      allRecycled(){return this.pickedRows.every(f=>f.trash)},
-      hasRecycled(){return this.pickedRows.some(f=>f.trash)},
-      allFiles(){return this.pickedRows.every(f=>!f.photo)},
       canTransfer(){return this.pickedRows.length&&this.pickedRows.every(f=>!f.folder&&!f.trash&&pictures.test(f.name)&&f.space===this.pickedRows[0].space)},
       transferDest(){return this.allFiles?'照片空间':'文件空间'},
       purgeTitle(){return '清空'+names[this.trashScope]+'回收站'},
@@ -49,7 +45,7 @@
         if(batch.some(f=>!pictures.test(f.name))){
           this.error='未开始上传。请选择 JPEG、PNG、GIF、WebP、BMP 或 HEIC/HEIF 图片。视频与静态图请用“添加实况照片”。';return
         }
-        this.enqueue(batch,null,()=>-1)
+        this.enqueue(batch.map(file=>({file,parent:-1})))
       },
       pickLive(t){this.$refs.spaces.live(t)},
       transfer(op,nodes){this.close();this.$refs.spaces.cross(op,nodes)},
@@ -60,7 +56,7 @@
   const slot=(kind,title,accept)=>({kind,title,accept,file:null,id:0,key:uid()});
   window.SpaceDialog={
     props:['drive'],
-    data:()=>({mode:'',items:[],slots:[],parent:0,busy:false,error:'',key:'',intent:'',step:''}),
+    data:()=>({mode:'',items:[],slots:[],parent:0,busy:false,error:'',snapshot:null,step:''}),
     computed:{
       d(){return this.drive},
       toPhotos(){return !this.items[0]?.photo},
@@ -80,10 +76,10 @@
     },
     methods:{
       open(mode){
-        Object.assign(this,{mode,error:'',step:'',intent:'',key:uid()});
+        Object.assign(this,{mode,error:'',step:'',snapshot:this.d.map});
         this.$nextTick(()=>openDriveDialog(this.$refs.dialog))
       },
-      close(){if(!this.busy){this.$refs.dialog.close();this.items=[];this.slots=[];this.mode=''}},
+      close(){if(!this.busy){this.$refs.dialog.close();this.items=[];this.slots=[];this.mode='';this.snapshot=null}},
       cross(op,nodes){
         this.items=nodes.map(f=>({...f,original:f.name}));
         this.parent=this.toPhotos?-1:0;this.open(op)
@@ -94,7 +90,7 @@
         this.open('live')
       },
       uidForSlot(){return uid()},
-      part(s){return s.id?this.d.s.uploads.find(t=>t.id===s.id):s.file},
+      part(s){return s.id?this.d.uploadsById.get(s.id):s.file},
       waiting(s){return this.d.pending.filter(t=>t.status==='ready'&&t.parent===-1&&(s.kind==='image'?pictures:movies).test(t.name))},
       choose(s,e){
         const f=e.target.files[0];e.target.value='';if(!f)return;
@@ -105,12 +101,12 @@
         this.step='正在处理'+s.title;
         const d=this.d;
         if(!s.id){
-          const t=await d.run({action:'createUpload',key:s.key,name:s.file.name,size:s.file.size,parent:-1,autoSave:false});
-          s.id=t.id;files.set(t.id,s.file)
+          const t=await d.createUpload({key:s.key,file:s.file,parent:-1,autoSave:false});
+          s.id=t.id
         }
-        if(this.part(s)?.status==='uploading'&&files.has(s.id))await d.transferUpload(s.id,false);
+        if(this.part(s)?.status==='uploading'&&s.file)await d.transferUpload(this.part(s),s.file);
         const t=this.part(s);
-        if(t?.status!=='ready')throw Error(d.taskErrors[s.id]||'请在“任务与记录”完成上传，或重新选择已校验的文件。');
+        if(t?.status!=='ready')throw Error((t&&d.uploadIssue(t))||'请在“任务与记录”完成上传，或重新选择已校验的文件。');
         return {id:t.id,rev:t.rev}
       },
       async submit(){
@@ -119,12 +115,10 @@
         const d=this.d,live=this.mode==='live';
         try{
           const body=live?{action:'livePair',image:await this.stage(this.slots[0]),video:await this.stage(this.slots[1]),confirm:true}:
-            {action:'photoTransfer',move:this.mode==='move',parent:this.parent,parentRev:d.map[this.parent]?.rev||0,confirm:true,
+            {action:'photoTransfer',move:this.mode==='move',parent:this.parent,parentRev:this.snapshot[this.parent]?.rev||0,confirm:true,
               items:this.items.map(({id,rev,name})=>({id,rev,name}))};
           this.step='正在提交';
-          const intent=JSON.stringify(body);
-          if(this.intent!==intent){this.key=uid();this.intent=intent}
-          const result=await d.run({...body,key:this.key});
+          const result=await d.run(body,live?this.slots:this.items);
           d.unselect();this.busy=false;
           const title=this.title;
           this.close();

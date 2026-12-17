@@ -1,8 +1,17 @@
 //! One explicitly requested network operation at a time. No URLs, paths,
 //! archive names, or expected hashes are accepted from a client.
-use super::*;
+use super::{folder, metadata, size, valid, verified, Resource, MANIFEST};
+use crate::core::{err, room, token, Error, Result};
+use crate::App;
+use axum::http::StatusCode;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::fs;
 use std::io::Write;
+use std::path::Path;
+use std::sync::Mutex;
 use std::time::Duration;
+use std::{collections::HashMap, fs::File, io::Read, sync::LazyLock};
 use url::Url;
 
 #[derive(serde::Deserialize)]
@@ -386,7 +395,7 @@ fn install(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{redirect, Url, MANIFEST, SOURCES};
     #[test]
     fn pinned_sources_are_complete_and_exclusive() {
         for r in MANIFEST.iter() {

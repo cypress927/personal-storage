@@ -49,7 +49,7 @@
   }
   window.IntakePanel={
     props:['drive'],
-    data:()=>({mode:'',busy:false,serial:0,parent:0,rev:0,records:[],status:'',issue:'',auto:true,versions:false,saving:false,requestKey:''}),
+    data:()=>({mode:'',busy:false,serial:0,parent:0,rev:0,records:[],status:'',issue:'',auto:true,versions:false,saving:false}),
     computed:{
       d(){return this.drive},
       plan(){
@@ -94,7 +94,7 @@
       open(){
         this.serial++;this.status='';this.issue='';this.busy=false;this.records=[];this.mode='start';
         this.parent=this.d.folder;this.rev=this.d.map[this.parent]?.rev||0;
-        this.auto=this.d.s.settings.autoSave;this.versions=false;this.requestKey=uid();
+        this.auto=this.d.s.settings.autoSave;this.versions=false;
         this.$nextTick(()=>{if(this.mode)openDriveDialog(this.$refs.box)})
       },
       close(){if(this.saving)return;this.serial++;this.records=[];this.mode='';this.$refs.box.close()},
@@ -106,8 +106,7 @@
         const entries=[...data.items].map(i=>i.webkitGetAsEntry?.()).filter(Boolean);
         const files=[...data.files];
         if(!entries.some(x=>x.isDirectory)){
-          if(files.length===1)this.d.enqueue(files,null);
-          else if(files.length)this.review(files,'files');
+          this.d.pickFiles(files);
           return
         }
         this.open();const serial=this.serial;this.status='正在读取拖入的目录…';this.busy=true;
@@ -143,12 +142,13 @@
           const paths=[...new Set(selected.map(x=>x.path))];
           let folders={'':this.parent};
           if(paths.some(Boolean)){
-            const result=await this.d.run({action:'ensurePaths',paths,parent:this.parent,parentRev:this.rev,key:this.requestKey});
+            const result=await this.d.run({action:'ensurePaths',paths,parent:this.parent,parentRev:this.rev},this.records);
             folders=result.folders
           }
-          const links=new Map(selected.map(x=>[x.r.file,x]));
-          this.d.enqueue([...links.keys()],file=>this.versions?links.get(file).target:null,file=>folders[links.get(file).path],this.auto);
-          this.saving=false;this.close();this.d.feedback('已加入上传队列',links.size+' 项');
+          this.d.enqueue(selected.map(({r,path,target})=>({
+            file:r.file,parent:folders[path],target:this.versions?target:null
+          })),this.auto);
+          this.saving=false;this.close();this.d.feedback('已加入上传队列',selected.length+' 项');
         }catch(e){this.issue=e.message}
         finally{this.saving=false}
       }

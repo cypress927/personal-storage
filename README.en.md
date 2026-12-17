@@ -1,4 +1,4 @@
-# Personal Storage · 0.4.0
+# Personal Storage · 0.5.0
 
 [简体中文](README.md) · **English**
 
@@ -31,7 +31,7 @@ Run `python3 repo.py` or, on Windows, `py -3 repo.py` to open the interactive me
 
 Open [http://127.0.0.1:7878/](http://127.0.0.1:7878/) and create the administrator account. Upload a file or photo to get started. **The interface is in Simplified Chinese.** This guide includes the Chinese labels for key controls.
 
-> **The server uses `data/` and `models/` beside the executable.** The commands above use `dist/data/` and `dist/models/`. For a long-term installation, copy the executable into a dedicated empty directory before starting it. This development version uses a new database schema. Keep older development builds with their original data and start this version in a separate directory.
+> **The server uses `data/` and `models/` beside the executable.** The commands above use `dist/data/` and `dist/models/`. For a long-term installation, copy the executable into a dedicated empty directory before starting it. **0.5.0 changes the database and full backup formats.** The server rejects earlier development databases and full backups. Keep older development builds with their original data and start this version in a separate directory.
 
 ## Running the server
 
@@ -120,7 +120,7 @@ For a single pack, use `faces` or `clip` in place of `all`. Omit `--dist` if the
 | Manage uploads | In **Tasks & History**, pause the queue, move a waiting file to the front or remove it. Active uploads have their own pause control. **Settings → Upload limits and notifications** (个人设置 → 上传限速与通知) caps the page’s total upload speed in KiB/s. Set it to zero for unlimited speed. Review failures together and recheck destinations before retrying. |
 | Preview files | Rotate and zoom images, read text, page through PDFs, browse ZIP contents and read extracted Office text without the original layout. Audio and video support local VTT and SRT subtitles. Playback history is off by default. Disable or clear it in Settings. |
 | Manage versions | Compare UTF-8 text line by line, add notes and mark versions to keep. Preview cleanup by age or count. Cleanup skips the current version, protected versions and versions used by unexpired shares. Permanently deleting a file deletes every version. |
-| Share specific versions | Select multiple files and choose a version for each under **Share link** (分享链接). In **Manage shares** (分享管理), inspect the list, revoke links in bulk, or pause and resume sharing. By default, the app reminds you three days before expiry. Moving any member to Trash revokes the entire link. |
+| Share specific versions | Select multiple files and choose a version for each under **Share link** (分享链接). Recipients see files in selection order with each Live Photo video immediately after its still. In **Manage shares** (分享管理), inspect the list, revoke links in bulk, or pause and resume sharing. By default, the app reminds you three days before expiry. Moving any member to Trash revokes the entire link. |
 | Review tasks | **Tasks & History** shows uploads, plans, background file tasks, indexing, failures and recent outcomes. **Export task details** (导出任务明细) downloads task details as JSON, omitting passwords, access codes and link tokens. The page shows up to 500 actions and 100 failures. |
 
 ### Export and reimport
@@ -253,6 +253,8 @@ The SQLite snapshot preserves completed indexes and image text coordinates, incl
 
 ### Restore a full backup
 
+Startup, owner password reset and restoration check the same database schema. If the database is missing but objects or staged uploads remain, startup stops. Preserve the directory and check that the copy is complete.
+
 Stop the server. Place a trusted backup from the same version in `data/backups/`, keeping its original file name. Allow enough space for both the old and restored instances. Run these commands beside the executable, substituting the actual ZIP name.
 
 ```sh
@@ -280,25 +282,16 @@ python3 repo.py docs --check
 python3 repo.py verify
 ```
 
-Run `python3 repo.py docs` after editing the design document or its illustrations. Verification checks the documentation and version, cleans and builds the release, runs formatting and Clippy checks and exercises the repository script, Rust code and APIs. To include browser tests for features such as match navigation and layout at different viewport sizes, run `python3 repo.py verify --ui` with Node.js, Playwright and Chromium available. The script publishes only after all selected checks pass.
+Run `python3 repo.py docs` after editing the design document or illustrations. The [developer guide](AGENTS.md) maps common scenarios to code and regression tests.
 
-To investigate a specific failure on macOS or Linux, use the commands below. The integration tests expect a release build. Browser tests also need Playwright on the Node module path and an installed test browser. Tests use separate instances under `.work/` and intentionally submit damaged archives and mismatched file data to check error handling.
+| Goal | Command | Build output |
+| --- | --- | --- |
+| Rust unit tests only | `python3 repo.py test` | Keeps `dist/` intact |
+| Check docs, formatting, Clippy, repository tools, Rust tests and all API suites | `python3 repo.py test --all` (menu **13**) | Builds incrementally in `.work/` and preserves `dist/` on success or failure |
+| Include browser interaction, zoom and scrolling | `python3 repo.py test --ui` | Includes `--all` and preserves `dist/` |
+| Clean build, verify and publish | `python3 repo.py verify --ui` (menu **6**) | Checks docs before cleaning and publishes only after all checks pass. Omit `--ui` to skip browser tests |
 
-```sh
-python3 repo.py test
-./dev python3 -B tests/repo_check.py
-./dev cargo clippy --locked --all-targets -- -D warnings
-PROFILE=release ./dev python3 -B tests/smoke.py
-PROFILE=release ./dev python3 -B tests/library.py
-PROFILE=release ./dev python3 -B tests/collections_check.py
-PROFILE=release ./dev python3 -B tests/photos.py
-PROFILE=release ./dev python3 -B tests/live.py
-PROFILE=release ./dev python3 -B tests/ops.py
-PROFILE=release ./dev python3 -B tests/jobs.py
-PROFILE=release ./dev python3 -B tests/background.py
-PROFILE=release ./dev python3 -B tests/models_check.py
-PROFILE=release ./dev node tests/ui.cjs
-```
+Use `--offline` with cached dependencies. Browser tests need Node.js, Playwright and Chromium. Tests run in temporary instances under `.work/`. To rerun one suite on macOS or Linux after a release build, use a command such as `PROFILE=release ./dev python3 -B tests/jobs.py` or `PROFILE=release ./dev node tests/ui.cjs`.
 
 Standard verification runs without optional photo models. The [model guide](docs/照片分析模型.md#来源与复测) explains separate tests for real downloads and inference.
 

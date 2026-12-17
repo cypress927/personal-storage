@@ -18,7 +18,6 @@ window.AdminPanel = {
       section: '概览',
       transfer: '备份',
       titles: window.jobLabels,
-      defaults: { documents: true, ocr: true, autoSave: true, history: true, dedup: true, resumeHours: 24, shareDays: 7 },
       options: [
         ['documents','文档内容搜索','搜索文档正文。关闭后保留已有索引，暂停提取和正文匹配。重新开启时只补缺失的内容。'],
         ['ocr','图片文字搜索','在本机识别简体中文和英文。关闭后保留已识别的文字，暂停识别和匹配。重新开启可直接复用。'],
@@ -27,7 +26,7 @@ window.AdminPanel = {
         ['dedup', '新写入去重', '相同内容可以共用一份存储。关闭后不拆分已有副本，个人空间始终按每份文件计量。']
       ],
       draft: {}, base: {}, revision: null,
-      modal: '', review: false, account: {}, target: null,
+      modal: '', intent: null, review: false, account: {}, target: null,
       busy: false, stopping: false, status: '', failure: false, formError: ''
     }
   },
@@ -38,6 +37,7 @@ window.AdminPanel = {
     ready() { return Math.max(0, this.admin.logical - this.saved) },
     over() { return this.admin.users.filter(u => u.used + u.reserved > u.quota) },
     backups() { return [...this.admin.backups].sort((a, b) => b.created - a.created) },
+    defaults() { return this.admin.defaults },
     changed() { return Object.keys(this.defaults).some(k => this.draft[k] !== this.base[k]) },
     stale() { return this.revision !== this.admin.settingsRev },
     editing() { return this.modal === 'editUser' || this.modal === 'addUser' },
@@ -88,6 +88,7 @@ window.AdminPanel = {
         : { name: '', gb: 50, disabled: false, password: '' }
       this.formError = ''
       this.review = false
+      this.intent = {}
       this.modal = kind
       this.$nextTick(() => openDriveDialog(this.$refs.prompt, this.$refs.firstField || this.$refs.cancel))
     },
@@ -95,6 +96,7 @@ window.AdminPanel = {
       if (this.busy) return
       this.$refs.prompt.close()
       this.modal = ''
+      this.intent = null
       this.account = {}
       this.target = null
     },
@@ -160,7 +162,7 @@ window.AdminPanel = {
           this.stopping = true
           this.message('已提交停机请求。请等待本机程序完全退出。')
         } else {
-          const result = await this.run(data)
+          const result = await this.run(data, this.intent)
           if (action === 'adminSettings') this.readSettings()
           this.message(result?.message || this.titles[action] + '成功。')
         }
@@ -336,7 +338,7 @@ window.AdminPanel = {
           <p>恢复后直接复用已有文字与照片索引，搜索开关保持备份时的状态。缺少的索引会在功能开启、后台任务继续后补建。</p>
           <div class="notice">恢复将用备份时的内容替换当前站点，所有会话和分享链接失效。旧数据会保留在 <code>data/maintenance/</code>，请为两份数据留出空间。</div>
           <ol class="admin-steps">
-            <li><h3>确认备份文件</h3><p>将可信的备份包放在 <code>data/backups/</code>，记下完整文件名。建议先备份当前站点。</p></li>
+            <li><h3>确认备份文件</h3><p>先备份当前站点。将可信的备份包放在 <code>data/backups/</code>，记下完整文件名。只支持当前数据库结构，建议在「维护计划」中先演练恢复。</p></li>
             <li><h3>安全停机</h3><p>点击下方的「安全停机」，确认后等待本机程序退出。</p></li>
             <li><h3>在运行目录执行恢复命令</h3>
               <p>将“备份文件名.zip”替换为实际文件名，保留引号。</p>

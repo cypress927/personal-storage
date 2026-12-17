@@ -1,8 +1,15 @@
 //! A bounded, disposable process of this same executable hosts the bundled
 //! WASM engines. No browser, Node install, script from an upload or LAN request
 //! is involved. The child has no database handle and never publishes results.
-use crate::*;
+use crate::core::{err, num, txt, Error, Result};
+use crate::{models, upload};
+use axum::http::StatusCode;
 use image::ImageDecoder;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::fs;
+use std::path::Path;
+use std::sync::Mutex;
 use std::{
     io::{BufRead, BufReader, Read, Write},
     process::{Child, Command, Stdio},

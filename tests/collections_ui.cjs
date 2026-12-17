@@ -23,7 +23,7 @@ module.exports = async ({page,btn,url})=>{
     return (await state()).nodes.find(n=>n.id===saved.node);
   };
   const a=await publish("分享甲.txt","初版\n保留行");
-  const latest=await publish("分享甲.txt","新版\n保留行",a);
+  await publish("分享甲.txt","新版\n保留行",a);
   const b=await publish("分享乙.txt","你好");
   await page.goto(url);
   await page.reload();
@@ -46,11 +46,15 @@ module.exports = async ({page,btn,url})=>{
   await dlg.getByText("已跳过受保护的版本",{exact:false}).waitFor();
   assert.equal(await btn("确认彻底删除",dlg).isEnabled(),false);
   await btn("关闭",dlg).click();
-  for(const n of [a,b])await page.getByLabel("选择 "+n.name,{exact:true}).check();
+  await page.getByLabel("选择 "+a.name,{exact:true}).uncheck();
+  for(const n of [b,a])await page.getByLabel("选择 "+n.name,{exact:true}).check();
   await btn("分享链接",toolbar).click();
   await dlg.getByLabel("分享版本 · "+a.name).selectOption(String(a.current));
   await dlg.locator("input[type=number]").fill("1");
-  await btn("创建分享链接",dlg).click();
+  const prior=(await state()).shares.length;
+  await require("./retry.cjs")(page, "collShare", dlg, btn("创建分享链接",dlg),
+    ()=>dlg.locator("input[readonly]").waitFor());
+  assert.equal((await state()).shares.length,prior+1);
   const address=await dlg.locator("input[readonly]").inputValue();
   await btn("分享管理",dlg).click();
   const shares=page.locator(".collection-shares");
@@ -64,7 +68,7 @@ module.exports = async ({page,btn,url})=>{
     await rows.nth(1).waitFor();
     assert.equal(await rows.count(),2);
     const versions=await rows.locator("[name=version]").evaluateAll(inputs=>inputs.map(i=>Number(i.value)));
-    assert(versions.includes(a.current)&&versions.includes(b.current)&&!versions.includes(latest.current));
+    assert.deepEqual(versions,[b.current,a.current]);
     await shares.getByLabel("全选",{exact:false}).check();
     await btn("批量撤销",shares).click();
     await btn("撤销链接",dlg).click();

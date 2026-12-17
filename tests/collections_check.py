@@ -1,15 +1,9 @@
 """Exercise versions, pinned manifests and cleanup in a disposable drive."""
-import http.client
-import os
-from pathlib import Path
 import secrets
-import shutil
 import sqlite3
 import subprocess
-import tempfile
-from urllib.parse import urlencode
 
-from smoke import Client, WORK, server
+from support import Client, instance, public, selection, server
 
 
 def contents(api, name, text, target=0):
@@ -24,28 +18,6 @@ def contents(api, name, text, target=0):
 def publish(api, name, text, target=0):
     node = api.action("saveUpload", **contents(api, name, text, target))["node"]
     return node, api.node(node)["current"]
-
-
-def public(api, token, version=None, code="", expected=200, span=None):
-    fields = {"token": token, "code": code}
-    if version is not None:
-        fields["version"] = version
-    headers = {"Content-Type": "application/x-www-form-urlencoded"}
-    if span:
-        headers["Range"] = span
-    conn = http.client.HTTPConnection("127.0.0.1", api.port, timeout=10)
-    try:
-        conn.request("POST", "/api/public", urlencode(fields), headers)
-        result = conn.getresponse()
-        data = result.read()
-        assert result.status == expected, (result.status, data[:180])
-        return data
-    finally:
-        conn.close()
-
-
-def selection(api, *pairs):
-    return [dict(id=n, rev=api.node(n)["rev"], version=v) for n, v in pairs]
 
 
 def link_selection(api):
@@ -96,6 +68,8 @@ def run(binary):
         api.edit("rename", a, name="新名字.txt")
         assert api.request("/api/share-list", access) == manifest
 
+        api.action("pauseShare", id=link["id"], value=True, expected=409)
+        api.action("revokeShare", id=link["id"], expected=409)
         api.action("pauseShare", **link_selection(api)[0], value=True)
         public(api, **access, expected=409)
         api.request("/api/share-list", access, expected=409)
@@ -145,7 +119,7 @@ def run(binary):
         public(api, link["token"], expected=409)
         assert not api.state()["shares"] and not api.state()["collections"]["entries"]
         assert api.node(b)["shares"] == 0
-        print("通过：替换保护、旧版链接兼容、同文件多个链接原子撤销、清单次项回收后整条链接永久失效")
+        print("通过：替换保护、单个版本与有序清单共用同一授权、同文件多个链接原子撤销、清单次项回收后整条链接永久失效")
 
     # Only this isolated, stopped test database is adjusted to simulate age.
     db = sqlite3.connect(binary.parent / "data/state/drive.sqlite3")
@@ -173,8 +147,5 @@ def run(binary):
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory(prefix="collections-", dir=WORK) as directory:
-        executable = "cloud-drive.exe" if os.name == "nt" else "cloud-drive"
-        binary = Path(directory) / executable
-        shutil.copy(WORK / "target" / os.environ.get("PROFILE", "debug") / executable, binary)
+    with instance("collections") as binary:
         run(binary)

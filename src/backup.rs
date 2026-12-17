@@ -1,13 +1,18 @@
 //! Offline restore keeps the instance lock and backups in place. Until the
 //! final rename, maintenance/restoring/old is a durable rollback journal.
-use crate::*;
+use crate::core::{err, now, room, sync_dir, token, txt, Error, Result};
+use crate::database::FILE as DB;
+use crate::{database, maintenance};
+use rusqlite::Connection;
+use rusqlite::OpenFlags;
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
-const DB: &str = "state/drive.sqlite3";
+const FORMAT: &str = "cloud-drive-2";
 const PARTS: [&str; 3] = ["state", "objects", "staging"];
 
 fn zip_error(e: zip::result::ZipError) -> Error {
@@ -31,14 +36,6 @@ fn ensure_dir(p: &Path) -> Result<()> {
     if !is_dir(p)? {
         fs::create_dir(p)?;
     }
-    Ok(())
-}
-
-fn sync_dir(p: &Path) -> Result<()> {
-    #[cfg(unix)]
-    File::open(p)?.sync_all()?;
-    #[cfg(not(unix))]
-    let _ = p;
     Ok(())
 }
 
@@ -82,41 +79,14 @@ fn copy_hash(mut src: impl Read, mut dst: impl Write) -> Result<(u64, String)> {
     Ok((size, hex::encode(h.finalize())))
 }
 
-fn schema(c: &Connection) -> Result<Vec<String>> {
-    let mut s=c.prepare("SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' ORDER BY type,name")?;
-    let rows = s
-        .query_map([], |row| row.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
-    Ok(rows)
-}
-
+// Both creation and import validate the compact, read-only database before
+// processing objects. Ordinary reference checks apply to backups as well.
 fn validate(c: &Connection) -> Result<()> {
-    // Reject foreign schemas, including extra triggers, before consulting the
-    // snapshot's own tables. Restore only accepts this application's format.
-    c.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY; PRAGMA query_only=ON;")?;
-    let reference = Connection::open_in_memory()?;
-    let (base, search) = SCHEMA.split_once("-- Search v2").unwrap();
-    reference.execute_batch(base)?;
-    upload::init(&reference)?;
-    let actual = schema(c)?;
-    if actual != schema(&reference)? {
-        let (search, extensions) = search
-            .split_once("-- Extensions v3")
-            .unwrap_or((search, ""));
-        reference.execute_batch(search)?;
-        if actual != schema(&reference)? {
-            reference.execute_batch(extensions)?;
-        }
-        if actual != schema(&reference)? {
-            return err("备份的数据库结构与本程序不一致，请使用创建备份时的版本");
-        }
-    }
-    if c.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))? != "ok"
-        || c.prepare("PRAGMA foreign_key_check")?.exists([])?
-    {
+    if c.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))? != "ok" {
         return err("备份数据库校验未通过");
     }
-    let invalid:bool = c.query_row(
+    maintenance::check_references(c)?;
+    let invalid: bool = c.query_row(
         "WITH RECURSIVE reachable(id) AS (
              SELECT id FROM nodes WHERE (parent IN (0,-1) AND trash IS NULL) OR trash=id
              UNION
@@ -126,17 +96,15 @@ fn validate(c: &Connection) -> Result<()> {
          )
          SELECT NOT EXISTS(SELECT 1 FROM users WHERE admin=1 AND disabled=0)
            OR EXISTS(SELECT 1 FROM nodes n LEFT JOIN users u ON u.id=n.uid
-                     LEFT JOIN versions v ON v.node=n.id AND v.id=n.current
-                     WHERE n.id<=0 OR (n.parent=-1 AND n.folder<>0) OR u.id IS NULL OR (n.folder=0 AND v.id IS NULL)
-                     OR (n.folder=1 AND n.current IS NOT NULL) OR n.id NOT IN (SELECT id FROM reachable))
-           OR EXISTS(SELECT 1 FROM versions v JOIN objects o ON o.id=v.object WHERE v.size<>o.size)
-           OR EXISTS(SELECT 1 FROM uploads u LEFT JOIN objects o ON u.object=o.id
-                     WHERE u.status<>'ready' OR o.id IS NULL OR u.size<>o.size OR u.received<>u.size
-                     OR NOT EXISTS(SELECT 1 FROM users WHERE id=u.uid))
+                     WHERE n.id<=0 OR u.id IS NULL OR n.id NOT IN (SELECT id FROM reachable))
+           OR EXISTS(SELECT 1 FROM uploads u
+                     WHERE u.status<>'ready' OR NOT EXISTS(SELECT 1 FROM users WHERE id=u.uid))
            OR EXISTS(SELECT 1 FROM sessions) OR EXISTS(SELECT 1 FROM shares)
            OR EXISTS(SELECT 1 FROM actions) OR EXISTS(SELECT 1 FROM upload_parts)
            OR EXISTS(SELECT 1 FROM upload_stages)",
-        [],|r|r.get(0))?;
+        [],
+        |r| r.get(0),
+    )?;
     if invalid {
         return err("备份中存在无效的账号、目录、上传任务或文件引用");
     }
@@ -147,34 +115,19 @@ fn validate(c: &Connection) -> Result<()> {
 // verification receipts and authorization to rotate archives belong only
 // to the machine that produced them. Never trust these on import either.
 fn detach_runtime(c: &Connection) -> Result<()> {
-    let present = |name: &str| {
-        c.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?)",
-            [name],
-            |r| r.get::<_, bool>(0),
-        )
-    };
-    if present("action_failures")? {
-        c.execute("DELETE FROM action_failures", [])?;
-    }
-    if present("local_access")? {
-        c.execute("DELETE FROM local_access", [])?;
-    }
-    if present("recycle_rules")? {
-        c.execute("UPDATE recycle_rules SET enabled=0", [])?;
-    }
-    if present("file_jobs")? {
-        c.execute_batch("DELETE FROM file_jobs WHERE kind<>'similar'; UPDATE file_jobs SET state='paused',rev=rev+1 WHERE state='running'; DELETE FROM upload_finish;")?;
-    }
-    if present("ops_jobs")? {
-        c.execute_batch(
-            "DELETE FROM ops_verified;
-             DELETE FROM ops_archives;
-             DELETE FROM ops_reports;
-             UPDATE ops_jobs SET mode=CASE WHEN mode='on' THEN 'paused' ELSE mode END,
-                 next_run=0,last_run=0,last_ok=1,message='',cursor='',inspected=0,hashed=0;",
-        )?;
-    }
+    c.execute_batch(
+        "DELETE FROM action_failures;
+         DELETE FROM local_access;
+         UPDATE recycle_rules SET enabled=0;
+         DELETE FROM file_jobs WHERE kind<>'similar';
+         UPDATE file_jobs SET state='paused', rev=rev+1 WHERE state='running';
+         DELETE FROM upload_finish;
+         DELETE FROM ops_verified;
+         DELETE FROM ops_archives;
+         DELETE FROM ops_reports;
+         UPDATE ops_jobs SET mode=CASE WHEN mode='on' THEN 'paused' ELSE mode END,
+             next_run=0,last_run=0,last_ok=1,message='',cursor='',inspected=0,hashed=0;",
+    )?;
     Ok(())
 }
 
@@ -210,13 +163,12 @@ fn build(c: &Connection, root: &Path, work: &Path, target: &Path) -> Result<()> 
     room(root, bytes as u64)?;
     let db = work.join("drive.sqlite3");
     c.backup(rusqlite::MAIN_DB, &db, rusqlite::backup::NO_PROGRESS)?;
-    let snapshot = Connection::open(&db)?;
+    let snapshot = database::checked(&db, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     // Preserve content_index in the same SQLite snapshot as the objects,
     // account settings and file versions, including paused search categories.
     // Only unverified transfers and transient session data are excluded.
     snapshot.execute_batch(
-        "PRAGMA temp_store=MEMORY; PRAGMA journal_mode=DELETE; PRAGMA secure_delete=ON;
-         PRAGMA foreign_keys=ON;
+        "PRAGMA journal_mode=DELETE; PRAGMA secure_delete=ON;
          DELETE FROM sessions; DELETE FROM shares; DELETE FROM actions;
          DELETE FROM upload_stages; DELETE FROM upload_parts;
          DELETE FROM uploads WHERE status<>'ready';
@@ -233,15 +185,14 @@ fn build(c: &Connection, root: &Path, work: &Path, target: &Path) -> Result<()> 
     snapshot.execute("VACUUM INTO ?1", [destination])?;
     drop(snapshot);
     fs::remove_file(&db)?;
-    let snapshot =
-        Connection::open_with_flags(&compact, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let snapshot = database::checked(&compact, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     validate(&snapshot)?;
     let temp = work.join("archive.part");
     let mut z = ZipWriter::new(File::create_new(&temp)?);
     let db = file(&compact)?;
     start(&mut z, DB, db.metadata()?.len())?;
     let (_, hash) = copy_hash(db, &mut z)?;
-    let manifest = json!({"format":"cloud-drive-1","database":hash,"created":now()}).to_string();
+    let manifest = json!({"format":FORMAT,"database":hash,"created":now()}).to_string();
     start(&mut z, "manifest.json", manifest.len() as u64)?;
     z.write_all(manifest.as_bytes())?;
     objects(&snapshot, |key, size, hash| {
@@ -315,7 +266,7 @@ fn unpack(archive: &Path, next: &Path, write_objects: bool) -> Result<()> {
         };
         m
     };
-    if manifest["format"] != "cloud-drive-1" {
+    if manifest["format"] != FORMAT {
         return err("无法识别此备份格式");
     }
     let path = next.join(DB);
@@ -326,7 +277,7 @@ fn unpack(archive: &Path, next: &Path, write_objects: bool) -> Result<()> {
     }
     db.sync_all()?;
     drop(db);
-    let c = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let c = database::checked(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     validate(&c)?;
     let mut expected = 2;
     objects(&c, |key, size, hash| {
@@ -356,17 +307,15 @@ fn unpack(archive: &Path, next: &Path, write_objects: bool) -> Result<()> {
     Ok(())
 }
 
-// The recovered database is upgraded in an isolated directory. Both a
-// rehearsal and a real restore use this exact migration and validation path.
+// Only a verified, isolated snapshot is opened for writing. Never let an
+// imported archive authorize local access, cleanup or backup rotation.
 fn prepare_snapshot(next: &Path) -> Result<Connection> {
-    let db = Connection::open(next.join(DB))?;
-    db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY;")?;
-    db.execute_batch(SCHEMA)?;
-    upload::init(&db)?;
-    detach_runtime(&db)?;
-    db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+    let db = database::checked(&next.join(DB), OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    let tx = db.unchecked_transaction()?;
+    detach_runtime(&tx)?;
+    tx.commit()?;
+    db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA query_only=ON;")?;
     validate(&db)?;
-    live::validate(&db)?;
     Ok(db)
 }
 

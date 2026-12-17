@@ -1,7 +1,13 @@
 //! Run under the caller's database lock. Only the caller can commit and run GC.
-use crate::*;
+use crate::core::{err, Result};
+use crate::{background, live, upload};
+use rusqlite::{params, Connection};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::fs;
 use std::fs::File;
 use std::io::{Read, Seek};
+use std::path::Path;
 
 pub(crate) fn check_references(c: &Connection) -> Result<()> {
     let invalid: bool = c.query_row(

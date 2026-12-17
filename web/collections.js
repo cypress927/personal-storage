@@ -20,7 +20,7 @@
           grouped.get(e.share).push(e)
         }
         return (this.s.shares||[]).map(r=>{
-          const files=grouped.get(r.id)||[r];
+          const files=grouped.get(r.id)||[];
           const left=r.expires-Math.max(this.shareTime,this.clock);
           return {...r,files,expired:left<=0,due:this.prefs.shareReminders!==false&&left>0&&left<=3*86400,
             lan:!!this.s.lan&&this.s.lanShares?.includes(r.id)}
@@ -38,8 +38,8 @@
         if(this.mode)this.close();
         this.collectionDialog={screen:'timeline',id:f.id}
       },
-      shareSelection(items=this.selection.map(id=>this.map[id]),version=null){
-        if(!Array.isArray(items))items=items?.id?[items]:this.selection.map(id=>this.map[id]);
+      shareSelection(items=this.pickedRows,version=null){
+        if(!Array.isArray(items))items=items?.id?[items]:this.pickedRows;
         if(!items.length||items.some(f=>!f||f.folder||f.trash)) {
           this.error='请选择要分享的文件。文件夹请先打开，再选择其中的文件。';return
         }
@@ -191,20 +191,23 @@
         try{
           if(x.screen==='share'){
             const {items,days,code}=x;
-            const r=await d.run({action:'collShare',items,days,code});
-            d.collectionDialog={screen:'created',token:r.token,expires:r.expires,count:items.length};
+            const r=await d.run({action:'collShare',items,days,code},x);
+            // One selected Live Photo contributes two downloadable versions.
+            const link=d.shareList.find(link=>link.id===r.id);
+            if(!link)throw Error('分享链接已不可用，请刷新分享管理。');
+            d.collectionDialog={screen:'created',token:link.token,expires:link.expires,count:link.files.length};
           }else if(x.screen==='revoke'){
             const items=x.links.map(({id,rev})=>({id,rev}));
-            await d.run({action:'collRevoke',items});
+            await d.run({action:'collRevoke',items},x);
             d.feedback('已撤销 '+items.length+' 条分享链接');d.collectionDialog=null;
           }else{
             const args={id:x.id,rev:x.rev,version:x.v?.id};
-            if(x.screen==='metadata')await d.run({...args,action:'collVersion',note:x.note,keep:x.keep});
+            if(x.screen==='metadata')await d.run({...args,action:'collVersion',note:x.note,keep:x.keep},x);
             else if(x.screen==='clean'){
               if(!x.plan.ids.length||!x.confirmed||x.rev!==this.f?.rev)return;
-              await d.run({...args,action:'collClean',policy:x.policy,amount:x.amount,ids:x.plan.ids});
+              await d.run({...args,action:'collClean',policy:x.policy,amount:x.amount,ids:x.plan.ids},x);
             }else if(['restoreVersion','deleteVersion'].includes(x.screen)){
-              await d.run({...args,action:x.screen});
+              await d.run({...args,action:x.screen},x);
             }else return;
             this.timeline();
             this.$nextTick(()=>{this.message=x.screen==='clean'?'已清理 '+x.plan.ids.length+' 个历史版本，释放配额 '+d.bytes(x.plan.bytes)+'。':d.notice})
@@ -223,11 +226,11 @@
         <div v-if="error" role="alert" class="error">{{error}}</div>
         <div v-if="message" role="status" class="collection-ok">{{message}}</div>
         <template v-if="x.screen==='share'">
-          <p>以下 {{x.items.length}} 个文件将共用一个本机链接。接收者可下载指定版本，原文件改名或更新不会改变分享内容。</p>
+          <p>以下 {{x.items.length}} 项将共用一个本机链接。接收者可下载指定版本，原文件改名或更新不会改变分享内容。</p>
           <p v-if="x.items.some(n=>d.map[n.id]?.photo)" class="notice">分享原件可能公开照片中的 GPS 坐标和其他拍摄信息。实况照片会同时分享配套视频。人物标记与相册信息保持私有。</p>
           <div class="collection-list">
             <label v-for="n in x.items" :key="n.id">
-              <strong>{{n.name}}</strong>
+              <strong>{{n.name}}<small v-if="d.map[n.id]?.live"> · 同时分享 {{d.map[n.id].live.name}}</small></strong>
               <select v-model="n.version" :disabled="busy" :aria-label="'分享版本 · '+n.name">
                 <option v-for="v in options(n.id)" :key="v.id" :value="v.id">版本 {{v.id}}{{d.map[n.id]?.current===v.id?' · 当前':''}} · {{d.stamp(v.created)}} · {{d.bytes(v.size)}}</option>
               </select>

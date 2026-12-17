@@ -253,7 +253,8 @@
     watch:{
       criteria(){
         if(this.$refs.main)this.$refs.main.scrollTop=0;
-        this.unselect();this.scheduleSearch(150)
+        if(this.searching)this.unselect();
+        this.scheduleSearch(150)
       },
     },
     methods:{
@@ -307,22 +308,14 @@
           }
           this.previewHits=locations;this.hitCriteria=this.criteria;
           this.matches=result;this.words=words;
-          this.selection=this.selection.filter(id=>result[id]);
-        }catch(e){if(seq===this.searchSeq){this.searchError=e.message;this.matches={};this.previewHits={}}}
+          this.keepSelection(id=>!!result[id]);
+        }catch(e){if(seq===this.searchSeq){this.searchError=e.message;this.matches={};this.previewHits={};this.unselect()}}
         finally{if(seq===this.searchSeq)this.searchBusy=false}
       },
       showLocation(f){
         const state={...this.searchRange,scopeId:this.scopeId,query:this.query,filter:this.filter&&JSON.parse(JSON.stringify(this.filter)),folder:this.folder};
         history.replaceState({...history.state,driveSearch:state},'');
-        if(f.trash||f.photo){this.locate(f);return}
-        this.go('files',f.parent);
-        this.$nextTick(()=>{
-          this.selection=[f.id];this.mobileDetail=false;
-          this.$nextTick(()=>{
-            const row=document.querySelector('[data-node="'+f.id+'"]');
-            if(row){row.focus({preventScroll:true});row.scrollIntoView({block:'center'})}
-          });
-        });
+        this.locate(f)
       },
     }
   };

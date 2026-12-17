@@ -133,7 +133,7 @@ module.exports=async ({page:admin,url})=>{
     await row(photo).locator('.ocr-region').first().waitFor();
     assert.deepEqual(errors,[]);
     const {user}=await (await page.request.get(url+'/api/state')).json();
-    await act('editUser',{id:user.id,quota:user.quota,disabled:true},admin.request);
+    await act('editUser',{id:user.id,quota:user.quota,disabled:true,previous:{quota:user.quota,disabled:false}},admin.request);
     await act('deleteUser',{id:user.id,name:account.name},admin.request);
     console.log('浏览器验证通过：图片文字多处命中、缩放旋转、窄屏、跨空间、预览和 PDF 跳页。');
   }finally{

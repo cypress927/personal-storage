@@ -1,35 +1,11 @@
 """End-to-end offline checks. No app page, model downloads or OCR client."""
-import os
-from pathlib import Path
 import secrets
-import shutil
 import sqlite3
-import struct
 import subprocess
-import tempfile
 import time
-import zlib
 
-from smoke import Client, WORK, server
-
-
-def label():
-    # Pixel-font test input built without Pillow, fonts or external services.
-    font = {"H": [17, 17, 17, 31, 17, 17, 17], "E": [31, 16, 16, 31, 16, 16, 31],
-            "L": [16, 16, 16, 16, 16, 16, 31], "O": [14, 17, 17, 17, 17, 17, 14]}
-    words = "HELLO"
-    w = (len(words) * 6 + 6) * 12
-    data = b""
-    for y in range(-3, 10):
-        bits = "".join(format(font[ch][y], "05b") + "0" for ch in words) if 0 <= y < 7 else "0" * 30
-        row = b"".join(bytes([0 if c == "1" else 255])*12 for c in "000"+bits+"000")
-        data += (b"\0" + row)*12
-
-    def chunk(name, buf):
-        return struct.pack(">I", len(buf)) + name + buf + struct.pack(">I", zlib.crc32(name+buf))
-
-    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, 156, 8, 0, 0, 0, 0))
-            + chunk(b"IDAT", zlib.compress(data)) + chunk(b"IEND", b""))
+from photo_fixtures import label
+from support import Client, instance, server
 
 
 def check(binary):
@@ -104,6 +80,8 @@ def check(binary):
         wait(lambda: api.node(bad), lambda f:f["index"]=="failed")
         locations=next(r["boxes"] for r in hits() if r["id"]==pic)
         assert len(locations)==1 and all(0 <= x <= 1 for x in locations[0]), locations
+        for invalid in (None, 0, "all", False):
+            api.action("indexRetry", category="ocr", id=invalid, expected=409)
         api.action("indexRetry", category="ocr", id=bad)
         wait(lambda: api.node(bad), lambda f:f["index"]=="failed")
         api.edit("trash", bad)
@@ -147,7 +125,5 @@ def check(binary):
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory(dir=WORK,prefix="index-check-") as tmp:
-        path=Path(tmp)/("cloud-drive.exe" if os.name=="nt" else "cloud-drive")
-        shutil.copy(WORK/"target"/os.environ.get("PROFILE","debug")/path.name,path)
-        check(path)
+    with instance("index-check") as binary:
+        check(binary)
