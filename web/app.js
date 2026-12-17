@@ -7,21 +7,19 @@ const nav = [
   ['library','FolderOpen','整理与查找']
 ];
 const labels = {
-  ...window.jobLabels,indexPause:'调整索引暂停状态',indexRetry:'安排索引重试',indexLimits:'保存索引资源设置',photoSettings:'更新照片索引设置',photoClear:'清除照片索引',photoRebuild:'重建照片索引',photoTransfer:'跨空间整理',photoAlbum:'更新相册',photoMeta:'更新拍摄信息',photoPerson:'更新人物',photoFace:'更新人物标记',livePair:'保存实况照片',
+  ...window.jobLabels,indexPause:'调整索引暂停状态',indexRetry:'安排索引重试',
+  photoTransfer:'跨空间整理',photoAlbum:'更新相册',photoMeta:'更新拍摄信息',photoPerson:'更新人物',photoFace:'更新人物标记',livePair:'保存实况照片',
   collShare:'创建分享链接',collVersion:'保存版本设置',collClean:'清理历史版本',collRevoke:'批量撤销链接',
   batchRename:'批量重命名',ensurePaths:'准备导入目录',clearTrend:'清空容量趋势',autoPurge:'自动清理回收站',
   recycleRule:'保存自动清理规则',lanShare:'更新局域网分享',
   mkdir:'新建文件夹', mkdirTree:'上传文件夹', rename:'重命名', move:'移动', copy:'复制', trash:'移入回收站',
   restore:'恢复', purge:'彻底删除', purgeAll:'清空回收站', share:'创建分享链接',
   versions:'历史版本', restoreVersion:'恢复为当前版本', deleteVersion:'删除历史版本',
-  description:'编辑描述',rebuildIndex:'重建文字索引',clearIndex:'清除文字索引',tags:'编辑标签',favorite:'更新收藏', pauseShare:'更新分享状态', revokeShare:'撤销链接',
+  description:'编辑描述',tags:'编辑标签',favorite:'更新收藏', pauseShare:'更新分享状态', revokeShare:'撤销链接',
   saveUpload:'保存文件', cancelUpload:'放弃上传', clearRecords:'清除已完成记录',
   resetPrefs:'重置偏好', password:'修改密码', more:'文件操作', profile:'账号菜单',
-  link:'分享链接', preview:'预览', prefs:'更新偏好', adminSettings:'更新系统设置',defer:'加入待处理',discardPlan:'取消计划',
-  maintenance:'检查与清理',backup:'创建备份',deleteBackup:'删除备份',deletePrevious:'删除旧实例副本',
-  addUser:'添加账号',editUser:'更新账号',createUpload:'创建上传任务',extendUpload:'延长断点',
-  retryUpload:'重新申请空间',finishUpload:'校验上传',deleteUser:'删除账号',
-  verifyObjects:'校验文件内容',consolidate:'整理已有重复内容'
+  link:'分享链接', preview:'预览', prefs:'更新偏好', defer:'加入待处理',discardPlan:'取消计划',
+  createUpload:'创建上传任务',extendUpload:'延长断点',retryUpload:'重新申请空间',finishUpload:'校验上传'
 };
 const navText = Object.fromEntries(nav.map(([k,,title])=>[k,title]));
 const uid = () => crypto.randomUUID?.()||Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('');

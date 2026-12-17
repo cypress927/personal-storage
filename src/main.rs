@@ -24,6 +24,7 @@ const SCHEMA: &str = concat!(
 );
 mod operations;
 mod portable;
+mod records;
 mod search;
 mod upload;
 use crate::core::*;
@@ -121,48 +122,14 @@ fn action(app: &App, h: HeaderMap, v: Value) -> Result<Response> {
             .collect::<rusqlite::Result<Vec<_>>>()?;
         return Ok(Json(parts).into_response());
     }
-    let key = txt(&v, "key");
-    if !(16..=80).contains(&key.len())
-        || !key.bytes().all(|x| x.is_ascii_alphanumeric() || x == b'-')
-    {
-        return err("缺少有效的操作编号");
-    }
-    let digest = hex::encode(Sha256::digest(v.to_string()));
-    if let Some((original, result)) = c
-        .query_row(
-            "SELECT digest,result FROM actions WHERE uid=? AND key=?",
-            params![uid, key],
-            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
-        )
-        .optional()?
-    {
-        let matches = if original.starts_with('$') {
-            verify(&digest, &original)
-        } else {
-            digest == original
-        };
-        if !matches {
-            return err("操作编号不可用于其他请求");
-        }
-        return Ok(
-            Json(serde_json::from_str::<Value>(&result).unwrap_or(json!({"ok":true})))
-                .into_response(),
-        );
-    }
-    // Keep a replay check without persisting a fast verifier for a password
-    // or a short sharing code that appeared in a request.
-    let digest = if ["password", "current", "code"]
-        .iter()
-        .any(|k| !txt(&v, k).is_empty())
-    {
-        hash_password(&digest)?
-    } else {
-        digest
+    let digest = match records::check(&c, uid, &v)? {
+        records::Check::Replay(value) => return Ok(Json(value).into_response()),
+        records::Check::New(digest) => digest,
     };
     if matches!(a, "backup" | "maintenance") {
         require_admin(&c, uid)?;
         if a == "backup" {
-            let name = format!("{key}.zip");
+            let name = format!("{}.zip", txt(&v, "key"));
             backup::create(&c, &app.root, &name)?;
         } else {
             cleanup(&c, &app.root)?;
@@ -221,17 +188,7 @@ fn action(app: &App, h: HeaderMap, v: Value) -> Result<Response> {
             )?;
             json!({"ok":true})
         }
-        "clearRecords" => {
-            jobs::clear_records(&tx, uid)?;
-            tx.execute("DELETE FROM action_nodes WHERE uid=?", [uid])?;
-            tx.execute("DELETE FROM action_failures WHERE uid=?", [uid])?;
-            tx.execute("UPDATE actions SET action='',result=CASE WHEN action IN ('move','rename','batchRename') THEN '{}' ELSE result END WHERE uid=? AND action NOT LIKE 'ops%' AND action NOT IN ('localAccess','adminSettings','editUser','addUser','deleteUser','backup','deleteBackup','deletePrevious','maintenance','consolidate','verifyObjects','clearIndex','rebuildIndex')",[uid])?;
-            tx.execute(
-                "DELETE FROM uploads WHERE uid=? AND status IN ('cancelled','expired','saved')",
-                [uid],
-            )?;
-            json!({"ok":true})
-        }
+        "clearRecords" => records::clear(&tx, uid)?,
         "createUpload" | "saveUpload" | "cancelUpload" | "retryUpload" | "extendUpload" => {
             upload::command(&tx, &app.root, uid, a, &v)?
         }
@@ -253,37 +210,7 @@ fn action(app: &App, h: HeaderMap, v: Value) -> Result<Response> {
             result
         }
     };
-    if matches!(
-        a,
-        "trash"
-            | "purge"
-            | "rename"
-            | "move"
-            | "restoreVersion"
-            | "collClean"
-            | "batchRename"
-            | "photoTransfer"
-            | "deleteVersion"
-            | "saveUpload"
-    ) {
-        search::prune(&tx, uid)?;
-    }
-    tx.execute(
-        "INSERT INTO actions(uid,key,digest,action,result,created) VALUES(?,?,?,?,?,?)",
-        params![
-            uid,
-            key,
-            digest,
-            if a == "clearRecords" { "" } else { a },
-            result.to_string(),
-            now()
-        ],
-    )?;
-    tx.execute(
-        "DELETE FROM action_failures WHERE uid=? AND key=?",
-        params![uid, key],
-    )?;
-    library::after(&tx, uid, a, &v, &result)?;
+    library::complete(&tx, uid, a, &v, &result, Some(&digest))?;
     tx.commit()?;
     if let Some(change) = lan_change {
         if app.lan.send(change).is_err() {
@@ -311,15 +238,7 @@ fn cleanup(c: &Connection, root: &Path) -> Result<()> {
     upload::expire(c, root)?;
     jobs::expire(c)?;
     c.execute("DELETE FROM sessions WHERE expires<=?", [now()])?;
-    c.execute(
-        "DELETE FROM action_failures WHERE created<?",
-        [now() - 30 * 86400],
-    )?;
-    c.execute("DELETE FROM actions WHERE created<?", [now() - 30 * 86400])?;
-    c.execute(
-        "DELETE FROM uploads WHERE status IN ('cancelled','expired','saved') AND updated<?",
-        [now() - 30 * 86400],
-    )?;
+    records::expire(c)?;
     Ok(())
 }
 
@@ -333,7 +252,7 @@ async fn api(State(app): State<App>, h: HeaderMap, Json(v): Json<Value>) -> Resu
         if let Err(problem) = &result {
             let c = s.db.lock().unwrap();
             if let Ok(uid) = user(&c, &h) {
-                let _ = library::record_failure(&c, uid, &action_name, &key, node, &problem.1);
+                let _ = records::record_failure(&c, uid, &action_name, &key, node, &problem.1);
             }
         }
         result

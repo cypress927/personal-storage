@@ -46,7 +46,7 @@ pub fn state(c: &Connection, root: &Path) -> Result<Value> {
         let m = item.metadata()?;
         backups.push(json!({"name":item.file_name().to_string_lossy(),"size":m.len(),"created":m.modified()?.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs()}));
     }
-    let logs=c.prepare("SELECT action,name,created FROM actions a JOIN users u ON a.uid=u.id WHERE action LIKE 'ops%' OR action IN ('localAccess','adminSettings','editUser','addUser','deleteUser','backup','deleteBackup','deletePrevious','maintenance','consolidate','verifyObjects','clearIndex','rebuildIndex') ORDER BY a.rowid DESC LIMIT 50")?.query_map([],|r|Ok(json!({"action":r.get::<_,String>(0)?,"name":r.get::<_,String>(1)?,"created":r.get::<_,i64>(2)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let logs = records::admin_logs(c)?;
     let objects: i64 = c.query_row("SELECT coalesce(sum(size),0) FROM objects", [], |r| {
         r.get(0)
     })?;

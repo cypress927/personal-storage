@@ -124,15 +124,29 @@ pub fn plan(c: &Connection, uid: i64, a: &str, v: &Value) -> Result<Value> {
 // history. A confirmation obtained before a child changed cannot delete it.
 pub fn touch_parents(c: &Connection, uid: i64, parent: i64) -> Result<()> {
     if parent > 0 {
-        c.execute(
-            "WITH RECURSIVE ancestors(id) AS (
-               SELECT ?2 UNION SELECT n.parent FROM nodes n JOIN ancestors a ON n.id=a.id
-               WHERE n.uid=?1 AND n.trash IS NULL AND n.parent<>0
-             ) UPDATE nodes SET rev=rev+1 WHERE uid=?1 AND trash IS NULL
-               AND id IN (SELECT id FROM ancestors)",
-            params![uid, parent],
-        )?;
+        touch_revisions(c, uid, &[], parent)?;
     }
+    Ok(())
+}
+
+// A changed path invalidates live descendants as well as the containing
+// directories. Walk up and down separately so siblings keep their revisions.
+// Overlapping paths in one rename batch must only bump each node once.
+pub fn touch_revisions(c: &Connection, uid: i64, paths: &[i64], old_parent: i64) -> Result<()> {
+    c.execute(
+        "WITH RECURSIVE changed(id) AS (SELECT value FROM json_each(?2)),
+         descendants(id) AS (
+           SELECT id FROM changed
+           UNION SELECT n.id FROM nodes n JOIN descendants d ON n.parent=d.id
+           WHERE n.uid=?1 AND n.trash IS NULL
+         ), ancestors(id) AS (
+           SELECT id FROM changed UNION SELECT ?3 WHERE ?3>0
+           UNION SELECT n.parent FROM nodes n JOIN ancestors a ON n.id=a.id
+           WHERE n.uid=?1 AND n.trash IS NULL AND n.parent>0
+         ) UPDATE nodes SET rev=rev+1 WHERE uid=?1 AND trash IS NULL
+           AND id IN (SELECT id FROM descendants UNION SELECT id FROM ancestors)",
+        params![uid, json!(paths).to_string(), old_parent],
+    )?;
     Ok(())
 }
 
@@ -419,25 +433,17 @@ fn relocate(c: &Connection, uid: i64, a: &str, v: &Value, n: &Node) -> Result<Va
             c.execute("UPDATE photo_data SET lost_albums=0 WHERE node=?", [id])?;
             return Ok(json!({"id":id,"lostAlbums":lost,"rev":n.rev+1}));
         }
+        touch_parents(c, uid, parent)?;
     } else {
         if parent == n.parent && name == n.name {
             return Ok(json!({"id":id,"unchanged":true}));
         }
-        // A descendant's visible path also changes. Invalidate outstanding
-        // plans for those paths without marking file contents as edited.
-        c.execute(
-            &format!("{TREE} UPDATE nodes SET rev=rev+1 WHERE id IN (SELECT id FROM tree)"),
-            params![uid, id],
-        )?;
         c.execute(
             "UPDATE nodes SET parent=?1,name=?2,modified=?3 WHERE uid=?4 AND id=?5",
             params![parent, name, now(), uid, id],
         )?;
-        if n.parent != parent {
-            touch_parents(c, uid, n.parent)?;
-        }
+        touch_revisions(c, uid, &[id], n.parent)?;
     }
-    touch_parents(c, uid, parent)?;
     Ok(json!({"id":id,"oldParent":n.parent,"oldName":n.name,"rev":n.rev+1}))
 }
 

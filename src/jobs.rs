@@ -17,15 +17,6 @@ pub fn received() {
     TRANSFERS.notify_one()
 }
 
-// A server-generated key contains a colon, which is not a valid client key.
-fn record(c: &Connection, uid: i64, op: &str, v: &Value, result: &Value) -> Result<()> {
-    c.execute(
-        "INSERT INTO actions(uid,key,digest,action,result,created) VALUES(?,?,'',?,?,?)",
-        params![uid, txt(v, "key"), op, result.to_string(), now()],
-    )?;
-    library::after(c, uid, op, v, result)
-}
-
 pub fn finish(db: &Db, root: &Path, uid: i64, id: i64) -> Result<Value> {
     upload::finish(db, root, uid, id)?;
     let mut c = db.lock().unwrap();
@@ -66,7 +57,7 @@ pub fn finish(db: &Db, root: &Path, uid: i64, id: i64) -> Result<Value> {
             tx.execute_batch("SAVEPOINT autosave")?;
             match upload::command(&tx, root, uid, "saveUpload", &request) {
                 Ok(saved) => {
-                    record(&tx, uid, "saveUpload", &request, &saved)?;
+                    library::complete(&tx, uid, "saveUpload", &request, &saved, None)?;
                     result = saved;
                 }
                 Err(e) => {
@@ -231,7 +222,7 @@ pub fn clear_records(c: &Connection, uid: i64) -> Result<()> {
 pub fn expire(c: &Connection) -> Result<()> {
     c.execute(
         "DELETE FROM file_jobs WHERE kind<>'similar' AND state IN ('done','stopped') AND updated<?",
-        [now() - 30 * 86400],
+        [records::cutoff()],
     )?;
     c.execute(
         "DELETE FROM upload_finish WHERE upload IN
@@ -369,14 +360,9 @@ pub fn command(c: &Connection, uid: i64, action: &str, v: &Value) -> Result<Valu
     Ok(json!({"id":id,"status":next}))
 }
 
-fn apply_item(c: &Connection, uid: i64, op: &str, v: &Value) -> Result<Value> {
+fn apply_item(c: &rusqlite::Transaction<'_>, uid: i64, op: &str, v: &Value) -> Result<Value> {
     let result = files::command(c, uid, op, v)?;
-    // A copy can change its extension on conflict resolution. Pruning applies
-    // to the original reference only when it is renamed, moved or removed.
-    if matches!(op, "purge" | "restore" | "move") {
-        search::prune(c, uid)?
-    }
-    record(c, uid, op, v, &result)?;
+    library::complete(c, uid, op, v, &result, None)?;
     Ok(result)
 }
 

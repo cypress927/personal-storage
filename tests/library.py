@@ -10,6 +10,30 @@ import time
 from smoke import Client, CONTENT, SIZE, WORK, server
 
 
+def check_directory_rename(api):
+    paths = ["top", "top/parent", "top/parent/child", "top/parent/child/leaf",
+             "top/parent/retired", "top/sibling"]
+    folders = api.action("ensurePaths", parent=0, paths=paths)["folders"]
+    top, parent, child, leaf, retired, sibling = (folders[path] for path in paths)
+    api.edit("trash", retired)
+    before = {n["id"]: n for n in api.state()["nodes"]}
+    items = [dict(id=i, rev=before[i]["rev"], name=name)
+             for i, name in [(parent, "P"), (child, "C"), (sibling, "sibling")]]
+    result = api.action("batchRename", items=items)
+    assert result["count"] == 2
+    after = {n["id"]: n for n in api.state()["nodes"]}
+    assert after[parent]["name"] == "P" and after[child]["name"] == "C"
+    for i in (top, parent, child, leaf):
+        assert after[i]["rev"] == before[i]["rev"] + 1
+    for i in (retired, sibling):
+        assert after[i] == before[i]
+    api.action("trash", id=child, rev=before[child]["rev"], expected=409)
+    api.action("trash", id=leaf, rev=before[leaf]["rev"], expected=409)
+    api.action("batchRename", items=result["items"])
+    assert api.node(parent)["name"] == "parent" and api.node(child)["name"] == "child"
+    api.action("trash", id=leaf, rev=after[leaf]["rev"], expected=409)
+
+
 def check(binary):
     credentials = dict(name="owner", password=secrets.token_hex(12))
     with server(binary) as api:
@@ -46,6 +70,7 @@ def check(binary):
         assert first == api.action("ensurePaths", **paths)
         api.action("ensurePaths",paths=["new","a.bin/test"],parent=0,expected=409)
         assert not any(n["name"]=="new" for n in api.state()["nodes"])
+        check_directory_rename(api)
         print("通过：同内容双份配额、批量互换、幂等重放、撤销、冲突回滚、目录复用和账号隔离")
         api.edit("trash", a)
         rule = dict(enabled=True,days=1,rev=0)

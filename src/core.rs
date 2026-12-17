@@ -225,18 +225,7 @@ pub fn snapshot(c: &Connection, root: &Path, h: &HeaderMap) -> Result<Value> {
     background::annotate(c, uid, &mut data)?;
     live::annotate(c, uid, &mut data)?;
     data["collections"] = collections::state(c, uid)?;
-    let mut s=c.prepare("SELECT action,created,CASE WHEN action IN ('move','rename','batchRename') THEN result END,n.node,n.name,json_extract(result,'$.count'),json_extract(result,'$.message'),json_extract(result,'$.ok')
-      FROM actions a LEFT JOIN action_nodes n USING(uid,key) WHERE a.uid=? AND created>=? AND action NOT IN ('prefs','','photoIndex') AND action NOT LIKE '%Upload'
-      ORDER BY a.rowid DESC LIMIT 500")?;
-    data["records"] = Value::Array(
-        s.query_map(params![uid, now() - 30 * 86400], |r| {
-            let undo = r
-                .get::<_, Option<String>>(2)?
-                .and_then(|s| serde_json::from_str::<Value>(&s).ok());
-            Ok(json!({"action":r.get::<_,String>(0)?,"created":r.get::<_,i64>(1)?,"undo":undo,"node":r.get::<_,Option<i64>>(3)?,"name":r.get::<_,Option<String>>(4)?,"count":r.get::<_,Option<i64>>(5)?,"message":r.get::<_,Option<String>>(6)?,"success":r.get::<_,Option<bool>>(7)?.unwrap_or(true)}))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?,
-    );
+    records::annotate(c, uid, &mut data)?;
     if admin {
         data["admin"] = admin::state(c, root)?;
         data["admin"]["ops"] = operations::state(c, root)?;

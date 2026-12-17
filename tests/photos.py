@@ -157,6 +157,7 @@ def check(binary):
         assert api.state()["photoStats"]["geo"]["count"] == 3
         api.action("photoRebuild", kind="geo", confirm=True, epoch=epoch(), expected=409)
         api.action("photoClear", kind="geo", confirm=True, epoch=epoch())
+        assert [r["action"] for r in api.state()["admin"]["logs"][:2]] == ["photoClear","photoSettings"]
         assert api.node(b)["photo"]["place"] == "手动地点"
         api.action("photoSettings", geo=True, epoch=epoch())
         api.action("photoClear", kind="geo", confirm=True, epoch=epoch(), expected=409)

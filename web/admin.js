@@ -1,4 +1,12 @@
-window.jobLabels={opsScheduledBackup:'计划备份',opsScheduledScan:'定期巡检',opsSchedule:'保存计划',opsRunScan:'增量校验',opsRunBackup:'执行计划备份',opsCompare:'备份差异检查',opsRehearse:'恢复演练',opsUpgradeCheck:'升级检查',opsHealth:'下载健康报告',localAccess:'更改访问范围'};
+window.jobLabels={
+  addUser: '添加账号', editUser: '编辑账号', adminSettings: '保存系统设置',
+  maintenance: '检查与清理', backup: '创建备份', deleteBackup: '删除备份',
+  stop: '确认停机', deletePrevious: '删除旧实例副本', deleteUser: '删除账号',
+  verifyObjects: '校验文件内容', consolidate: '整理已有重复内容', rebuildIndex:'重建文字索引', clearIndex:'清除文字索引',
+  siteIndexPause:'调整全站索引暂停状态', siteIndexRetry:'重试全站索引失败项', indexLimits:'保存索引资源设置',
+  photoSettings:'更新照片索引设置', photoClear:'清除照片索引', photoRebuild:'重建照片索引',
+  opsScheduledBackup:'计划备份',opsScheduledScan:'定期巡检',opsSchedule:'保存计划',opsRunScan:'增量校验',opsRunBackup:'执行计划备份',opsCompare:'备份差异检查',opsRehearse:'恢复演练',opsUpgradeCheck:'升级检查',opsHealth:'下载健康报告',localAccess:'更改访问范围'
+};
 // The draft and its revision travel together. A background refresh may update
 // the overview, but must not overwrite edits or give an old draft a new revision.
 window.AdminPanel = {
@@ -9,13 +17,7 @@ window.AdminPanel = {
       sections: ['概览', '系统设置', '照片索引', '后台索引', '账号与配额', '存储维护', '备份与迁移', '维护计划', '管理记录'],
       section: '概览',
       transfer: '备份',
-      titles: {
-        ...window.jobLabels,
-        addUser: '添加账号', editUser: '编辑账号', adminSettings: '保存系统设置',
-        maintenance: '检查与清理', backup: '创建备份', deleteBackup: '删除备份',
-        stop: '确认停机', deletePrevious: '删除旧实例副本', deleteUser: '删除账号',
-        verifyObjects: '校验文件内容', consolidate: '整理已有重复内容', rebuildIndex:'重建文字索引', clearIndex:'清除文字索引'
-      },
+      titles: window.jobLabels,
       defaults: { documents: true, ocr: true, autoSave: true, history: true, dedup: true, resumeHours: 24, shareDays: 7 },
       options: [
         ['documents','文档内容搜索','搜索文档正文。关闭后保留已有索引，暂停提取和正文匹配。重新开启时只补缺失的内容。'],

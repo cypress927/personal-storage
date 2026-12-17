@@ -111,6 +111,10 @@ module.exports=async ({page,url})=>{
     await waitFor('ready');
     await btn(member.locator('.heading'),'刷新').click();
     await docs.getByText('待处理 0 · 失败 0').waitFor();
+    await btn(admin.locator('.admin-tabs').first(),'管理记录').click();
+    for(const label of ['保存索引资源设置','调整全站索引暂停状态']){
+      await admin.getByRole('cell',{name:label,exact:true}).first().waitFor();
+    }
     assert.deepEqual(errors,[]);
     console.log('浏览器验证通过：个人和全站索引暂停互不覆盖、上传后等待与恢复、资源设置持久化、窄屏滚动。');
   }finally{

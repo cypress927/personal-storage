@@ -2,58 +2,6 @@
 use crate::*;
 use std::collections::{HashMap, HashSet};
 
-// Store only the classification, a validated object reference and the
-// application error. Never persist request bodies or credentials for retry.
-pub fn record_failure(
-    c: &Connection,
-    uid: i64,
-    a: &str,
-    key: &str,
-    node: i64,
-    message: &str,
-) -> Result<()> {
-    let file = matches!(
-        a,
-        "move"
-            | "copy"
-            | "rename"
-            | "trash"
-            | "restore"
-            | "purge"
-            | "collVersion"
-            | "collClean"
-            | "deleteVersion"
-            | "restoreVersion"
-    );
-    if !(16..=80).contains(&key.len())
-        || !(file
-            || matches!(
-                a,
-                "mkdir"
-                    | "mkdirTree"
-                    | "ensurePaths"
-                    | "batchRename"
-                    | "backup"
-                    | "maintenance"
-                    | "verifyObjects"
-                    | "opsCompare"
-                    | "opsRehearse"
-                    | "opsRunBackup"
-                    | "opsRunScan"
-                    | "opsUpgradeCheck"
-            ))
-    {
-        return Ok(());
-    }
-    c.execute(
-        "INSERT OR REPLACE INTO action_failures(uid,key,action,node,message,created)
-        SELECT ?1,?2,?3,(SELECT id FROM nodes WHERE id=?4 AND uid=?1 AND ?5),?6,?7
-        WHERE NOT EXISTS(SELECT 1 FROM actions WHERE uid=?1 AND key=?2)",
-        params![uid, key, a, node, file, message, now()],
-    )?;
-    Ok(())
-}
-
 pub fn annotate(c: &Connection, uid: i64, data: &mut Value) -> Result<()> {
     let hashes = c
         .prepare(
@@ -67,17 +15,6 @@ pub fn annotate(c: &Connection, uid: i64, data: &mut Value) -> Result<()> {
             file["hash"] = json!(hash);
         }
     }
-    let mut failed=c.prepare("SELECT action,node,message,created FROM action_failures WHERE uid=? ORDER BY created DESC LIMIT 100")?;
-    data["failures"] = Value::Array(
-        failed
-            .query_map([uid], |r| {
-                Ok(
-                    json!({"action":r.get::<_,String>(0)?,"node":r.get::<_,Option<i64>>(1)?,
-       "message":r.get::<_,String>(2)?,"created":r.get::<_,i64>(3)?}),
-                )
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?,
-    );
     for (key, photo) in [("rule", false), ("photoRule", true)] {
         data[key]=c.query_row("SELECT enabled,days,rev,last_run FROM recycle_rules WHERE uid=? AND photos=?",params![uid,photo],|r|Ok(json!({
         "enabled":r.get::<_,bool>(0)?,"days":r.get::<_,i64>(1)?,"rev":r.get::<_,i64>(2)?,"last":r.get::<_,i64>(3)?
@@ -126,23 +63,24 @@ fn rename(c: &Connection, uid: i64, v: &Value) -> Result<Value> {
             return err("同一目录的目标名称重复，请修改后重试");
         }
         if old != name {
-            updates.push((id, parent, name, old));
+            updates.push((id, name, old));
         }
     }
     // Free every original name before assigning the new ones, including cycles.
     // The temporary names are impossible to create through the normal name API.
-    for (id, _, _, _) in &updates {
+    let changed: Vec<_> = updates.iter().map(|item| item.0).collect();
+    for id in &changed {
         c.execute("UPDATE nodes SET name=char(1)||id WHERE id=?", [id])?;
     }
-    for (id, parent, name, _) in &updates {
+    for (id, name, _) in &updates {
         c.execute(
-            "UPDATE nodes SET name=?,rev=rev+1,modified=? WHERE id=?",
+            "UPDATE nodes SET name=?,modified=? WHERE id=?",
             params![name, now(), id],
         )?;
-        files::touch_parents(c, uid, *parent)?;
     }
+    files::touch_revisions(c, uid, &changed, 0)?;
     let mut undo = Vec::new();
-    for (id, _, _, old) in &updates {
+    for (id, _, old) in &updates {
         let rev: i64 = c.query_row("SELECT rev FROM nodes WHERE id=?", [id], |r| r.get(0))?;
         undo.push(json!({"id":id,"name":old,"rev":rev}));
     }
@@ -276,7 +214,32 @@ fn sample(c: &Connection, uid: i64) -> Result<()> {
     Ok(())
 }
 
-pub fn after(c: &Connection, uid: i64, a: &str, v: &Value, result: &Value) -> Result<()> {
+/// Finish a successful interactive or queued command in its write transaction.
+/// The caller commits only after metadata and the replay receipt agree.
+pub fn complete(
+    c: &rusqlite::Transaction<'_>,
+    uid: i64,
+    a: &str,
+    v: &Value,
+    result: &Value,
+    digest: Option<&str>,
+) -> Result<()> {
+    // Both interactive and queued file operations reach this point. Overwriting
+    // a file during upload is handled in upload::save, which knows the actual target.
+    if matches!(
+        a,
+        "purge"
+            | "rename"
+            | "move"
+            | "restoreVersion"
+            | "collClean"
+            | "batchRename"
+            | "photoTransfer"
+            | "deleteVersion"
+            | "restore"
+    ) {
+        search::prune(c, uid)?;
+    }
     let id = num(v, "id");
     if a == "trash" {
         c.execute("INSERT OR IGNORE INTO recycle_items SELECT n.id FROM nodes n JOIN recycle_rules r ON n.uid=r.uid AND r.photos=(n.parent=-1) WHERE n.id=? AND n.uid=? AND r.enabled=1",params![id,uid])?;
@@ -300,20 +263,7 @@ pub fn after(c: &Connection, uid: i64, a: &str, v: &Value, result: &Value) -> Re
     ) {
         sample(c, uid)?;
     }
-    let node = match a {
-        "mkdir" | "mkdirTree" | "copy" => num(result, "id"),
-        "saveUpload" | "livePair" => num(result, "node"),
-        "move" | "rename" | "tags" | "description" | "favorite" | "trash" | "restore"
-        | "restoreVersion" | "deleteVersion" | "collClean" | "collVersion" => id,
-        _ => 0,
-    };
-    if node > 0 {
-        c.execute(
-            "INSERT INTO action_nodes SELECT uid,?,id,name FROM nodes WHERE uid=? AND id=?",
-            params![txt(v, "key"), uid, node],
-        )?;
-    }
-    Ok(())
+    records::save(c, uid, a, v, result, digest)
 }
 
 // Never include items outside an explicitly confirmed scope. Kept versions

@@ -68,6 +68,17 @@ def check(binary):
         other.action("indexPause", expected=409, category="ocr", paused=True, **{"global":True})
         pause(api, True, "ocr", True)
         pause(api, True)
+        limits = api.state()["background"]["limits"]
+        api.action("indexLimits", limits=limits)
+        # The site pause is replayed above. Its audit record must appear once
+        # and survive a clear, independently of this admin's personal pause.
+        before = api.state()["admin"]["logs"]
+        assert [row["action"] for row in before] == ["indexLimits","siteIndexPause","addUser"]
+        api.action("clearRecords")
+        snapshot = api.state()
+        assert snapshot["admin"]["logs"] == before
+        assert not any(row["action"]=="indexPause" for row in snapshot["records"])
+        assert snapshot["background"]["mine"]["all"]
         pic = upload(api, "sample.png", label())
         doc = upload(api, "alpha.txt", b"HELLO")
         bad = upload(api, "bad.jpg", b"broken")
