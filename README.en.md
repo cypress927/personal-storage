@@ -219,7 +219,7 @@ The server looks for data beside its executable, regardless of the directory you
 - **Verify file contents** (校验文件内容) recomputes each SHA-256 hash.
 - **Consolidate duplicates** (整理已有重复内容) merges identical content stored separately. Account quotas stay the same. Verification, consolidation and backups can delay other operations.
 
-The server keeps activity records and the information it uses to prevent duplicate operations for 30 days. Clearing completed tasks leaves duplicate protection and admin records in place until expiry. Trash cleanup is off by default. Verified uploads awaiting a decision and manual backups have no automatic expiry.
+The server keeps activity records and the information it uses to prevent duplicate operations for 30 days. Clearing completed tasks leaves duplicate protection and admin records in place until expiry. **Admin → Activity log** (管理员 → 管理记录) includes changes to photo indexing, rebuilds, index removal, site-wide pauses and retries, and indexing resource settings. Personal pauses and retries appear only in the account’s own history. Trash cleanup is off by default. Verified uploads awaiting a decision and manual backups have no automatic expiry.
 
 **Start over.** Shut down safely and rename the entire `data/` directory to preserve your old instance. Restart to return to first-time setup. Before switching back, stop the server and save any new data.
 
@@ -263,6 +263,8 @@ Stop the server. Place a trusted backup from the same version in `data/backups/`
 The server checks the archive structure, database and content hashes before switching instances. It keeps the old data in `data/maintenance/`. After restoration, access is local only, scheduled backups and periodic checks are paused, and automatic Trash cleanup is off. Sign in again, review the data and run **Storage maintenance → Verify file contents** (存储维护 → 校验文件内容) before removing the old copy or re-enabling schedules.
 
 ## Development and testing
+
+The [development principles](AGENTS.md) explain how this project keeps shared rules consistent, makes operations safe to retry, and limits maintenance costs.
 
 The Rust server uses Axum and Tokio. It limits concurrency for blocking work and serializes SQLite writes. Upload, verification, saving and storage reclamation are separate steps. The server checks operation IDs, chunk offsets, hashes and revisions so retries can safely resume. For OCR, photo analysis and semantic queries, the host launches the same executable as a child process on demand. It runs embedded V8 and WebAssembly and exits after a period of inactivity. The main process rechecks the account, version and settings before committing results. The repository bundles Vue 3, JavaScript, CSS and Lucide icons. See `web/` and the running server’s `/licenses` page for licenses.
 
