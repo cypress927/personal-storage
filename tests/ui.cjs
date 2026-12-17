@@ -55,9 +55,7 @@ const shot = async name=>{
     await btn("新建文件夹").waitFor();
     assert.equal(setupCalls,1);
   } finally { await page.unroute("**/api/action",lostSetup); }
-  await btn("新建文件夹").click();
-  await dialog.locator("input").fill("设计资料");
-  await dialog.locator("button[type=submit],footer .primary").last().click();
+  await require("./feedback.cjs")({page,btn,dialog,nav,shot});
   await page.locator("tbody tr").first().dblclick();
   await page.locator("h1",{hasText:"设计资料"}).waitFor();
   const upload=async()=>{
@@ -88,6 +86,18 @@ const shot = async name=>{
   await btn("移入回收站",dialog).click();
   await nav("回收站");
   await page.locator("tbody tr").first().click();
+  // A failed estimate cannot authorize deletion. Keep the same selection
+  // and repeat the estimate in the current dialog without committing.
+  await page.route("**/api/action",route=>route.fulfill({
+    status:409,json:{error:"暂时无法估算空间"}
+  }),{times:1});
+  await btn("彻底删除",page.locator(".toolbar")).click();
+  await dialog.locator('[role="alert"]:focus').waitFor();
+  assert(await btn("彻底删除",dialog).isDisabled());
+  await btn("重新核对空间",dialog).click();
+  await dialog.getByText("个人配额将释放").waitFor();
+  assert(await btn("彻底删除",dialog).isEnabled());
+  await btn("取消",dialog).click();
   await btn("恢复",page.locator(".toolbar")).click();
   await btn("恢复",dialog).click();
   await nav("我的文件");
@@ -142,6 +152,7 @@ const shot = async name=>{
   await page.locator("input[type=search]").fill("去重");
   await page.locator(".settings-matches button",{hasText:"新写入去重"}).click();
   await page.locator(".admin-setting",{hasText:"新写入去重"}).waitFor();
+  await require("./admin_feedback.cjs")(page);
   await btn("存储维护",page.locator(".admin-tabs").first()).click();
   await btn("校验文件内容").click();
   await btn("校验文件内容",dialog).click();

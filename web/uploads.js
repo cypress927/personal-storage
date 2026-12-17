@@ -259,7 +259,7 @@ const UploadsMixin = (() => {
           if (result.received !== offset) throw Error('任务已变化，请重新核对进度');
           const row = this.uploadsById.get(id);
           if (row) row.received = offset;
-          if (this.prefs.progress !== false) this.feedback('上传中 ' + Math.floor(offset / size * 100) + '%', name);
+          if (this.prefs.progress !== false) this.feedback('上传中 ' + Math.floor(offset / size * 100) + '%', name, true);
         }
       },
       async transferUpload(t, file = this.uploadFiles.get(t.id)) {
@@ -269,6 +269,7 @@ const UploadsMixin = (() => {
         delete this.taskErrors[id];
         try {
           if (status === 'uploading') {
+            this.feedback(t.received ? '正在核对已上传的内容' : '正在上传', name, true);
             // Hand manually staged tasks to the server before the last part.
             if (!t.delegated) await send({action: 'jobResumeUpload', id, rev: t.rev, autoSave});
             if (t.received < t.size) await this.writeParts(t, file);
@@ -278,8 +279,8 @@ const UploadsMixin = (() => {
           // A completed zero-byte task can already be ready or saved.
           let result = t;
           if (status === 'uploading' || status === 'importing') {
-            this.feedback('正在校验', name);
-            result = await this.run({action: 'finishUpload', id});
+            this.feedback('正在校验', name, true);
+            result = await this.run({action: 'finishUpload', id}, null, {quiet:true});
           }
           if (result.status === 'saved') return this.feedback('已保存', this.map[result.node]?.name || name);
           if (result.error) throw Error(result.error);

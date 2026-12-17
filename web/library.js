@@ -243,7 +243,7 @@
           <div class="lib-list"><div v-for="f in sorted" class="line-between"><button class="link" @click="d.go('files',f.id)">{{d.pathOf(f.id)}}</button>{{d.bytes(d.folderBytes[f.id])}}</div></div>
         </div>
       </div>
-      <hr><div class="line-between"><h3>容量趋势</h3><label><input type="checkbox" :checked="d.prefs.trackUsage!==false" @change="d.savePrefs({trackUsage:$event.target.checked})">记录每日用量</label></div>
+      <hr><div class="line-between"><h3>容量趋势</h3><label><input type="checkbox" :disabled="d.pendingAction('prefs')" :checked="d.prefs.trackUsage!==false" @change="d.savePrefs({trackUsage:$event.target.checked})">记录每日用量</label></div>
       <small>最近 90 天，按 UTC 日期保留每天最后一次记录。关闭后保留已有记录，超过 90 天自动移除。</small>
       <template v-if="day">
         <div class="lib-bars"><button v-for="(p,i) in d.s.trend" :aria-label="date(p.ts)" :aria-current="p===day" @click="index=i" :title="date(p.ts)+' · '+d.bytes(p.used+p.reserved)" :style="{height:Math.min(100,100*(p.used+p.reserved)/p.quota)+'%'}"></button></div>
@@ -294,19 +294,19 @@
     template:`<section class="panel card stack lib-block">
       <h2>上传限速与通知</h2>
       <form class="lib-setting" @submit.prevent="d.savePrefs({uploadLimit:limit})">
-        <label>上传限速（KiB/s） <input type="number" min="0" max="1048576" required v-model.number="limit"></label>
-        <button :disabled="limit===(d.prefs.uploadLimit||0)">保存限速</button>
+        <label data-setting="uploadLimit">{{d.personalSettings.uploadLimit}}（KiB/s） <input type="number" min="0" max="1048576" required v-model.number="limit"></label>
+        <button :disabled="d.pendingAction('prefs')||limit===(d.prefs.uploadLimit||0)">保存限速</button>
       </form>
       <small>本页所有上传共享限速，从下一片开始生效。设为 0 取消限制。</small>
-      <label class="line-between">上传进度提示<input type="checkbox" :checked="d.prefs.progress!==false" @change="d.savePrefs({progress:$event.target.checked})"></label>
-      <label class="line-between">分享到期提醒<input type="checkbox" :checked="d.prefs.shareReminders!==false" @change="d.savePrefs({shareReminders:$event.target.checked})"></label>
-      <label class="line-between">配额提醒<select :value="d.prefs.warnAt??90" @change="d.savePrefs({warnAt:+$event.target.value})">
+      <label class="line-between" data-setting="progress">{{d.personalSettings.progress}}<input type="checkbox" :disabled="d.pendingAction('prefs')" :checked="d.prefs.progress!==false" @change="d.savePrefs({progress:$event.target.checked})"></label>
+      <label class="line-between" data-setting="shareReminders">{{d.personalSettings.shareReminders}}<input type="checkbox" :disabled="d.pendingAction('prefs')" :checked="d.prefs.shareReminders!==false" @change="d.savePrefs({shareReminders:$event.target.checked})"></label>
+      <label class="line-between" data-setting="warnAt">{{d.personalSettings.warnAt}}<select :disabled="d.pendingAction('prefs')" :value="d.prefs.warnAt??90" @change="d.savePrefs({warnAt:+$event.target.value})">
         <option value="0">关闭</option><option v-for="n in [75,80,90,95,100]" :value="n">达到 {{n}}%</option>
       </select></label>
       <small>通知只显示在云盘内。任务结果、失败和需要确认的操作始终可见。</small>
       <hr><h2>播放</h2>
-      <label class="line-between">记录播放进度<input type="checkbox" :checked="!!d.prefs.playback" @change="d.portablePlayback($event.target.checked)"></label>
-      <div class="actions"><button @click="d.portableClearPlayback()">清空播放进度</button><small>关闭后保留已有进度，最多 50 个版本。</small></div>
+      <label class="line-between" data-setting="playback">{{d.personalSettings.playback}}<input type="checkbox" :disabled="d.pendingAction('prefs')" :checked="!!d.prefs.playback" @change="d.portablePlayback($event.target.checked)"></label>
+      <div class="actions"><button data-setting="positions" :disabled="d.pendingAction('prefs')" @click="d.portableClearPlayback()">{{d.personalSettings.positions}}</button><small>关闭后保留已有进度，最多 50 个版本。</small></div>
     </section>`
   };
   window.AccessPanel={

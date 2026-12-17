@@ -262,7 +262,7 @@
           </div>
           <footer>
             <button type="button" @click="done" :disabled="busy">取消</button>
-            <button class="btn danger" :disabled="busy">撤销链接</button>
+            <button class="btn danger" :disabled="busy">{{busy?'正在撤销…':'撤销链接'}}</button>
           </footer>
         </template>
         <p class="notice" v-else-if="!f||f.trash">文件已移除，请关闭此窗口并刷新。</p>
@@ -344,7 +344,7 @@
             <button type="button" @click="timeline" :disabled="busy">返回时间线</button>
             <button v-if="x.plan" type="button" @click="preview" :disabled="busy">重新预览</button>
             <button v-if="x.plan" class="btn danger" :disabled="busy||!candidates.length||x.rev!==f.rev||!x.confirmed">确认彻底删除</button>
-            <button v-else class="btn primary" :disabled="busy">预览清理</button>
+            <button v-else class="btn primary" :disabled="busy">{{busy?'正在核对…':'预览清理'}}</button>
           </footer>
         </template>
         <template v-else>
@@ -357,7 +357,7 @@
           <p v-if="x.screen==='restoreVersion'" class="notice">将该版本恢复为当前版本。原当前版仍可在时间线下载，已有链接不受影响。</p>
           <p v-if="x.screen==='deleteVersion'" class="error">确认后将彻底删除此版本及其备注，无法恢复。</p>
           <footer><button type="button" @click="timeline" :disabled="busy">取消</button>
-            <button :class="x.screen==='deleteVersion'?'btn danger':'btn primary'" :disabled="busy">{{x.screen==='metadata'?'保存版本设置':title}}</button></footer>
+            <button :class="x.screen==='deleteVersion'?'btn danger':'btn primary'" :disabled="busy">{{busy?'正在处理…':x.screen==='metadata'?'保存版本设置':title}}</button></footer>
         </template>
       </form>
     </dialog>`
@@ -426,7 +426,7 @@
             <template v-if="!r.expired">
               <button v-if="!d.s.remote" @click="copy(r,false)">复制本机链接</button>
               <button v-if="r.lan" @click="copy(r,true)">复制局域网链接</button>
-              <button @click="d.pauseShare(r)">{{r.paused?'恢复分享':'暂停分享'}}</button>
+              <button :disabled="d.pendingAction('pauseShare',r.id)" @click="d.pauseShare(r)">{{r.paused?'恢复分享':'暂停分享'}}</button>
               <button v-if="d.s.lan" :disabled="busy" @click="grant(r)">{{r.lan?'关闭局域网访问':'允许局域网访问'}}</button>
             </template>
             <button class="link danger" @click="d.reviewRevocation([r])">撤销链接</button>
@@ -476,7 +476,7 @@
               </form>
             </div>
             <div class="actions">
-              <button @click="list" :disabled="busy">刷新清单</button>
+              <button @click="list" :disabled="busy">{{busy?'正在刷新…':'刷新清单'}}</button>
               <button @click="reset" :disabled="busy">退出清单</button>
             </div>
           </template>

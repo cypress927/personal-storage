@@ -7,6 +7,26 @@ const {request, send, ClientMixin} = (() => {
   // One login per page. Never silently retarget pending writes when another
   // tab changes the cookie. A new account gets a new page and upload queue.
   let account;
+  // A state refresh may replace the row underneath the pointer. Finish
+  // the gesture on the original screen before presenting a new snapshot.
+  let gesture;
+  function finishGesture() {
+    const current = gesture;
+    gesture = null;
+    if (current) setTimeout(current.release, 0);
+  }
+  window.addEventListener('pointerdown', e => {
+    if (!e.isPrimary || e.button !== 0) return;
+    finishGesture();
+    if (!e.target.closest('button, a, [data-node], .task-row') || e.target.closest('select')) return;
+    let release;
+    const done = new Promise(resolve => { release = resolve });
+    gesture = {done, release};
+  }, true);
+  for (const name of ['pointerup', 'pointercancel', 'blur']) {
+    window.addEventListener(name, finishGesture, name !== 'blur');
+  }
+  document.addEventListener('visibilitychange', finishGesture);
 
   async function request(url, body, replay = false) {
     const headers = {'X-Drive': '1'};
@@ -79,6 +99,7 @@ const {request, send, ClientMixin} = (() => {
       async readSnapshot(seq) {
         try {
           const data = await request('/api/state');
+          if (gesture) await gesture.done;
           if (seq !== this.readSequence) return this.latestRead;
           if (account && account !== data.user?.id) {
             endSession(this);
@@ -87,7 +108,7 @@ const {request, send, ClientMixin} = (() => {
           account = data.user?.id;
           this.s = data;
           this.loaded = true;
-          this.error = '';
+          this.readError = '';
           this.clock = Math.floor(Date.now() / 1000);
           if (!data.user) this.close();
           else {
@@ -98,13 +119,14 @@ const {request, send, ClientMixin} = (() => {
           return true;
         } catch (e) {
           if (seq !== this.readSequence) return this.latestRead;
-          this.error = e.message;
+          this.readError = e.unconfirmed ? '未能读取最新状态，请检查本机服务。' : e.message;
           return false;
         }
       },
       async login() {
         if (this.busy) return;
         this.busy = true;
+        this.error = '';
         try {
           const setup = this.s.setup;
           let uncertain;
@@ -129,23 +151,34 @@ const {request, send, ClientMixin} = (() => {
         finally { this.busy = false }
       },
       async logout() {
+        if (this.busy) return;
+        this.busy = true;
         try {
           await send({action: 'logout'});
           endSession(this);
         } catch (e) {
           if (e.unconfirmed) await this.refresh();
           this.fail(e);
-        }
+        } finally { this.busy = false }
       },
-      async run(payload, form) {
+      async run(payload, form, {quiet = false, label, detail, success} = {}) {
+        const {action, id} = payload;
+        const name = label || this.labels[action] || '操作';
+        const pending = {action, id, title: '正在' + name + '…', detail: detail ?? payload.name};
+        if (!quiet) this.actionsInProgress.push(pending);
         try {
           const result = await send(payload, form);
-          if (!await this.refresh()) throw Error('操作已提交，状态刷新失败。请先刷新核对结果。');
-          this.feedback((this.labels[payload.action] || '操作') + '已完成', payload.name || '');
+          if (!await this.refresh()) {
+            this.readError = name + '已提交，状态刷新失败。请先刷新核对结果。';
+            throw Error(this.readError);
+          }
+          if (!quiet) this.feedback(success || name + '已完成', pending.detail);
           return result;
         } catch (e) {
-          this.fail(e);
+          if (!quiet) this.fail(e);
           throw e;
+        } finally {
+          if (!quiet) this.actionsInProgress.splice(this.actionsInProgress.indexOf(pending), 1);
         }
       }
     }

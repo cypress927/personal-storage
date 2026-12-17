@@ -44,6 +44,7 @@ pub fn routes() -> Router<App> {
                 "photo-admin.css",
                 "spaces.css",
                 "photos.css",
+                "feedback.css",
             ),
         )
         .route(
@@ -53,6 +54,7 @@ pub fn routes() -> Router<App> {
                 "\n;\n",
                 "hash.js",
                 "client.js",
+                "feedback.js",
                 "selection.js",
                 "uploads.js",
                 "intake.js",

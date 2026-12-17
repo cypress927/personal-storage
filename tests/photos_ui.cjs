@@ -93,6 +93,44 @@ module.exports = async ({page,btn,nav,dialog,url,shot})=>{
   await choose("编辑相册");
   await label("封面照片").selectOption({index:1});
   await submit("保存");
+  // Slow originals must not disappear on the slideshow timer. A failed read
+  // stays on the same photo, and a late error from it cannot affect the next.
+  const original=/\/api\/download\?version=\d+&preview=1$/;
+  let release;
+  const stalled=new Promise(resolve=>{release=resolve});
+  const hold=async route=>{await stalled;await route.abort()};
+  await page.route(original,hold,{times:1});
+  try{
+    await choose("查看照片 "+first);
+    await dialog.getByText("正在加载图片…",{exact:true}).waitFor();
+    await btn("幻灯片",dialog).click();
+    await btn("暂停",dialog).waitFor();
+    assert.equal(await dialog.locator(".ph-countdown").count(),0);
+    release();
+    await btn("重试预览",dialog).waitFor();
+    assert(await btn("幻灯片",dialog).isDisabled());
+    await resize(320,240);
+    await reachable(btn("重试预览",dialog));
+    await btn("重试预览",dialog).click();
+    const picture=dialog.getByRole("img",{name:first,exact:true});
+    await picture.waitFor();
+    const stale=await picture.elementHandle();
+    await btn("幻灯片",dialog).click();
+    await dialog.locator(".ph-countdown").waitFor({state:"attached"});
+    await btn("暂停",dialog).click();
+    await btn("下张",dialog).click();
+    await dialog.getByRole("img",{name:second,exact:true}).waitFor();
+    await stale.evaluate(img=>img.dispatchEvent(new Event("error")));
+    await stale.dispose();
+    await frames();
+    assert.equal(await btn("重试预览",dialog).count(),0);
+    assert(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+    await submit("关闭");
+  }finally{
+    release();
+    await page.unroute(original,hold);
+    await resize(1440,900);
+  }
   await choose("照片详情 "+first);
   await label("拍摄时间").fill("2024-03-04T11:00");
   await label("地点名称").fill("西湖");
@@ -201,6 +239,9 @@ module.exports = async ({page,btn,nav,dialog,url,shot})=>{
   await btn("查看照片 "+live,wall).waitFor();
   assert(await label("选择照片 "+live,wall).isChecked());
   await choose("照片详情 "+live);
+  await dialog.getByText(/浏览器无法播放实况视频/).waitFor();
+  await reachable(btn("重试加载视频",dialog));
+  await btn("重试加载视频",dialog).click();
   await dialog.getByText(/浏览器无法播放实况视频/).waitFor();
   await reachable(dialog.getByRole("link",{name:/下载实况视频/}));
   await reachable(btn("打包原图和视频",dialog));

@@ -10,6 +10,20 @@
 .browser .toolbar {flex-wrap:wrap;max-height:28vh;overflow:auto}
 .browser .toolbar .actions {flex-wrap:wrap;overflow:visible;flex:1 1 12rem;min-width:0}
 .browser .toolbar .actions > * {white-space:normal;max-width:100%;overflow-wrap:anywhere}
+/* Selecting an item swaps the available commands. Keep desktop click
+   targets on the same row even when the commands need several lines. */
+@media(min-width:761px){
+  .browser .toolbar {height:64px;min-height:64px;overflow:auto;align-content:center;align-content:safe center}
+  @container browser (max-width:880px){
+    .browser .toolbar {height:94px}
+  }
+  @container browser (max-width:545px){
+    .browser .toolbar {height:132px}
+  }
+  @container browser (max-width:400px){
+    .browser .toolbar {height:168px}
+  }
+}
 .browser .scope {max-height:26vh;overflow:auto}
 @media(max-width:760px),(max-height:560px){
   .browser .scope {max-height:none;overflow:visible}

@@ -21,6 +21,26 @@ module.exports=async ({page,btn,nav,dialog,url,shot})=>{
   await choose(btn("上传"),pair);
   await btn("开始上传 2 项",dialog).click();
   await page.locator(".filename",{hasText:pair[1].name}).waitFor();
+  // Both clicks of a desktop double-click must land on the same item.
+  await page.locator('button[title="网格"]').click();
+  const tile = page.locator(".tile",{hasText:pair[1].name});
+  await tile.waitFor();
+  const initialSize = page.viewportSize();
+  for(const width of [1440,1024,800]){
+    await page.setViewportSize({width,height:740});
+    const before=await tile.boundingBox();
+    await tile.click();
+    await page.locator(".details h3",{hasText:pair[1].name}).waitFor();
+    assert.deepEqual(await tile.boundingBox(),before,"打开详情时移动了网格项目 "+width);
+    await btn("关闭详情").click();
+  }
+  await tile.dblclick();
+  await dialog.locator("pre").waitFor();
+  await btn("关闭",dialog).click();
+  await btn("关闭详情").click();
+  await page.setViewportSize(initialSize);
+  await page.locator('button[title="列表"]').click();
+  await page.locator(".filename",{hasText:pair[1].name}).waitFor();
   await choose(btn("上传"),pair);
   await dialog.getByText("没有新增或变化的文件。").waitFor();
   await btn("关闭",dialog).last().click();

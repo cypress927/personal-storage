@@ -106,14 +106,82 @@
       </div>`
   };
 
+  // Face boxes use the original bitmap. Selecting a face changes the form,
+  // but must not reload its image or move the other targets.
+  const Portrait = {
+    props:['src','item','selected'], emits:['select'],
+    data:()=>({state:'loading'}),
+    template:`
+      <div class="ph-portrait-stage">
+        <div v-if="state==='failed'" class="actions">
+          <p role="alert">浏览器无法显示这张照片，仍可手动标记人物。</p>
+          <button type="button" @click="state='loading'">重试预览</button>
+        </div>
+        <template v-else>
+          <small v-if="state==='loading'" role="status"><span class="wait-icon" aria-hidden="true"></span>正在加载图片…</small>
+          <div class="ph-portrait" v-show="state==='ready'">
+            <img :src="src" :alt="item.name" @load="state='ready'" @error="state='failed'">
+            <template v-for="(face,i) in item.photo.faces" :key="face.id">
+              <button type="button" v-if="face.box?.length===4" :class="{current:face.id===selected}"
+                :style="{left:face.box[0]*100+'%',top:face.box[1]*100+'%',width:face.box[2]*100+'%',height:face.box[3]*100+'%'}"
+                :aria-label="'人脸区域 '+(i+1)" @click="$emit('select',face)">{{i+1}}</button>
+            </template>
+          </div>
+        </template>
+      </div>`
+  };
+  // A video belongs to a single version. Unmounting it when switching photos
+  // stops both playback and buffering, including any queued media events.
+  const LiveVideo = {
+    props:['src'], emits:['play'],
+    data:()=>({state:'loading'}),
+    computed:{
+      waiting(){return ['loading','buffering'].includes(this.state)},
+      status(){
+        return {loading:'正在加载实况视频…',ready:'实况视频已就绪',buffering:'正在缓冲实况视频…',
+          playing:'正在播放实况视频',paused:'实况视频已暂停',ended:'实况视频已播完'}[this.state]
+      }
+    },
+    beforeUnmount(){
+      const video=this.$refs.video;
+      if(!video)return;
+      video.pause();
+      video.removeAttribute('src');
+      video.load()
+    },
+    methods:{
+      pause(){this.$refs.video?.pause()},
+      update(event,state){
+        const video=this.$refs.video;
+        if(video!==event.target||this.state==='failed')return;
+        if(state==='ready'&&!video.paused||state==='buffering'&&video.paused)return;
+        if(event.type==='play')this.$emit('play');
+        this.state=state
+      }
+    },
+    template:`
+      <div class="ph-live-panel">
+        <div v-if="state==='failed'" class="ph-live-error">
+          <p role="alert">浏览器无法播放实况视频。请重试，或下载原件在本机查看。</p>
+          <button type="button" @click="state='loading'">重试加载视频</button>
+        </div>
+        <template v-else>
+          <video ref="video" controls playsinline preload="metadata" :src="src"
+            @loadedmetadata="update($event,'ready')" @play="update($event,'buffering')"
+            @waiting="update($event,'buffering')" @playing="update($event,'playing')"
+            @pause="update($event,'paused')" @ended="update($event,'ended')" @error="update($event,'failed')"></video>
+          <small role="status"><span v-if="waiting" class="wait-icon" aria-hidden="true"></span>{{status}}</small>
+        </template>
+      </div>`
+  };
   window.PhotoLibrary = {
     props:{drive:{type:Object,required:true}},
-    components:{LocalMap,SearchImage:window.SearchImage},
+    components:{LocalMap,Portrait,LiveVideo,SearchImage:window.SearchImage},
     data:()=>({
       tabs,titles,tab:'all',albumId:0,personId:0,scene:'',showHidden:false,
       area:initialMap(), unit:'month', field:'taken',oldest:false,year:'',
       mode:'',form:{},problem:'',busy:false,playing:false,timer:0,expanded:false,
-      badImage:false,badVideo:false
+      imageState:'loading',slideMs:4200,downloadNotice:''
     }),
     computed:{
       d(){return this.drive},
@@ -184,6 +252,7 @@
       allChecked(){return this.visible.length>0&&this.visible.every(n=>this.d.selectedIds.has(n.id))},
       item(){const n=this.d.map[this.form.id];return n?.parent===-1&&!n.trash?n:null},
       hit(){return window.validPreviewHit(this.d,this.item,this.form.hit)},
+      slide(){return this.playing&&this.imageState==='ready'&&this.item?.current},
       metaChanged(){
         if(this.mode!=='meta'||!this.item)return false;
         const p=this.item.photo,f=this.form;
@@ -207,6 +276,15 @@
     },
     watch:{
       visible(rows){this.d.keepVisible(rows)},
+      'item.current'(){
+        this.imageState='loading';this.downloadNotice='';
+        if(!this.item)this.pause()
+      },
+      // Each slide gets its full reading time after the image is visible.
+      slide(version){
+        clearTimeout(this.timer);
+        if(version)this.timer=setTimeout(()=>this.step(1),this.slideMs)
+      },
       'drive.photoFocus':{immediate:true,handler(id){
         if(id)this.$nextTick(()=>this.focusPhoto(id))
       }}
@@ -296,7 +374,7 @@
         if(this.busy)return;
         this.pause();
         this.expanded=false;this.problem='';this.mode=mode;this.form=form;
-        this.badVideo=false;this.badImage=false;
+        this.imageState='loading';this.downloadNotice='';
         this.$nextTick(()=>{if(this.mode)openDriveDialog(this.$refs.box)})
       },
       close(){
@@ -336,29 +414,28 @@
         this.open('view',{id:n.id,ids:ids.includes(n.id)?ids:[n.id],hit});
         if(play)this.play()
       },
-      suspend(){if(document.hidden)this.pause()},
+      suspend(){if(document.hidden){this.pause();this.$refs.live?.pause()}},
       pause(){clearTimeout(this.timer);this.playing=false},
-      play(){
-        this.playing=true;
-        clearTimeout(this.timer);
-        this.timer=setTimeout(()=>{if(this.playing)this.step(1)},4200)
-      },
+      play(){this.$refs.live?.pause();this.playing=true},
       step(dir) {
         const ids=this.form.ids.filter(id=>this.d.map[id]&&!this.d.map[id].trash&&this.d.map[id].parent===-1);
+        this.form.ids=ids;
         if(ids.length<2){this.pause();return}
-        this.badImage=false;this.badVideo=false;
-        this.form.id=ids[(ids.indexOf(this.form.id)+dir+ids.length)%ids.length];
-        if(this.playing)this.play()
+        this.form.id=ids[(ids.indexOf(this.form.id)+dir+ids.length)%ids.length]
       },
       key(e){
-        if(this.mode!=='view'||e.target.tagName==='VIDEO')return;
+        if(this.mode!=='view'||!this.item||e.target.tagName==='VIDEO')return;
         if(['ArrowLeft','ArrowRight'].includes(e.key)){e.preventDefault();this.step(e.key==='ArrowLeft'?-1:1)}
+      },
+      download(kind){
+        this.pause();
+        this.downloadNotice=kind;
+        this.d.feedback('已请求下载'+kind,kind==='原图'?this.item.name:this.item.live.name)
       },
       withItem(op) {
         const n=this.item;
         this.close();this.d.selection=[n.id];
         if(op==='bundle')this.d.bundle();
-        else if(op==='preview')this.d.portablePreview(n);
         else this.d.open(op,n)
       },
       payload(){
@@ -611,10 +688,9 @@
           </section>
         </template>
       </div>
-      <div class="feedback" role="status" :class="{error:!!d.error}">
-        <ic :n="d.error?'CircleAlert':'CircleCheck'"></ic><strong>{{d.error||d.notice||'照片保存在本机'}}</strong>
-        <span v-if="!d.error">{{d.detail}}</span><button class="link" @click="d.go('tasks')">查看记录</button>
-      </div>
+      <drive-feedback :drive="d" idle="照片保存在本机">
+        <button class="link" @click="d.go('tasks')">查看记录</button>
+      </drive-feedback>
       <dialog ref="box" class="ph-dialog" :class="{'ph-preview':mode==='view','ph-expanded':expanded}" aria-labelledby="ph-title"
           @cancel.prevent="close" @keydown="key">
         <form v-if="mode" @submit.prevent="save">
@@ -628,25 +704,24 @@
           <template v-else-if="mode==='view'">
             <div class="actions ph-player">
               <button type="button" :disabled="form.ids.length<2" @click="step(-1)"><ic n="ChevronLeft"></ic>上张</button>
-              <span>{{form.ids.indexOf(form.id)+1}} / {{form.ids.length}}</span>
+              <span role="status">{{form.ids.indexOf(form.id)+1}} / {{form.ids.length}}</span>
               <button type="button" :disabled="form.ids.length<2" @click="step(1)">下张<ic n="ChevronRight"></ic></button>
-              <button type="button" :disabled="form.ids.length<2" @click="playing?pause():play()">
+              <button type="button" class="ph-slideshow" :class="{soft:playing}"
+                :disabled="form.ids.length<2||imageState==='failed'" @click="playing?pause():play()">
                 <ic :n="playing?'Pause':'Play'"></ic>{{playing?'暂停':'幻灯片'}}
+                <span v-if="slide" :key="slide" class="ph-countdown" :style="{animationDuration:slideMs+'ms'}" aria-hidden="true"></span>
               </button>
               <button type="button" @click="expanded=!expanded">{{expanded?'退出全屏':'全屏'}}</button>
             </div>
-            <search-image v-if="hit&&!badImage" preview photo :key="item.current" :hit="hit"
-              :src="d.url(item.current,true)" :alt="item.name" @error="badImage=true;pause()" @interact="pause"></search-image>
-            <div v-else class="ph-frame">
-              <span v-if="badImage">浏览器无法预览此格式，请下载原图。</span>
-              <img v-else :key="item.current" :src="d.url(item.current,true)" :alt="item.name" @error="badImage=true;pause()">
-            </div>
+            <search-image preview photo :key="item.current" :hit="hit"
+              :src="d.url(item.current,true)" :alt="item.name" @ready="imageState='ready'"
+              @error="imageState='failed';pause()" @interact="pause"></search-image>
             <strong>{{item.name}}</strong>
             <div class="actions">
               <button type="button" @click="editPhoto(item)">照片详情</button>
-              <button type="button" v-if="!badImage&&!hit" @click="withItem('preview')">缩放与旋转</button>
-              <a class="btn" :href="d.url(item.current)" download @click="d.feedback('已请求下载原图',item.name)">下载原图</a>
+              <a class="btn" :href="d.url(item.current)" download @click="download('原图')">下载原图</a>
               <button type="button" @click="editFaces(item)">标记与纠正人物</button>
+              <small v-if="downloadNotice==='原图'" role="status">已请求下载原图，请在浏览器中查看。</small>
             </div>
           </template>
           <template v-else-if="mode==='meta'">
@@ -667,7 +742,8 @@
               <button type="button" :disabled="busy||metaChanged" @click="withItem('description')">{{item.description?'编辑描述':'添加描述'}}</button>
               <button type="button" :disabled="busy||metaChanged" @click="withItem('tags')">{{item.tags?'编辑标签':'添加标签'}}</button>
               <button type="button" :disabled="busy||metaChanged" @click="editFaces(item)">标记与纠正人物</button>
-              <a class="btn" :href="d.url(item.current)" download @click="d.feedback('已请求下载原图',item.name)">下载原图</a>
+              <a class="btn" :href="d.url(item.current)" download @click="download('原图')">下载原图</a>
+              <small v-if="downloadNotice==='原图'" role="status">已请求下载原图，请在浏览器中查看。</small>
             </div>
             <p v-if="item.description">{{item.description}}</p>
             <p v-if="item.tags">标签 · {{item.tags}}</p>
@@ -690,15 +766,8 @@
             <small>拍摄时间和位置仅修改照片库记录。原图下载或分享仍可能包含原始 GPS 信息。</small>
           </template>
           <template v-else-if="mode==='faces'">
-            <div class="ph-portrait" v-if="!badImage">
-              <img :src="d.url(item.current,true)" :alt="item.name" @error="badImage=true">
-              <template v-for="(face,i) in item.photo.faces" :key="face.id">
-                <button type="button" v-if="face.box?.length===4" :class="{current:face.id===form.face}"
-                  :style="{left:face.box[0]*100+'%',top:face.box[1]*100+'%',width:face.box[2]*100+'%',height:face.box[3]*100+'%'}"
-                  :aria-label="'人脸区域 '+(i+1)" @click="editFaces(item,face)">{{i+1}}</button>
-              </template>
-            </div>
-            <p v-else>浏览器无法显示这张照片，仍可手动标记人物。</p>
+            <portrait :key="item.current" :item="item" :src="d.url(item.current,true)" :selected="form.face"
+              @select="editFaces(item,$event)"></portrait>
             <div class="actions">
               <button type="button" v-for="(face,i) in item.photo.faces" :key="face.id" :class="{soft:form.face===face.id}"
                 @click="editFaces(item,face)">{{i+1}} · {{face.ignored?'已忽略':personName(people.find(p=>p.id===face.person))}}</button>
@@ -766,12 +835,11 @@
           </template>
           <template v-if="item?.live&&['view','meta'].includes(mode)">
             <h3>实况照片 · {{item.live.name}}</h3>
-            <video v-if="!badVideo" :key="item.live.version" controls playsinline preload="metadata" :src="d.url(item.live.version,true)"
-                @play="pause" @error="badVideo=true"></video>
-            <p v-else>浏览器无法播放实况视频，可下载到本机查看。</p>
+            <live-video ref="live" :key="item.live.version" :src="d.url(item.live.version,true)" @play="pause"></live-video>
             <div class="actions">
-              <a class="btn" :href="d.url(item.live.version)" download @click="d.feedback('已请求下载实况视频',item.live.name)">下载实况视频 · {{d.bytes(item.live.size)}}</a>
+              <a class="btn" :href="d.url(item.live.version)" download @click="download('实况视频')">下载实况视频 · {{d.bytes(item.live.size)}}</a>
               <button type="button" :disabled="busy||metaChanged" @click="withItem('bundle')">打包原图和视频</button>
+              <small v-if="downloadNotice==='实况视频'" role="status">已请求下载实况视频，请在浏览器中查看。</small>
             </div>
           </template>
           <p v-if="problem" class="error" role="alert" ref="problem">{{problem}}</p>

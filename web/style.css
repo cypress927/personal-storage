@@ -289,6 +289,9 @@ body:has(dialog[open]) { overflow: hidden }
   grid-template-rows: minmax(0, 1fr);
 }
 .workspace.wide { grid-template-columns: minmax(0, 1fr) }
+.overview { padding: var(--pad); overflow: auto; align-self: start; max-height: 100% }
+.overview-title { display: flex; align-items: center; gap: 12px; padding: 14px; border-radius: 10px; color: var(--deep); background: var(--mint) }
+.overview p { font-size: .93rem }
 .page-scroll { min-height: 136px; flex: 1 1 0; overflow: auto; scrollbar-width: thin; scroll-padding-bottom: 18px }
 .page-scroll > .card + .card { margin-top: var(--gap) }
 
@@ -364,8 +367,6 @@ body:has(dialog[open]) { overflow: hidden }
   background: #f7fbfa; padding: 0 var(--pad); color: var(--text); font-size: .93rem;
   border-top: 1px solid var(--line); border-radius: 0;
 }
-.feedback > svg, .feedback > strong { color: var(--teal); flex: none }
-.feedback > span { min-width: 0; max-height: 3.1em; overflow-y: auto; scrollbar-width: thin }
 .feedback > button { flex: none; margin-left: auto }
 .feedback.error { background: var(--rose) }
 .feedback.error :is(strong, svg) { color: var(--red) }
@@ -495,7 +496,7 @@ dialog pre { background: var(--bg); padding: 14px; border-radius: 9px; overflow:
   .breadcrumbs button { font-size: 1rem }
   .breadcrumbs small { font-size: .85rem }
   .workspace { grid-template-columns: minmax(0, 1fr) }
-  .workspace > .details { display: none }
+  .workspace > :is(.details,.overview) { display: none }
   .workspace > .details.open {
     display: block; position: absolute; z-index: 2; inset: 0; border: 0; border-radius: 0;
     padding: 18px 20px;
@@ -616,12 +617,10 @@ dialog pre { background: var(--bg); padding: 14px; border-radius: 9px; overflow:
   .browser > .feedback { border-radius: 0 0 var(--radius) var(--radius) }
   .file-table th, .admin-tabs { position: static }
   .main .feedback { height: auto; min-height: 48px; padding-block: 6px }
-  .main .feedback :is(strong,span) { white-space: normal; max-height: none; overflow: visible }
 }
 @media (min-height: 360px) and (max-height: 540px) {
   .main { scroll-padding-bottom: 64px }
   .main .feedback { position: sticky; bottom: 0; z-index: 1 }
-  .main .feedback :is(strong,span) { max-height: 46px; overflow: auto }
 }
 @media (max-height: 540px) and (min-width: 761px) {
   .workspace > .details {

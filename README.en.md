@@ -58,6 +58,9 @@ On short screens or at high zoom, scroll through the toolbar, file list and stat
 | Update a file | Choose **Upload new version** (上传新版本) in file details. Download, restore or delete previous versions. Restoring keeps the current version in history. Share links stay pinned to the version originally shared. |
 | Control sharing | In **Manage shares**, set an access code and expiration, or pause, resume or revoke a link. Moving a member to Trash immediately revokes the link. Restoring the file leaves that link revoked. |
 | Reset preferences | **Settings** (个人设置) controls the file view and recent activity. You can clear recent items or reset preferences. |
+| Reduce motion | **Settings → Interface motion** (个人设置 → 界面动效) follows your system by default. Choose **Reduce motion** (减少动态效果) to keep text and icons without animations. Search for `界面动效` to jump to this control. |
+| Keep file positions stable | Desktop views reserve room for details. Turn off **Auto-show details** (自动显示详情栏) in Settings to use the full width. You can still open details from **More** (更多 → 查看详情). |
+| Restore site defaults | **Admin → System settings → Restore defaults** (管理员 → 系统设置 → 恢复默认值) fills in a draft. Review and confirm to apply changes, or discard the draft with **Undo changes** (撤销修改). |
 | Manage accounts | **Admin → Accounts and quotas** (管理员 → 账号与配额) lets you change quotas, reset passwords and enable or disable accounts. Disabling ends sessions and revokes shares. To delete an account, disable it and confirm its name. The owner account cannot be deleted. |
 
 Preview support for images, audio, video, PDFs and text depends on your browser. Browser folder uploads rely on relative paths and skip empty folders. ZIP downloads preserve empty folders already in the drive. Your browser manages local downloads and exported copies.

@@ -20,8 +20,9 @@ dialog.portable-preview { width:min(1050px,94vw) }
 .portable-content details summary { cursor:pointer; color:var(--deep) }
 .portable-content label { display:flex; gap:9px; align-items:center; margin:0 }
 .portable-content label input[type=number] { width:5.8em }
-.portable-view iframe, .portable-canvas, .portable-text { width:100%; height:56vh; height:56dvh; border:1px solid var(--line); border-radius:10px; background:#f5f8f9; margin:0 }
-.portable-view video { width:100%; max-height:55vh; background:#142d38; border-radius:9px }
+.portable-view iframe, .portable-canvas, .portable-text, .portable-reading { width:100%; height:56vh; height:56dvh; border:1px solid var(--line); border-radius:10px; background:#f5f8f9; margin:0 }
+.portable-reading { display:flex; flex-direction:column; align-items:center; justify-content:safe center; gap:10px; overflow:auto; padding:12px }
+.portable-view video { width:100%; height:55dvh; background:#142d38; border-radius:9px }
 .portable-view audio { width:100%; margin:20px 0 }
 .portable-text { overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.8; font:inherit; padding:16px }
 .portable-text .text-current { color:#044c42; background:#9bfae7; outline:2px solid var(--teal) }
@@ -34,6 +35,8 @@ dialog.portable-preview { width:min(1050px,94vw) }
 .portable-list .portable-line { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:11px 4px }
 .portable-list .portable-line + .portable-line { border-top:1px solid var(--line) }
 .portable-line small { flex:none; display:block }
+.part-request { min-width:3em; margin-left:auto; color:var(--deep) }
+.portable footer .original-request { flex:1 1 15em; min-width:0; min-height:1lh; color:var(--deep) }
 .portable-import { max-height:26vh; min-height:80px }
 .portable-import label { flex:1; min-width:0 }
 .portable-import input:not([type=checkbox]) { width:42%; flex:none }
@@ -44,5 +47,5 @@ dialog.portable-preview { width:min(1050px,94vw) }
  .portable-import input:not([type=checkbox]){width:100%}
  .portable-view .actions {gap:6px}
  .portable-view .actions button{padding-inline:7px}
- .portable-canvas,.portable-view iframe,.portable-text{height:46dvh}
+ .portable-canvas,.portable-view iframe,.portable-text,.portable-reading{height:46dvh}
 }

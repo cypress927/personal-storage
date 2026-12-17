@@ -102,7 +102,7 @@
         <p class="notice" v-if="drive.photoMissing.length">等待安装或修复{{drive.photoMissing.map(k=>packs[k]).join('、')}}。请联系本机管理员。</p>
         <div class="actions">
           <button v-if="drive.user.admin" @click="drive.openSetting({section:'照片索引'})">照片索引</button>
-          <button @click="drive.refresh()">刷新分析状态</button>
+          <button :disabled="drive.refreshing" @click="drive.refreshNow()">{{drive.refreshing?'正在刷新…':'刷新分析状态'}}</button>
         </div>
       </section>`
   };

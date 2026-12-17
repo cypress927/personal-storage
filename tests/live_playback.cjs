@@ -81,6 +81,7 @@ module.exports=async ({page,btn,nav,dialog})=>{
   });
   assert.deepEqual([played.width,played.height],[192,144]);
   assert(played.time>0.5&&played.frames>=2&&played.change>120,JSON.stringify(played));
+  await dialog.getByText("实况视频已播完",{exact:true}).waitFor();
   const href=await dialog.getByRole("link",{name:/下载实况视频/}).getAttribute("href");
   const downloaded=await page.request.get(new URL(href,page.url()).href);
   assert(downloaded.ok());

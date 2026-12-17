@@ -1,0 +1,65 @@
+/* Reserve a stable slot for status. Long results and file names share one
+   scroll area, independent of the action on the right. */
+.feedback-result {
+  display: flex; flex: 1; min-width: 0; max-height: 100%;
+  align-items: center; gap: 10px; color: var(--deep);
+}
+.feedback-text {
+  min-width: 0; max-height: min(3.1em, 100%); overflow: auto;
+  scrollbar-width: thin; overflow-wrap: anywhere;
+}
+.feedback-text span { color: var(--text); margin-inline-start: .65em }
+.feedback.error .feedback-result { color: var(--red) }
+.feedback.waiting { background: #edf5fc }
+.feedback.waiting .feedback-result { color: #285f92 }
+.feedback button.link { max-width: 42% }
+.wait-icon {
+  display: inline-block; vertical-align: -.1em; flex: none; width: 1em; height: 1em;
+  border: .14em solid currentColor; border-inline-end-color: transparent; border-radius: 50%;
+}
+.feedback .wait-icon { width: 18px; height: 18px; margin: 1px }
+@media (max-height:540px) {
+  .feedback .feedback-text { max-height: 3.1em }
+}
+@media (max-height:359px) {
+  .feedback .feedback-text { max-height: none; overflow: visible }
+}
+
+/* Press and focus survive reduced motion. No geometry changes, pointer
+   overlays, artificial delay, or transition handlers required for actions. */
+:where(button:not(:disabled), a[href], summary, [data-node], th[aria-sort]):active {
+  filter: brightness(.85);
+}
+button, .tile { -webkit-user-select: none; user-select: none }
+.setting-target:focus-within, .setting-target:focus {
+  outline: 2px solid var(--teal); outline-offset: 3px; border-radius: 5px;
+}
+@keyframes drive-turn { to { transform: rotate(1turn) } }
+@keyframes drive-surface { from { opacity: .78 } to { opacity: 1 } }
+@keyframes drive-result { from { opacity: .45; scale: .72 } to { opacity: 1; scale: 1 } }
+@keyframes drive-selection { from { box-shadow: inset 0 0 0 2px #087f7080 } to { box-shadow: inset 0 0 0 2px transparent } }
+@media (prefers-reduced-motion: no-preference) {
+  #drive:not([data-motion=reduce]) {
+    .wait-icon, button[aria-busy=true] > .icon { animation: drive-turn .85s linear infinite }
+    dialog[open] > :first-child, dialog[open]::backdrop, .details, .feedback-text,
+    .page-scroll, .browser > .scroll, [role=alert] { animation: drive-surface .16s ease-out }
+    .feedback-result > .icon, .gold.icon { animation: drive-result .23s ease-out }
+    .tile.selected { animation: drive-selection .38s ease-out }
+    :where(button, .tile, .file-table tr, .feedback, .nav-item) {
+      transition: background-color .14s, color .14s, border-color .14s;
+    }
+    .meter i, progress::-webkit-progress-value { transition: width .18s ease-out }
+  }
+}
+
+/* The same amount of space is reserved before and after submission. */
+button.stable-action {display:inline-grid;grid-template-columns:minmax(0,1fr);gap:0}
+.stable-action > span {grid-area:1/1;display:flex;align-items:center;justify-content:center;gap:7px}
+.stable-action > span > span {width:1em;flex:none}
+.stable-action > [aria-hidden=true] {visibility:hidden}
+button:disabled:has(.wait-icon),button[aria-busy=true]:disabled {opacity:1;cursor:progress}
+.action-fields {display:contents}
+.detail-feedback {display:none}
+@media (max-width:760px) {
+  .details.open .detail-feedback {display:flex;margin-bottom:12px}
+}

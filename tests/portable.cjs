@@ -52,6 +52,11 @@ module.exports=async({page,url})=>{
   const image=await upload("旋转测试.png",Buffer.from(
     "89504e470d0a1a0a0000000d4948445200000001000000010804000000b51c0c02"+
     "0000000b4944415478da6364f80f00010501012718e3660000000049454e44ae426082","hex"));
+  // One second of silence in an 8 kHz mono PCM WAV.
+  const audio=await upload("播放设置.wav",Buffer.concat([
+    Buffer.from("52494646641f000057415645666d74201000000001000100401f0000401f00000100080064617461401f0000","hex"),
+    Buffer.alloc(8000,128)
+  ]));
   const selected=[current,big].map(({id,rev})=>({id,rev}));
   await post("/api/portable/export",{items:[old],versions:"all"},409);
   const historyRequest={key:randomUUID(),items:selected,versions:"history"};
@@ -95,19 +100,68 @@ module.exports=async({page,url})=>{
     await page.locator(".filename",{hasText:name}).first().dblclick();
     await dialog.waitFor();
   };
-  await openPreview(current.name);
+  // Keep a real request pending so the intermediate state is observable
+  // even on fast machines. The second attempt must still use this version.
+  async function interruptPreview(match, open, status) {
+    let fail;
+    const pending=new Promise(resolve=>{fail=resolve});
+    await page.route(match,async route=>{await pending;await route.abort()},{times:1});
+    try {
+      await open();
+      await dialog.getByRole("status").filter({hasText:status}).waitFor();
+      assert(await btn("关闭").isEnabled());
+    } finally {fail()}
+    await btn("重试预览").click();
+  }
+  await interruptPreview("**/api/portable/preview",()=>openPreview(current.name),"正在读取预览");
   await dialog.locator("pre").waitFor();
   assert.equal(await dialog.locator("pre").textContent(),text.toString());
   assert.equal(await dialog.locator("pre em").count(),0);
   await btn("关闭").click();
-  await openPreview(image.name);
+  // Keyboard opening bypasses the details thumbnail's network request.
+  await interruptPreview(u=>u.pathname==="/api/download"&&u.searchParams.get("version")===String(image.current),
+    ()=>page.locator('[data-node="'+image.id+'"]').press("Enter"),"正在加载图片");
   await btn("右转").click();
   await btn("放大").click();
   await page.waitForFunction(()=>document.querySelector(".portable-canvas img")?.style.transform.includes("90deg"));
   await dialog.getByText("125%").waitFor();
+  const requestDownload=async link=>{
+    const [item]=await Promise.all([page.waitForEvent("download"),link.click()]);
+    assert.equal(await item.failure(),null);
+    await item.delete();
+  };
+  await requestDownload(dialog.getByRole("link",{name:"下载原件"}));
+  await dialog.getByRole("status").filter({hasText:"已请求下载"}).waitFor();
   await btn("关闭").click();
   await openPreview(archive.name);
   await dialog.getByText("manifest.json",{exact:true}).waitFor();
+  await btn("关闭").click();
+
+  await openPreview(audio.name);
+  await page.waitForFunction(()=>document.querySelector("dialog.portable audio")?.readyState>=1);
+  const playback=dialog.getByRole("checkbox",{name:"记录播放进度"});
+  const previous=await playback.isChecked();
+  let finish;
+  const waiting=new Promise(resolve=>{finish=resolve});
+  const rejectSetting=async route=>{
+    const body=route.request().postDataJSON();
+    if(body.action!=="prefs"||!!body.prefs.playback===previous)return route.continue();
+    await waiting;
+    await route.fulfill({status:409,json:{error:"播放设置未保存"}});
+  };
+  await page.route("**/api/action",rejectSetting);
+  try {
+    await playback.click();
+    await dialog.getByRole("status").filter({hasText:"正在保存"}).waitFor();
+    assert(await playback.isDisabled());
+    finish();
+    await dialog.getByText("播放设置未保存",{exact:true}).waitFor();
+  } finally {
+    finish();
+    await page.unroute("**/api/action",rejectSetting);
+  }
+  assert.equal(await playback.isChecked(),previous);
+  assert(await playback.isEnabled());
   await btn("关闭").click();
 
   await page.reload();
@@ -118,6 +172,9 @@ module.exports=async({page,url})=>{
   await btn("生成导出包").click();
   const parts=dialog.locator(".portable-list a");
   await parts.nth(1).waitFor();
+  await requestDownload(parts.first());
+  await parts.first().getByText("已请求").waitFor();
+  assert.equal(await parts.nth(1).getByText("已请求").count(),0);
   const files=[];
   for(const part of await parts.all()){
     const response=await api.get(url+await part.getAttribute("href"));
@@ -160,5 +217,5 @@ module.exports=async({page,url})=>{
   assert.deepEqual(await (await api.get(url+"/api/download?version="+imported.current)).body(),text);
   assert.equal(after.nodes.length,before.nodes.length+1);
   assert.equal(after.nodes.find(f=>f.id===current.id).current,current.current);
-  console.log("浏览器验证通过：文本、图片、ZIP 预览，授权、版本范围、分卷、清单、损坏阻断及冲突导入");
+  console.log("浏览器验证通过：预览失败重试、播放设置回退、原件和分卷下载反馈、授权、版本范围、清单、损坏阻断及冲突导入");
 };

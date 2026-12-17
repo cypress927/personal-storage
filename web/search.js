@@ -146,7 +146,7 @@
   const SearchImage={
     components:{MatchControls:window.MatchControls},
     props:{src:String,alt:String,hit:Object,preview:Boolean,photo:Boolean},
-    emits:['error','interact'],
+    emits:['ready','error','interact'],
     data:()=>({natural:null,viewport:null,observer:null,zoom:1,rotation:0,hidden:false,index:0,failed:false}),
     computed:{
       boxes(){return this.hit?.boxes||[]},
@@ -163,11 +163,15 @@
     },
     watch:{
       layout(){if(this.preview&&this.zoom>1)this.center()},
+      src(){this.observer?.disconnect();this.natural=null;this.failed=false},
       hit(){this.index=0;this.hidden=false}
     },
     beforeUnmount(){this.observer?.disconnect()},
     methods:{
+      // A previous image may finish after the viewer moves on or closes.
+      // Only the mounted bitmap owns the loading state and slideshow clock.
       ready(e){
+        if(e.target!==this.$refs.image)return;
         this.natural=[e.target.naturalWidth,e.target.naturalHeight];
         const box=this.$refs.viewport;
         const measure=()=>{
@@ -177,7 +181,15 @@
         measure();
         this.observer?.disconnect();
         this.observer=Vue.markRaw(new ResizeObserver(measure));
-        this.observer.observe(box)
+        this.observer.observe(box);
+        this.$emit('ready')
+      },
+      loadError(e){
+        if(e.target!==this.$refs.image)return;
+        this.observer?.disconnect();
+        this.natural=null;
+        this.failed=true;
+        this.$emit('error')
       },
       position([x,y,w,h]){
         return {left:x*100+'%',top:y*100+'%',width:w*100+'%',height:h*100+'%'}
@@ -209,14 +221,14 @@
       }
     },
     template:`
-      <template v-if="preview&&!failed">
+      <template v-if="preview">
         <div class="actions match-zoom" @click="$emit('interact')">
-          <button type="button" @click="zoom=Math.max(0.25,zoom/1.25)" :disabled="zoom<=0.25">缩小</button>
+          <button type="button" @click="zoom=Math.max(0.25,zoom/1.25)" :disabled="!layout||zoom<=0.25">缩小</button>
           <span>{{Math.round(100*zoom)}}%</span>
-          <button type="button" @click="zoom=Math.min(8,zoom*1.25)" :disabled="zoom>=8">放大</button>
-          <button type="button" @click="rotation=(rotation+270)%360">左转</button>
-          <button type="button" @click="rotation=(rotation+90)%360">右转</button>
-          <button type="button" @click="rotation=0;zoom=1" class="link">适应窗口</button>
+          <button type="button" @click="zoom=Math.min(8,zoom*1.25)" :disabled="!layout||zoom>=8">放大</button>
+          <button type="button" :disabled="!layout" @click="rotation=(rotation+270)%360">左转</button>
+          <button type="button" :disabled="!layout" @click="rotation=(rotation+90)%360">右转</button>
+          <button type="button" :disabled="!layout" @click="rotation=0;zoom=1" class="link">适应窗口</button>
         </div>
         <match-controls v-if="boxes.length" :count="boxes.length" :index="index" :loading="!layout"
           :hidden="hidden" locate="定位放大" @click="$emit('interact')"
@@ -224,10 +236,17 @@
         <small v-else-if="hit&&!boxes.length" class="muted">图片文字已匹配，但暂无可靠的文字位置。{{hit.snippet}}</small>
       </template>
       <div ref="viewport" class="match-viewport" :class="{'portable-canvas':preview,'ph-frame':photo,'match-thumb':!preview}">
-        <span v-if="failed" role="status">{{preview?'图片加载失败，请下载原件后查看。':'无法预览'}}</span>
+        <span v-if="failed" class="image-state" role="status">
+          <template v-if="preview">
+            图片加载失败，可重试或下载{{photo?'原图':'原件'}}查看。
+            <button type="button" class="btn soft" @click="failed=false;$emit('interact')">重试预览</button>
+          </template>
+          <template v-else>无法预览</template>
+        </span>
         <div v-else class="match-frame" :style="layout?.frame">
-          <img :src="src" :alt="alt" :style="layout?.image||{visibility:'hidden'}" :loading="preview?'eager':'lazy'"
-            @load="ready" @error="failed=true;$emit('error')">
+          <span v-if="preview&&!layout" class="image-state" role="status"><span class="wait-icon" aria-hidden="true"></span>正在加载图片…</span>
+          <img ref="image" :key="src" :src="src" :alt="alt" :style="layout?.image||{visibility:'hidden'}" :loading="preview?'eager':'lazy'"
+            @load="ready" @error="loadError">
           <span v-if="layout&&boxes.length&&!hidden" class="ocr-layer" :style="layout.image" aria-hidden="true">
             <span v-for="(box,i) in boxes" :key="i" :style="position(box)" class="ocr-region"
               :class="{'ocr-current':preview&&index===i}"></span>

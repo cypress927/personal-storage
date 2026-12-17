@@ -54,12 +54,17 @@ const asBytes = n => {
   const i=Math.min(Math.floor(Math.log10(n)/3),5);
   return Number((n/1000**i).toFixed(2))+' '+['B','KB','MB','GB','TB','PB'][i];
 };
+const personalSettings = {
+  recents:'记录最近使用', recent:'清空最近使用', grid:'文件视图', details:'自动显示详情栏', reduceMotion:'界面动效',
+  uploadLimit:'上传限速', progress:'上传进度提示', shareReminders:'分享到期提醒', warnAt:'配额提醒',
+  playback:'记录播放进度', positions:'清空播放进度', export:'导出个人数据', password:'修改密码', reset:'重置偏好'
+};
 const app=Vue.createApp({
-  mixins:[ClientMixin,SelectionMixin,UploadsMixin,window.DriveSearch,window.LibraryMixin,window.CollectionsMixin,window.PortableMixin,window.SpacesMixin,window.PhotoQueueMixin],
+  mixins:[ClientMixin,FeedbackMixin,SelectionMixin,UploadsMixin,window.DriveSearch,window.LibraryMixin,window.CollectionsMixin,window.PortableMixin,window.SpacesMixin,window.PhotoQueueMixin],
   data:()=>({
     nav, labels, mobile:[nav[0],nav[6],nav[7],['more','Menu','更多']],
     page:'files',folder:0,busy:false,query:'',sortBy:'modified',
-    notice:'',detail:'',error:'',mode:'',modalError:'',target:null,form:{},category:0,
+    personalSettings,prefsWrite:null,mode:'',modalError:'',target:null,form:{},category:0,
     publicToken:location.hash.match(/^#share\/([a-zA-Z0-9_-]+)$/)?.[1]
   }),
   computed:{
@@ -72,18 +77,19 @@ const app=Vue.createApp({
       const q=this.query.trim().toLowerCase();
       if(!q||this.filter||this.spaceScope!=='all'||this.lifeScope!=='active'||this.scopeId)return [];
       const sections={
-        '个人设置':['记录最近使用','清空最近使用','文件视图','修改密码','重置偏好','播放进度','导出个人数据','上传限速','分享到期提醒','配额提醒','上传进度提示'],
-        '空间':['自动清理规则','容量趋势','按目录分析'],
+        '个人设置':Object.values(personalSettings),
+        '空间':['文件空间自动清理规则','照片空间自动清理规则','容量趋势','按目录分析'],
         '整理与查找':['常用位置','保存的视图','重复文件报告','相似图片'],
         '维护计划':['增量校验','定期巡检','计划备份','备份差异检查','恢复演练','升级检查','健康报告'],
-        '系统设置':['上传完成后自动保存','保留历史版本','文档内容搜索','图片文字搜索','新写入去重','保留上传断点','新链接默认有效期','访问范围'],
+        '系统设置':[...window.siteSettingTitles,'访问范围','恢复默认值'],
         '账号与配额':['添加账号','停用账号','删除账号','重置密码'],
         '存储维护':['检查与清理','整理已有重复内容','校验文件内容','重建文字索引','清除文字索引','删除旧实例副本'],
         '备份与迁移':['创建备份','删除备份','恢复','迁移'],
         '后台索引':['索引资源设置','暂停全部索引','并行处理','分析内存预算','失败后自动重试'],'概览':['安全停机'],'照片索引':['人脸','场景与物体','语义搜索','地理位置','缩略图','照片分析模型']
       };
       return Object.entries(sections).filter(([s])=>['个人设置','空间','整理与查找'].includes(s)||this.user.admin)
-        .flatMap(([s,entries])=>[s,...entries].filter(v=>v.includes(q)).map(v=>({section:s,title:v})));
+        .flatMap(([s,entries])=>[s,...entries].filter(v=>v.includes(q)||
+          (v===personalSettings.reduceMotion&&'减少动态效果'.includes(q))).map(v=>({section:s,title:v})));
     },
     emptyText(){return {files:'文件夹是空的',trash:'回收站是空的',favorites:'还没有收藏的文件',recent:this.prefs.recents?'还没有最近使用的文件':'记录最近使用已关闭，可在个人设置开启'}[this.page]},
     stats(){
@@ -107,8 +113,6 @@ const app=Vue.createApp({
     width(n){return {width:Math.min(100,100*n/this.user.quota)+'%'}},
     url(id,preview=false){return '/api/download?version='+id+(preview?'&preview=1':'')},
     link(token){return location.origin+'/#share/'+token},
-    feedback(text,detail=''){this.notice=text;this.detail=detail;this.error=''},
-    fail(e){if(this.mode)this.modalError=e.message;else this.error=e.message},
     go(page,folder=0,push=true){
       if(this.$refs.main)this.$refs.main.scrollTop=0;
       this.close();this.resetRange();this.query='';this.filter=null;this.scopeId=0;this.problemsOnly=false;this.unselect();this.page=page;this.folder=folder;
@@ -131,24 +135,27 @@ const app=Vue.createApp({
       if(this.page!=='files'){this.page='files';this.folder=0}
     },
     openSetting({section,title}){
-      if(section==='个人设置')this.go('settings');
-      else if(section==='空间')this.go('space');
-      else if(section==='整理与查找')this.go('library');
-      else {
+      const page={'个人设置':'settings','空间':'space','整理与查找':'library'}[section];
+      if(!page){
         this.go('admin');
-        this.$nextTick(()=>this.$refs.admin?.go(section,['恢复','迁移'].includes(title)?title:undefined))
+        this.$nextTick(()=>this.$refs.admin?.go(section,['恢复','迁移'].includes(title)?title:undefined,title));
+        return;
       }
+      this.go(page);
+      this.$nextTick(()=>{
+        if(this.page===page)focusSetting(this.$refs.main.querySelector('.page-scroll'),title)
+      })
     },
     enter(f){
-      if(f.trash){this.mobileDetail=true;return}
-      if(f.folder)this.go('files',f.id);
+      if(f.trash){this.selection=[f.id];this.mobileDetail=true;this.feedback('已打开回收项目详情',f.name);return}
+      if(f.folder){this.go('files',f.id);this.feedback('已打开文件夹',f.name)}
       else if(f.photo){
         const hit=this.previewHit(f);
         if(this.searching)this.showLocation(f);
         else this.locate(f);
         this.$nextTick(()=>this.$refs.photos?.beginView(f,false,hit))
       }else this.portablePreview(f);
-      if(this.prefs.recents)this.savePrefs({recent:[f.id,...(this.prefs.recent||[]).filter(i=>i!==f.id)].slice(0,100)})
+      if(this.prefs.recents)this.savePrefs({recent:[f.id,...(this.prefs.recent||[]).filter(i=>i!==f.id)].slice(0,100)},true)
     },
     download(f){if(f.live)return this.bundle([f]);location.href=this.url(f.current);this.feedback('已请求下载',f.name)},
     bundle(items=this.pickedRows){
@@ -159,15 +166,38 @@ const app=Vue.createApp({
       form.append(input);document.body.append(form);form.submit();form.remove();
       this.feedback('已请求打包下载',items.length+' 项')
     },
-    async savePrefs(changes){
-      try{await this.run({action:'prefs',prefs:{...this.prefs,...changes},previous:this.prefs});return true}catch{await this.refreshAfterError();return false}
+    // Automatic history and explicit settings share one revision. Serialize
+    // page-local edits, retaining the server's conflict check across tabs.
+    savePrefs(changes,quiet=false){
+      const save=async()=>{
+        const key=Object.keys(changes)[0];
+        if(quiet&&((key==='recent'&&!this.prefs.recents)||(key==='positions'&&!this.prefs.playback)))return false;
+        const detail=key==='recent'&&changes.recent.length?'最近使用':personalSettings[key];
+        try{
+          await this.run({action:'prefs',prefs:{...this.prefs,...changes},previous:this.prefs},
+            null,{quiet,label:'保存个人设置',success:'个人设置已保存',detail});
+          return true;
+        }catch(e){
+          if(quiet)this.error=(key==='recent'?'最近使用':'播放进度')+'未能保存。'+e.message;
+          await this.refresh();
+          return false;
+        }
+      };
+      const pending=this.prefsWrite?this.prefsWrite.then(save):save();
+      this.prefsWrite=pending;
+      return pending.finally(()=>{if(this.prefsWrite===pending)this.prefsWrite=null})
     },
-    async refreshAfterError(){const msg=this.error;await this.refresh();if(msg)this.error=msg},
-    setView(grid){this.savePrefs({grid})},
+    setView(grid){if(this.grid!==grid)this.savePrefs({grid})},
     async favorite(f){
-      try{await this.run({action:'favorite',id:f.id,rev:f.rev,value:!f.fav});this.feedback(f.fav?'已取消收藏':'已收藏',f.name)}catch{}
+      if(this.pendingAction('favorite',f.id))return;
+      try{await this.run({action:'favorite',id:f.id,rev:f.rev,value:!f.fav},null,
+        {label:f.fav?'取消收藏':'收藏',success:f.fav?'已取消收藏':'已收藏',detail:f.name})}catch{}
     },
-    async pauseShare(r){try{await this.run({action:'pauseShare',id:r.id,rev:r.rev,value:!r.paused})}catch{}},
+    async pauseShare(r){
+      if(this.pendingAction('pauseShare',r.id))return;
+      try{await this.run({action:'pauseShare',id:r.id,rev:r.rev,value:!r.paused},null,
+        {label:r.paused?'恢复分享':'暂停分享',success:r.paused?'已恢复分享':'已暂停分享',detail:'链接 '+r.id})}catch{}
+    },
     async defer(){
       if(this.busy)return;
       const d=this.form;
@@ -209,38 +239,42 @@ const app=Vue.createApp({
       this.form={items,snapshot:this.map,parent,name:f?.name||'',
         restoreOriginal:mode==='restore'&&items.length>1,tags:f?.tags||'',description:f?.description||''};
       if(mode==='saveUpload')Object.assign(this.form,this.uploadForm(f));
-      if(mode==='purge'||mode==='purgeAll'){
-        const form=this.form;
-        send({action:'purgePreview',ids:items.map(i=>i.id)}).then(result=>{form.estimate=result}).catch(e=>{
-          if(this.form===form)this.modalError=e.message
-        })
-      }
+      if(mode==='purge'||mode==='purgeAll')this.estimatePurge();
       this.$nextTick(()=>{if(this.mode)openDriveDialog(this.$refs.modal)})
+    },
+    async estimatePurge(){
+      const form=this.form;
+      if(form.estimating)return;
+      form.estimating=true;this.modalError='';
+      try{form.estimate=await send({action:'purgePreview',ids:form.items.map(i=>i.id)})}
+      catch(e){if(this.form===form)this.modalError=e.message}
+      finally{form.estimating=false}
     },
     close(){
       this.$refs.modal?.close();this.mode='';this.modalError='';this.form={};
     },
     async submit(){
       if(this.busy||this.syncing)return;
+      if(['purge','purgeAll'].includes(this.mode)&&!this.form.estimate)return;
       this.busy=true;this.modalError='';
       const a=this.mode,f=this.target,d=this.form;
       try{
         if(a==='password'){
           await this.run({action:a,password:d.password,current:d.current},d)
         }else if(a==='resetPrefs'){
-          await this.run({action:'prefs',prefs:{},previous:this.prefs},d)
+          await this.run({action:'prefs',prefs:{},previous:this.prefs},d,{label:'重置偏好',success:'个人偏好已重置'})
         }else if(a==='clearRecords'){
           await this.run({action:a},d)
         }else if(a==='saveUpload'){
           await this.saveReady(f,d)
         }else if(a==='cancelUpload'){
-          await this.run({action:a,id:f.id,rev:f.rev},d)
+          await this.run({action:a,id:f.id,rev:f.rev},d,{label:this.modalTitle,detail:f.name})
         }else if(a==='mkdir'){
           await this.run({action:a,name:d.name,parent:d.parent,parentRev:d.snapshot[d.parent]?.rev||0},d)
         }else if(a==='mkdirTree'){
           await this.uploadFolder(d)
         }else if(a==='tags'||a==='description'){
-          await this.run({action:a,id:f.id,rev:f.rev,[a]:d[a]},d)
+          await this.run({action:a,id:f.id,rev:f.rev,[a]:d[a]},d,{detail:f.name})
         }else{
           await window.submitFileOperation(this,a,d)
         }
@@ -250,7 +284,13 @@ const app=Vue.createApp({
       finally{this.busy=false}
     }
   },
+  watch:{
+    modalError(message){
+      if(message)this.$nextTick(()=>this.$refs.actionError?.focus())
+    }
+  },
   async mounted(){
+    document.getElementById('drive').addEventListener('click',acknowledgeClick,true);
     if(this.publicToken)return;
     await this.refresh();if(this.user)this.navigate();
     window.addEventListener('popstate',()=>{if(this.user)this.navigate()});
@@ -275,6 +315,7 @@ for(const [name,component] of Object.entries({
   'access-panel':window.AccessPanel,'operations-panel':window.OperationsPanel,'portable-panel':window.PortablePanel,
   'collections-panel':window.CollectionsPanel,'shares-page':window.SharesPage,'public-share':window.PublicShare
 }))app.component(name,component);
+app.component('drive-feedback',DriveFeedback);
 app.component('search-filters',window.SearchFilters);
 app.component('mark-hits',window.MarkHits);
 app.component('file-tasks',window.FileTasks);

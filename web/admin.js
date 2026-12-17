@@ -7,24 +7,37 @@ window.jobLabels={
   photoSettings:'更新照片索引设置', photoClear:'清除照片索引', photoRebuild:'重建照片索引',
   opsScheduledBackup:'计划备份',opsScheduledScan:'定期巡检',opsSchedule:'保存计划',opsRunScan:'增量校验',opsRunBackup:'执行计划备份',opsCompare:'备份差异检查',opsRehearse:'恢复演练',opsUpgradeCheck:'升级检查',opsHealth:'下载健康报告',localAccess:'更改访问范围'
 };
+// The same names identify settings in search, the editor and the review.
+const siteSettingGroups = {
+  '文件与版本': [
+    {key:'autoSave', title:'上传完成后自动保存', tip:'关闭后，新上传留在上传空间，等待手动保存。同名冲突始终需要手动处理。'},
+    {key:'history', title:'保留历史版本', tip:'关闭后，新版本会替换当前版本。已保留的历史版本不受影响。'},
+    {key:'dedup', title:'新写入去重', tip:'相同内容只存一份，配额仍按每份文件计算。关闭后不拆分已有副本。'}
+  ],
+  '内容搜索': [
+    {key:'documents', title:'文档内容搜索', tip:'提取文档正文。关闭后暂停提取和匹配，保留已有索引。'},
+    {key:'ocr', title:'图片文字搜索', tip:'在本机识别简体中文和英文。关闭后暂停识别和匹配，保留已有索引。'}
+  ],
+  '保留期限': [
+    {key:'resumeHours', title:'保留上传断点', unit:'小时', max:720, tip:'仅影响新上传，已有任务的期限不变。'},
+    {key:'shareDays', title:'新链接默认有效期', unit:'天', max:365, tip:'已创建的链接保持原期限。'}
+  ]
+}
+const siteFields = Object.values(siteSettingGroups).flat()
+window.siteSettingTitles = siteFields.map(field => field.title)
+
 // The draft and its revision travel together. A background refresh may update
 // the overview, but must not overwrite edits or give an old draft a new revision.
 window.AdminPanel = {
-  emits:['refresh'],
-  props: { state: Object, run: Function, bytes: Function, stamp: Function },
+  props: { state: Object, run: Function, refresh: Function, bytes: Function, stamp: Function },
   data() {
     return {
       sections: ['概览', '系统设置', '照片索引', '后台索引', '账号与配额', '存储维护', '备份与迁移', '维护计划', '管理记录'],
       section: '概览',
       transfer: '备份',
       titles: window.jobLabels,
-      options: [
-        ['documents','文档内容搜索','搜索文档正文。关闭后保留已有索引，暂停提取和正文匹配。重新开启时只补缺失的内容。'],
-        ['ocr','图片文字搜索','在本机识别简体中文和英文。关闭后保留已识别的文字，暂停识别和匹配。重新开启可直接复用。'],
-        ['autoSave', '上传完成后自动保存', '关闭后，新上传的内容会留在上传空间，等待用户手动保存。同名冲突始终需要手动处理。'],
-        ['history', '保留历史版本', '关闭后，上传新版本时不再保留本次替换的旧版。之前保留的历史版本不受影响。'],
-        ['dedup', '新写入去重', '相同内容可以共用一份存储。关闭后不拆分已有副本，个人空间始终按每份文件计量。']
-      ],
+      groups: siteSettingGroups,
+      reading: false, settingsNote: '',
       draft: {}, base: {}, revision: null,
       modal: '', intent: null, review: false, account: {}, target: null,
       busy: false, stopping: false, status: '', failure: false, formError: ''
@@ -38,8 +51,17 @@ window.AdminPanel = {
     over() { return this.admin.users.filter(u => u.used + u.reserved > u.quota) },
     backups() { return [...this.admin.backups].sort((a, b) => b.created - a.created) },
     defaults() { return this.admin.defaults },
-    changed() { return Object.keys(this.defaults).some(k => this.draft[k] !== this.base[k]) },
+    changes() { return siteFields.filter(({key}) => this.draft[key] !== this.base[key]) },
+    changed() { return !!this.changes.length },
+    isDefault() { return siteFields.every(({key}) => this.draft[key] === this.defaults[key]) },
     stale() { return this.revision !== this.admin.settingsRev },
+    canSave() { return this.changed && !this.stale && !this.stopping && !this.reading },
+    draftSummary() {
+      if (this.reading) return '正在读取当前设置…'
+      if (this.stale) return '系统设置已变化。重新读取会放弃本页未保存的修改。'
+      if (this.settingsNote) return this.settingsNote
+      return this.changed ? this.changes.length + ' 项待保存，确认后对所有账号生效。' : '修改后可先核对，再保存。'
+    },
     editing() { return this.modal === 'editUser' || this.modal === 'addUser' },
     quota() { return Math.round(Number(this.account.gb) * 1e9) },
     accountChanges() {
@@ -57,6 +79,9 @@ window.AdminPanel = {
     }
   },
   watch: {
+    formError(error) {
+      if (error) this.$nextTick(() => this.$refs.formError?.focus())
+    },
     'admin.settingsRev': {
       immediate: true,
       handler() { if (this.admin && (this.revision === null || !this.changed)) this.readSettings() }
@@ -67,14 +92,50 @@ window.AdminPanel = {
       this.draft = { ...this.admin.settings }
       this.base = { ...this.draft }
       this.revision = this.admin.settingsRev
+      this.settingsNote = ''
     },
-    go(section, transfer) {
+    restoreDefaults() {
+      this.draft = { ...this.defaults }
+      this.settingsNote = this.changed ? '已填入默认值，尚未保存。' : '已撤销修改，当前设置就是默认值。'
+    },
+    async reloadSettings() {
+      if (!this.stale) {
+        this.readSettings()
+        this.settingsNote = '已撤销修改，当前设置未改变。'
+        return
+      }
+      if (await this.reload()) {
+        this.readSettings()
+        this.settingsNote = '已读取最新设置。'
+      }
+    },
+    async reload() {
+      if (this.reading) return false
+      this.reading = true
+      const section = this.section
+      this.message('正在刷新…')
+      try {
+        const ok = await this.refresh()
+        if (this.section === section) {
+          if (!ok) this.message('读取失败，请检查连接后重试。', true)
+          else this.message(section === '存储维护' ? '已刷新用量。' : '已读取最新状态。')
+        }
+        return ok
+      } finally { this.reading = false }
+    },
+    displaySetting({key, unit}, values) {
+      return unit ? values[key] + ' ' + unit : values[key] ? '开启' : '关闭'
+    },
+    go(section, transfer, title) {
       if (this.busy) return
       this.section = section
       if (transfer) this.transfer = transfer
       this.status = ''
       this.$refs.page.scrollTop = 0
       this.$refs.page.closest('main').scrollTop = 0
+      if (title) this.$nextTick(() => {
+        if (this.section === section) focusSetting(this.$refs.page, title)
+      })
     },
     message(text, failed = false) {
       this.failure = failed
@@ -82,6 +143,7 @@ window.AdminPanel = {
     },
     open(kind, target = null) {
       if (this.busy || this.modal) return
+      if (kind === 'adminSettings' && !this.canSave) return
       this.target = target ? { ...target } : null
       this.account = kind === 'editUser'
         ? { name: target.name, gb: target.quota / 1e9, disabled: target.disabled, password: '' }
@@ -142,7 +204,10 @@ window.AdminPanel = {
           data.previous = {quota: this.target.quota, disabled:this.target.disabled}
         }
       }
-      if (action === 'adminSettings') Object.assign(data, this.draft, { settingsRev: this.revision })
+      if (action === 'adminSettings') {
+        if (!this.canSave) return
+        Object.assign(data, this.draft, { settingsRev: this.revision })
+      }
       if (action === 'clearIndex' || action === 'rebuildIndex') {
         Object.assign(data,{engine:this.target.engine,epoch:this.target.epoch})
       }
@@ -163,22 +228,30 @@ window.AdminPanel = {
           this.message('已提交停机请求。请等待本机程序完全退出。')
         } else {
           const result = await this.run(data, this.intent)
-          if (action === 'adminSettings') this.readSettings()
+          if (action === 'adminSettings') {
+            this.readSettings()
+            this.settingsNote = '系统设置已保存，适用于所有账号。'
+          }
           this.message(result?.message || this.titles[action] + '成功。')
         }
         this.busy = false
         this.close()
       } catch (error) {
-        this.formError = action === 'stop' && error instanceof TypeError
-          ? '未收到停机结果，请先查看本机程序是否已经退出。'
-          : (error.message || String(error))
+        // A version conflict can arrive before the next page refresh. Keep
+        // the draft, and expose “重新读取” if the saved values have changed.
+        if (action === 'adminSettings' && !error.unconfirmed) await this.refresh()
+        if (action === 'stop' && error instanceof TypeError) {
+          this.formError = '未收到停机结果，请先查看本机程序是否已经退出。'
+        } else if (action === 'adminSettings' && this.stale) {
+          this.formError = '系统设置已变化。请取消并重新读取后再核对。'
+        } else this.formError = error.message || String(error)
       } finally { this.busy = false }
     }
   },
   template: `
     <div class="heading admin-heading">
       <h1>管理员</h1>
-      <div role="status" :class="failure ? 'danger' : 'muted'">{{ status }}</div>
+      <div role="status" :class="failure && status ? 'danger' : 'muted'">{{status || (changed ? '系统设置 · '+changes.length+' 项待保存' : '')}}</div>
     </div>
     <div ref="page" class="page-scroll admin-panel" v-if="admin">
       <nav class="admin-tabs" aria-label="管理员">
@@ -219,30 +292,37 @@ window.AdminPanel = {
         </section>
       </template>
 
-      <div v-else-if="section==='系统设置'" class="stack"><access-panel :state="state" :run="run"></access-panel>
-      <form class="panel card stack" @submit.prevent="open('adminSettings')">
-        <div class="line-between"><h2>系统设置</h2><span class="muted">{{changed?'有未保存的修改':'适用于所有账号'}}</span></div>
-        <div v-if="stale" class="notice">其他设备已修改设置。请重新读取后再次核对。</div>
-        <label v-for="[key,title,tip] in options" :key="key" class="admin-setting">
-          <input type="checkbox" v-model="draft[key]">
-          <span><strong>{{title}}</strong><small>{{tip}}</small></span>
-        </label>
-        <div class="admin-split">
-          <label>保留上传断点（小时）
-            <input type="number" required min="1" max="720" step="1" v-model.number="draft.resumeHours">
-            <small>1 到 720 小时，仅限未传完的内容。</small>
-          </label>
-          <label>新链接默认有效期（天）
-            <input type="number" required min="1" max="365" step="1" v-model.number="draft.shareDays">
-            <small>1 到 365 天，已创建的链接保持原期限。</small>
-          </label>
-        </div>
-        <div class="actions">
-          <button type="submit" class="btn primary" :disabled="stopping || stale || !changed">保存系统设置</button>
-          <button type="button" :disabled="!changed && !stale" @click="readSettings">{{stale?'重新读取':'撤销修改'}}</button>
-          <button type="button" class="link" @click="draft={...defaults}">恢复默认值</button>
-        </div>
-      </form></div>
+      <div v-else-if="section==='系统设置'" class="stack">
+        <form class="panel card stack admin-settings" @submit.prevent="open('adminSettings')" @input="settingsNote='';status=''">
+          <div class="line-between"><h2>系统设置</h2><span class="muted">适用于所有账号</span></div>
+          <fieldset v-for="(fields,group) in groups" :key="group" :disabled="reading||stopping">
+            <legend>{{group}}</legend>
+            <div :class="fields[0].unit ? 'admin-split' : 'admin-options'">
+              <label v-for="field in fields" :key="field.key" class="admin-setting"
+                :class="{modified:base[field.key]!==draft[field.key]}" :data-setting="field.title">
+                <input v-if="!field.unit" type="checkbox" v-model="draft[field.key]"
+                  :aria-label="field.title" :aria-describedby="'tip-'+field.key">
+                <span class="admin-option-content">
+                  <span class="admin-option-title">
+                    <strong>{{field.title}}{{field.unit?'（'+field.unit+'）':''}}</strong>
+                    <small>待保存</small>
+                  </span>
+                  <input v-if="field.unit" type="number" required min="1" :max="field.max" step="1"
+                    v-model.number="draft[field.key]" :aria-label="field.title+'（'+field.unit+'）'" :aria-describedby="'tip-'+field.key">
+                  <small :id="'tip-'+field.key">{{field.unit?'1 到 '+field.max+' '+field.unit+'。':''}}{{field.tip}}</small>
+                </span>
+              </label>
+            </div>
+          </fieldset>
+          <div class="actions">
+            <button type="submit" class="btn primary" :disabled="!canSave">保存系统设置</button>
+            <button type="button" :disabled="reading||(!changed&&!stale)" @click="reloadSettings">{{stale?'重新读取':'撤销修改'}}</button>
+            <button type="button" class="link" data-setting="恢复默认值" :disabled="reading||stale||isDefault" @click="restoreDefaults">恢复默认值</button>
+          </div>
+          <p role="status" :class="stale?'notice':'muted'">{{draftSummary}}</p>
+        </form>
+        <access-panel data-setting="访问范围" tabindex="-1" :state="state" :run="run"></access-panel>
+      </div>
 
       <background-panel v-else-if="section==='后台索引'" :state="state" :run="run" site></background-panel>
       <photo-settings v-else-if="section==='照片索引'" :state="state" :run="run"></photo-settings>
@@ -266,7 +346,7 @@ window.AdminPanel = {
       </section>
 
       <section v-else-if="section==='存储维护'" class="panel card stack">
-        <div class="line-between"><h2>去重存储</h2><button class="link" @click="go('系统设置')">新写入去重 · {{admin.settings.dedup?'已开启':'已关闭'}}</button></div>
+        <div class="line-between"><h2>去重存储</h2><button class="link" @click="go('系统设置',null,'新写入去重')">新写入去重 · {{admin.settings.dedup?'已开启':'已关闭'}}</button></div>
         <div class="admin-stats">
           <div>内容逻辑总量<strong>{{bytes(admin.logical)}}</strong></div>
           <div>内容实际占用<strong>{{bytes(admin.objects)}}</strong></div>
@@ -277,11 +357,14 @@ window.AdminPanel = {
         <hr>
         <div class="line-between"><h3>本机磁盘可用</h3><strong>{{admin.diskFree===null?'无法读取':bytes(admin.diskFree)}}</strong></div>
         <small>上传和打包前单独检查磁盘余量，为数据库和清理预留 8 MiB。其他应用也可能改变可用空间。</small>
-        <div class="line-between"><h3>文字索引</h3><button class="link" @click="$emit('refresh')">刷新用量</button></div>
+        <div class="line-between"><h3>文字索引</h3><button class="link stable-action" :disabled="reading" @click="reload">
+          <span :aria-hidden="reading">刷新用量</span>
+          <span :aria-hidden="!reading"><span :class="{'wait-icon':reading}" aria-hidden="true"></span>正在刷新…</span>
+        </button></div>
         <p class="muted">关闭搜索后保留已提取的文字，不计入个人配额。如需释放索引占用，可在关闭相应搜索后选择“清除文字索引”。</p>
-        <div class="admin-list-row" v-for="[engine,title] in options.filter(o=>o[0]==='documents'||o[0]==='ocr')" :key="engine">
+        <div class="admin-list-row" v-for="{key:engine,title} in groups['内容搜索']" :key="engine">
           <div>
-            <button class="link" @click="go('系统设置')">{{title}} · {{admin.settings[engine]?'已开启':'已关闭'}}</button>
+            <button class="link" @click="go('系统设置',null,title)">{{title}} · {{admin.settings[engine]?'已开启':'已关闭'}}</button>
             <small>索引 {{admin.indexStats[engine].count}} 条 · {{bytes(admin.indexStats[engine].bytes)}}</small>
           </div>
           <button class="btn" v-if="admin.settings[engine]" @click="open('rebuildIndex',{engine,title,epoch:state.indexEpoch})">重建文字索引</button>
@@ -327,7 +410,7 @@ window.AdminPanel = {
             <div class="admin-list-row" v-for="b in backups" :key="b.name">
               <div><strong>{{b.name}}</strong><small>{{stamp(b.created)}} · {{bytes(b.size)}}</small></div>
               <div class="actions">
-                <a class="btn" :href="'/api/backup?name='+encodeURIComponent(b.name)" download>下载</a>
+                <a class="btn" :href="'/api/backup?name='+encodeURIComponent(b.name)" download @click="message('已请求下载备份 '+b.name)">下载</a>
                 <button :disabled="stopping" class="link danger" @click="open('deleteBackup',b)">删除备份</button>
               </div>
             </div>
@@ -381,7 +464,7 @@ window.AdminPanel = {
         </div>
       </section>
 
-      <operations-panel v-else-if="section==='维护计划'" :state="state" :run="run" :bytes="bytes" :stamp="stamp" @refresh="$emit('refresh')" @stop="open('stop')"></operations-panel>
+      <operations-panel v-else-if="section==='维护计划'" :state="state" :run="run" :bytes="bytes" :stamp="stamp" @refresh="reload" @stop="open('stop')"></operations-panel>
       <section v-else class="panel card stack">
         <div class="line-between"><h2>管理记录</h2><small>最近 50 条</small></div>
         <div class="empty" v-if="!admin.logs.length">暂无管理记录</div>
@@ -394,9 +477,9 @@ window.AdminPanel = {
       </section>
 
       <dialog ref="prompt" aria-labelledby="admin-dialog-title" @cancel.prevent="close">
-        <form v-if="modal" @submit.prevent="submit">
+        <form v-if="modal" @submit.prevent="submit" :aria-busy="busy">
           <h2 id="admin-dialog-title">{{review?'核对账号修改':titles[modal]}}</h2>
-          <template v-if="editing && !review">
+          <fieldset v-if="editing && !review" class="stack" :disabled="busy">
             <label v-if="modal==='addUser'">账号名称<input ref="firstField" v-model="account.name" required autocomplete="off"></label>
             <p v-else>账号　<strong>{{account.name}}</strong></p>
             <label>配额（GB）<input v-model.number="account.gb" required type="number" step="any" min="0.000000001" max="9000000"></label>
@@ -404,25 +487,27 @@ window.AdminPanel = {
               <input v-model="account.password" type="password" :required="modal==='addUser'" autocomplete="new-password" placeholder="8 到 128 个字符">
             </label>
             <label v-if="modal==='editUser' && target.id!==state.user.id"><input type="checkbox" v-model="account.disabled">停用账号</label>
-          </template>
+          </fieldset>
           <template v-else-if="review">
             <p>账号　<strong>{{account.name}}</strong></p>
             <div class="notice" v-for="change in accountChanges" :key="change">{{change}}</div>
           </template>
           <template v-else-if="modal==='adminSettings'">
-            <p>请核对以下改动。保存后适用于所有账号。</p>
-            <p v-if="(base.ocr&&!draft.ocr)||(base.documents&&!draft.documents)" class="notice">关闭后该类文字不再参与搜索，已有索引保留。重新开启时可以直接复用。</p>
-            <div v-for="[key,title] in options" :key="key">
-              <div v-if="base[key]!==draft[key]" class="line-between">{{title}}<strong>{{draft[key]?'开启':'关闭'}}</strong></div>
+            <p>请核对 {{changes.length}} 项改动。保存后适用于所有账号。</p>
+            <div v-for="field in changes" :key="field.key" class="line-between admin-diff">
+              <span>{{field.title}}</span>
+              <strong>{{displaySetting(field,base)}} → {{displaySetting(field,draft)}}</strong>
             </div>
-            <div v-if="base.resumeHours!==draft.resumeHours" class="line-between">保留上传断点<strong>{{draft.resumeHours}} 小时</strong></div>
-            <div v-if="base.shareDays!==draft.shareDays" class="line-between">新链接默认有效期<strong>{{draft.shareDays}} 天</strong></div>
-            <div v-if="draft.resumeHours!==base.resumeHours" class="notice">断点期限只影响新上传，已有任务的期限不变。</div>
+            <p v-if="(base.ocr&&!draft.ocr)||(base.documents&&!draft.documents)" class="notice">关闭后该类文字不再参与搜索，已有索引保留。重新开启时可以直接复用。</p>
+            <p v-if="base.history&&!draft.history" class="notice">以后上传新版本会替换当前版本。已保留的历史版本不受影响。</p>
+            <p v-if="base.autoSave&&!draft.autoSave" class="notice">新上传需在“任务与记录”中手动保存。</p>
+            <p v-if="draft.resumeHours!==base.resumeHours||draft.shareDays!==base.shareDays" class="muted">已有上传和分享链接的期限不变。</p>
+            <p v-if="stale&&!busy&&!formError" role="alert" class="error">系统设置已变化。请取消并重新读取后再核对。</p>
           </template>
           <template v-else-if="modal==='deleteUser'">
             <p class="error">将彻底删除普通账号 {{target.name}}、全部文件和历史版本、回收站、上传任务与个人记录，无法撤销。其他账号与独立备份不受影响。</p>
             <p>已用 {{bytes(target.used)}}，上传空间 {{bytes(target.reserved)}}。</p>
-            <label>输入账号名称确认<input v-model="account.name" autocomplete="off" required></label>
+            <label>输入账号名称确认<input v-model="account.name" autocomplete="off" required :disabled="busy"></label>
           </template>
           <template v-else-if="modal==='deletePrevious'">
             <p>{{stamp(target.created)}} · {{target.name}}</p>
@@ -443,12 +528,13 @@ window.AdminPanel = {
             <p>已保存的文件及已上传待保存内容将留在本机。服务停止后，需要在本机重新启动程序。</p>
             <p v-if="section==='备份与迁移' && transfer==='迁移'">请等程序完全退出后再复制整个运行目录，避免新旧两份程序同时运行。</p>
           </template>
-          <div v-if="formError" class="error" role="alert">{{formError}}</div>
+          <div v-if="formError" class="error" role="alert" ref="formError" tabindex="-1">{{formError}}</div>
           <footer>
             <button ref="cancel" type="button" :disabled="busy" @click="close">取消</button>
             <button type="button" v-if="review" :disabled="busy" @click="review=false">返回修改</button>
-            <button type="submit" class="btn" :class="modal==='deleteBackup'||modal==='deletePrevious'||modal==='deleteUser'||modal==='clearIndex'||modal==='stop'||(review && account.disabled)?'danger':'primary'" :disabled="busy">
-              {{busy?'正在处理…':modal==='editUser'?(review?'保存修改':'核对修改'):titles[modal]}}
+            <button type="submit" class="btn stable-action" :class="modal==='deleteBackup'||modal==='deletePrevious'||modal==='deleteUser'||modal==='clearIndex'||modal==='stop'||(review && account.disabled)?'danger':'primary'" :disabled="busy||(modal==='adminSettings'&&!canSave)">
+              <span :aria-hidden="busy">{{modal==='editUser'?(review?'保存修改':'核对修改'):titles[modal]}}</span>
+              <span role="status" :aria-hidden="!busy"><span :class="{'wait-icon':busy}" aria-hidden="true"></span>正在{{titles[modal]}}…</span>
             </button>
           </footer>
         </form>

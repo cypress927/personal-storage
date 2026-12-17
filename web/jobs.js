@@ -24,7 +24,9 @@
       const payload={action:kind,id:first.id,rev:first.rev,plan:form.plan};
       if(['rename','move','copy','restore'].includes(kind))payload.name=form.name;
       if(['move','copy','restore'].includes(kind))Object.assign(payload,first);
-      const result=await d.run(payload,form);
+      const file=form.items[0];
+      const detail=mode==='rename'?file.name+' → '+form.name:payload.name||file.name;
+      const result=await d.run(payload,form,{detail});
       if(d.form!==form)return;
       d.unselect();
       if(result.lostAlbums)d.feedback('已恢复，部分相册已删除',result.lostAlbums+' 个相册关联无法恢复');
@@ -62,7 +64,7 @@
   // changes a job. A filter switch invalidates late responses from the old view.
   window.FileTasks={
     props:{drive:Object,scope:String},
-    data:()=>({jobs:[],groups:[],issues:[],busy:false,error:'',poll:null,seq:0,loaded:false,states}),
+    data:()=>({jobs:[],groups:[],issues:[],busy:false,refreshing:false,error:'',poll:null,seq:0,loaded:false,states}),
     computed:{
       d(){return this.drive},
       photos(){return this.scope==='photos'},
@@ -84,12 +86,20 @@
     },
     watch:{
       scope(){this.loaded=false;this.groups=[];this.issues=[];this.jobs=[];this.sync()},
-      'd.s'(){if(!this.busy)this.sync()}
+      'd.s'(){if(!this.busy&&!this.refreshing)this.sync()}
     },
     mounted(){this.sync()},
     beforeUnmount(){this.seq++;clearTimeout(this.poll)},
     methods:{
       status(job){return job.held?'等待后台分析恢复':this.states[job.state]},
+      async refreshList(){
+        if(this.refreshing||this.busy)return;
+        this.refreshing=true;this.error='';
+        try{
+          await this.sync();
+          if(!this.error&&this.$el.isConnected)this.d.feedback(this.scope?'分析进度已刷新':'任务已刷新')
+        }finally{this.refreshing=false}
+      },
       async sync(){
         if(this.busy)return;
         clearTimeout(this.poll);
@@ -123,7 +133,7 @@
           await send({action,id:j?.id,rev:j?.rev,photos:this.photos,node:j?.node});
           if(seq!==this.seq)return;
           if(action==='jobClear'){this.groups=[];this.issues=[]}
-          this.d.feedback(names[action]+'已完成');
+          this.d.feedback(action==='jobAnalyze'?'已提交相似图片分析':names[action]+'已完成');
           await this.d.refresh();
         }catch(e){this.error=e.message}
         finally{this.busy=false;if(seq===this.seq)await this.sync()}
@@ -132,8 +142,7 @@
         if(this.busy)return;
         this.busy=true;this.error='';
         try{
-          await this.d.refresh();
-          if(this.d.error)return;
+          if(!await this.d.refresh())return;
           const f=this.d.map[job.node];
           if(!f||(['restore','purge'].includes(job.kind)?f.trash!==f.id:!!f.trash)){
             this.error='原项目不在此前的位置，请跳过这一项或停止剩余操作。';
@@ -161,7 +170,7 @@
           <button v-if="job&&!finished" :disabled="busy" @click="act('jobStop')">停止分析</button>
           <button v-if="job?.state==='done'&&issues.length" :disabled="busy" @click="act('jobRetry')">重试失败项</button>
           <button v-if="finished" :disabled="busy" @click="act('jobClear')">清除分组</button>
-          <button class="link" :disabled="busy" @click="error='';sync()">刷新分析进度</button>
+          <button class="link" :disabled="busy||refreshing" @click="refreshList">{{refreshing?'正在刷新…':'刷新分析进度'}}</button>
           <span v-if="finished">找到 {{reports.length}} 组</span>
         </div>
         <p v-if="error" class="error" role="alert">{{error}}</p>
@@ -172,7 +181,7 @@
         </div>
       </section>
       <section v-else-if="jobs.length||error" class="panel card stack">
-        <div class="line-between"><h2>后台文件任务</h2><button class="link" :disabled="busy" @click="error='';sync()">刷新任务</button></div>
+        <div class="line-between"><h2>后台文件任务</h2><button class="link" :disabled="busy||refreshing" @click="refreshList">{{refreshing?'正在刷新…':'刷新任务'}}</button></div>
         <p class="muted">关闭页面后继续处理。跳过或停止只影响尚未完成的项目。批量操作保留最近 20 条结果，文件列表可手动刷新。</p>
         <p v-if="error" class="error" role="alert">{{error}}</p>
         <div v-for="j in jobs" :key="j.id" class="task-row">

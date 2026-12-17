@@ -6,6 +6,12 @@ const SelectionMixin = {
     selectedIds() { return new Set(this.selection) },
     selected() { return this.selection.length === 1 ? this.map[this.selection[0]] : null },
     pickedRows() { return this.selection.map(id => this.map[id]).filter(Boolean) },
+    showDetails() { return this.mobileDetail || (this.prefs.details !== false && this.rows.length > 0) },
+    overview() {
+      const items = this.selection.length ? this.pickedRows : this.rows;
+      const folders = items.filter(f => f.folder).length;
+      return {folders, files: items.length - folders};
+    },
     allRecycled() { return this.pickedRows.every(f => f.trash) },
     hasRecycled() { return this.pickedRows.some(f => f.trash) },
     allFiles() { return this.pickedRows.every(f => !f.photo) },

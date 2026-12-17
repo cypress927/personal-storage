@@ -147,7 +147,8 @@
   const initial = () => ({
     mode:'',file:null,kind:'',text:'',error:'',note:'',busy:false,filter:'',
     hit:null,matchIndex:0,matchHidden:false,page:1,pages:0,pageStarts:[],locationError:'',
-    subtitle:'',subtitleName:'',entries:[],entryCount:0,
+    subtitle:'',subtitleName:'',entries:[],entryCount:0,previewIssue:null,recording:null,
+    requestedParts:new Set(),originalRequested:false,
     personal:false,extras:false,versions:'current',split:0,items:[],archive:null,
     records:[],digest:'',target:0,tree:false,folderName:'导入的文件',mkKey:'',
     committing:false, inspectPage:0, expires:false
@@ -222,9 +223,7 @@
         if(mode==='preview') {
           this.file=arg;
           this.hit=this.drive.previewHit(arg);
-          const type=this.drive.kind(arg);
-          if(['image','video','audio'].includes(type))this.kind=type;
-          else this.loadPreview(gen);
+          this.loadPreview(gen);
         } else if(mode==='export') {
           this.personal=arg; this.versions=arg?'all':'current';
           this.mkKey=uid();
@@ -257,8 +256,13 @@
           body:JSON.stringify({ticket:this.archive.ticket})}).catch(()=>{});
       },
       async loadPreview(gen){
+        this.previewIssue=null;
+        const type=this.drive.kind(this.file);
+        if(type==='image'){this.kind=type;return}
         this.busy=true;
-        if(ext(this.file.name)==='pdf')this.kind='pdf';
+        // Native players report readiness themselves.
+        if(type==='audio'||type==='video'){this.kind=type;return}
+        if(type==='pdf')this.kind='pdf';
         try{
           const data=await request('/api/portable/preview',{version:this.file.current,locate:!!this.activeHit});
           if(gen!==this.generation)return;
@@ -266,8 +270,18 @@
           this.pageStarts=data.pageStarts||[];this.locationError=data.locationError||'';
           this.entries=data.entries||[];this.entryCount=data.total||0;
           if(this.offsets.length)this.locateText()
-        }catch(e){if(gen===this.generation)this.error=e.message}
+        }catch(e){
+          if(gen===this.generation)this.previewIssue={
+            message:e.unconfirmed?'读取预览时连接中断，请重试。':e.message,retry:!!e.unconfirmed
+          }
+        }
         finally{if(gen===this.generation)this.busy=false}
+      },
+      retryPreview(){
+        if(this.busy||!this.previewIssue?.retry)return;
+        if(!this.$refs.media)return this.loadPreview(this.generation);
+        this.busy=true;this.previewIssue=null;
+        this.$refs.media.load()
       },
       locateText(step=0){
         const total=this.offsets.length/2;
@@ -285,15 +299,22 @@
       setPage(n){this.page=Math.max(1,Math.min(this.pages||1000000,Math.trunc(Number(n))||1))},
       mediaReady(e){
         const el=e.target;
+        if(el!==this.$refs.media)return;
+        this.busy=false;
         const pos=this.drive.prefs.positions?.[this.file.current];
         if (this.drive.prefs.playback && Number.isFinite(pos) && pos>0 && pos<el.duration-2) {
           el.currentTime=pos;
           this.note='已从上次播放位置继续。';
         }
       },
+      mediaError(e){
+        if(e.target!==this.$refs.media)return;
+        this.busy=false;
+        this.previewIssue={message:'无法播放此文件，请重试或下载原件查看。',retry:true};
+      },
       savePosition(){
         const el=this.$refs.media;
-        if(!el||!this.drive.prefs.playback||!el.readyState||!Number.isFinite(el.duration))return;
+        if(!el||this.recording!==null||!this.drive.prefs.playback||!el.readyState||!Number.isFinite(el.duration))return;
         const version=this.file.current;
         const positions={...this.drive.prefs.positions};
         if(el.currentTime>=1 && el.currentTime<el.duration-2)positions[version]=Math.floor(el.currentTime);
@@ -302,14 +323,17 @@
         const keys=Object.keys(positions).filter(k=>live.has(k)&&k!==String(version));
         const keep=new Set([...keys.slice(-49),String(version)]);
         for(const key of Object.keys(positions))if(!keep.has(key))delete positions[key];
-        this.drive.savePrefs({positions});
+        this.drive.savePrefs({positions},true);
       },
       async togglePlayback(value){
+        if(this.recording!==null)return;
         const gen=this.generation;
-        await this.drive.portablePlayback(value);
+        this.note='';this.error='';this.recording=value;
+        const saved=await this.drive.portablePlayback(value);
         if(gen!==this.generation)return;
-        if(!this.drive.error)this.note=value?'已开启记录播放进度。':'记录播放进度已关闭，已有进度可在个人设置清空。';
-        else this.error=this.drive.error;
+        this.recording=null;
+        if(saved)this.note=value?'已开启记录播放进度。':'记录播放进度已关闭，已有进度可在个人设置清空。';
+        else this.error=this.drive.readError||this.drive.error||'未能保存播放设置，请重试。';
       },
       clearSubtitle(){
         if(this.subtitle)URL.revokeObjectURL(this.subtitle);
@@ -331,7 +355,11 @@
         }catch(e){if(gen===this.generation)this.error=e.message}
       },
       async build(){
-        if(this.busy||this.archive)return;
+        if(this.busy||(this.archive&&!this.expires))return;
+        if(this.expires){
+          clearTimeout(this.timer);
+          this.expires=false;this.archive=null;this.requestedParts.clear();this.mkKey=uid();
+        }
         const gen=this.generation;
         this.busy=true;this.error='';
         try{
@@ -394,9 +422,9 @@
             const file=new File([r.data],r.name);
             batch.push({file,dir:r.dir});
           }
-          await this.drive.refresh();
+          const refreshed=await this.drive.refresh();
           if(stop())return;
-          if(this.drive.error)throw new Error(this.drive.error);
+          if(!refreshed)throw new Error(this.drive.readError||this.drive.error||'未能核对目标位置，请重试。');
           if(this.problem||expectedPath!==this.targetPath||expected!==(this.drive.map[parent]?.rev||0))
             throw new Error('目标位置已变化，请重新核对冲突后再试。');
           let location=parent, folders;
@@ -429,7 +457,7 @@
     </header>
     <section class="portable-content">
       <div v-if="mode==='preview'" class="portable-view">
-        <template v-if="activeHit&&!busy&&['pdf','text'].includes(kind)">
+        <template v-if="activeHit&&!busy&&!previewIssue&&['pdf','text'].includes(kind)">
           <match-controls v-if="offsets.length" :count="offsets.length/2" :index="matchIndex"
             :hidden="matchHidden" :locate="hitPage?'定位至第 '+hitPage+' 页':'定位正文'"
             @step="locateText" @locate="locateText()" @toggle="matchHidden=!matchHidden"></match-controls>
@@ -447,15 +475,17 @@
             <button @click="setPage(page+1)" :disabled="pages>0&&page>=pages">下一页</button>
             <small>翻页依赖浏览器内置 PDF 阅读器。</small>
           </div>
-          <p v-if="busy&&activeHit" role="status" class="notice">正在定位 PDF 正文…</p>
+          <p v-if="busy&&activeHit" role="status" class="portable-reading"><span class="wait-icon" aria-hidden="true"></span>正在定位 PDF 正文…</p>
           <iframe v-else :src="src+'#page='+page" :key="page" title="PDF 预览"></iframe>
         </template>
         <template v-else-if="kind==='video'||kind==='audio'">
-          <component :is="kind" ref="media" :src="src" controls preload="metadata" @loadedmetadata="mediaReady" @error="error='浏览器无法播放此格式，请下载原件。'">
+          <component :is="kind" ref="media" :src="src" controls preload="metadata" @loadedmetadata="mediaReady" @error="mediaError">
             <track v-if="subtitle" :key="subtitle" kind="subtitles" srclang="zh" label="本地字幕" :src="subtitle" default @load="$event.target.track.mode='showing'" @error.stop="error='无法解析字幕，请选择其他文件。'">
           </component>
+          <p v-if="busy" role="status" class="actions"><span class="wait-icon" aria-hidden="true"></span>正在读取{{kind==='video'?'视频':'音频'}}…</p>
           <div class="actions">
-            <label><input type="checkbox" :checked="!!drive.prefs.playback" @change="togglePlayback($event.target.checked)"> 记录播放进度</label>
+            <label><input type="checkbox" :checked="recording??!!drive.prefs.playback" :disabled="recording!==null" @change="togglePlayback($event.target.checked)"> 记录播放进度</label>
+            <span v-if="recording!==null" role="status"><span class="wait-icon" aria-hidden="true"></span>正在保存…</span>
             <button v-if="kind==='video'" @click="$refs.subtitleInput.click()">加载本地字幕</button>
             <input hidden type="file" ref="subtitleInput" accept=".srt,.vtt" @change="pickedSubtitle">
             <button class="link" v-if="subtitle" @click="clearSubtitle">移除字幕 · {{subtitleName}}</button>
@@ -476,7 +506,11 @@
           <small class="muted">正文预览 · 只读，文档排版、插图与样式请下载原件查看。</small>
           <pre class="portable-text" ref="text"><matched-text :text="text" :offsets="offsets" :index="matchIndex" :hidden="matchHidden"></matched-text></pre>
         </template>
-        <p v-else-if="busy" role="status" class="notice">正在读取预览…</p>
+        <p v-else-if="busy" role="status" class="portable-reading"><span class="wait-icon" aria-hidden="true"></span>正在读取预览…</p>
+        <div v-if="previewIssue" :class="kind?'actions':'portable-reading'">
+          <span class="error" role="alert">{{previewIssue.message}}</span>
+          <button v-if="previewIssue.retry" type="button" class="btn soft" @click="retryPreview">重试预览</button>
+        </div>
       </div>
 
       <template v-else-if="mode==='export'">
@@ -505,10 +539,11 @@
           <small>清单 SHA-256</small><code>{{archive.sha256}}</code>
           <p v-if="expires" class="error">导出包已到期，请重新生成。</p>
           <template v-else>
-            <p class="notice">截至 {{drive.stamp(archive.expires)}} 可重复下载。{{archive.parts>1?'请依次保存全部分卷，导入时同时选择。手工解压前请按序拼接成一个 ZIP。':''}}</p>
+            <p class="notice">截至 {{drive.stamp(archive.expires)}} 可重复下载。请在浏览器中确认下载完成。{{archive.parts>1?'请依次保存全部分卷，导入时同时选择。手工解压前请按序拼接成一个 ZIP。':''}}</p>
             <div class="portable-list">
-              <a class="portable-line" v-for="i in archive.parts" :key="i" :href="partLink(i)" download @click="note='已请求下载第 '+i+' 卷，请在浏览器中核对。'">
-                <b>{{archive.parts===1?'下载导出包':'下载第 '+i+' / '+archive.parts+' 卷'}}</b><small>{{partSize(i)}}</small>
+              <a class="portable-line" v-for="i in archive.parts" :key="i" :href="partLink(i)" download @click="requestedParts.add(i)">
+                <b>{{archive.parts===1?'下载导出包':'下载第 '+i+' / '+archive.parts+' 卷'}}</b>
+                <small class="part-request" role="status">{{requestedParts.has(i)?'已请求':''}}</small><small>{{partSize(i)}}</small>
               </a>
             </div>
           </template>
@@ -562,9 +597,12 @@
       <p class="error" v-if="error" role="alert">{{error}}</p>
     </section>
     <footer>
+      <small v-if="mode==='preview'" class="original-request" role="status">{{originalRequested?'已请求下载，请在浏览器中核对。':''}}</small>
       <button @click="close" :disabled="committing">{{archive?'释放并关闭':'关闭'}}</button>
-      <a v-if="mode==='preview'" class="btn primary" :href="drive.url(file.current)" @click="note='已请求下载，请在浏览器中核对。'">下载原件</a>
-      <button v-if="mode==='export'&&!archive" class="btn primary" @click="build" :disabled="busy">{{busy?'正在校验和打包…':'生成导出包'}}</button>
+      <a v-if="mode==='preview'" class="btn primary" :href="drive.url(file.current)" download @click="originalRequested=true">下载原件</a>
+      <button v-if="mode==='export'&&(!archive||expires)" class="btn primary" @click="build" :disabled="busy">
+        <span v-if="busy" class="wait-icon" aria-hidden="true"></span>{{busy?'正在校验和打包…':expires?'重新生成导出包':'生成导出包'}}
+      </button>
       <button v-if="mode==='import'&&digest" class="btn primary" @click="importFiles" :disabled="busy||!!problem||!picked.length">{{busy?'正在处理…':'确认导入'}}</button>
     </footer>
   </template>
