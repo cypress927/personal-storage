@@ -4,7 +4,7 @@ const {randomUUID}=require('node:crypto');
 const {spawn,execFileSync}=require('node:child_process');
 const {once}=require('node:events');
 const fs=require('node:fs'),path=require('node:path');
-const {chromium}=require('playwright');
+const {chromium}=require(process.env.CLOUD_DRIVE_PLAYWRIGHT||'playwright');
 const work=path.resolve(__dirname,'../.work');
 const root=fs.mkdtempSync(path.join(work,'visual-ui-'));
 const program=process.platform==='win32'?'cloud-drive.exe':'cloud-drive';
@@ -275,8 +275,9 @@ let server,browser,page;
     // interaction now exercises the real search service, demuxer and player.
     const helpers=path.join(root,'helpers'),suffix=process.platform==='win32'?'.exe':'';
     fs.mkdirSync(helpers);
+    const assets=process.env.CLOUD_DRIVE_TEST_ASSETS||path.join(work,'media');
     for(const tool of ['ffmpeg','ffprobe']){
-      fs.copyFileSync(path.join(work,'media','helpers',tool+suffix),path.join(helpers,tool+suffix));
+      fs.copyFileSync(path.join(assets,'helpers',tool+suffix),path.join(helpers,tool+suffix));
     }
     const output=path.join(root,'six.webm');
     execFileSync(path.join(helpers,'ffmpeg'+suffix),['-v','error','-f','image2pipe','-framerate','1',

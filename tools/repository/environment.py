@@ -1,0 +1,193 @@
+"""Bind selected components to a single child environment, before cleanup."""
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+
+from . import profiles
+from .paths import directory, save, validate
+
+
+class MissingRuntime(ValueError):
+    pass
+
+
+def choose_profile(root, args):
+    selected = profiles.read(root, getattr(args, "profile", None))
+    network = selected["network"]
+    if getattr(args, "offline", False) or os.getenv("CARGO_NET_OFFLINE", "").lower() in ("1", "true"):
+        network = "offline"
+    elif getattr(args, "online", False) and network == "ask":
+        network = "allow"
+    args.network_mode = network
+    args.offline = network != "allow"
+    args.ask = network == "ask" and getattr(args, "interactive", False)
+    print(profiles.summary({**selected, "network": network}), flush=True)
+    return selected
+
+
+def permission(args, resource):
+    if not args.offline:
+        return True
+    if args.ask:
+        answer = input(f"{resource} 需要联网获取，仅允许本次获取？[y/N] > ")
+        allowed = answer.strip().lower() in ("y", "yes")
+        if allowed:
+            args.network_granted = True
+        return allowed
+    return False
+
+
+def offline_mode(env, offline):
+    env.update(RUSTUP_AUTO_INSTALL="0", RUSTUP_NO_UPDATE_CHECK="1",
+               npm_config_update_notifier="false", npm_config_audit="false",
+               PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD="1")
+    if offline:
+        env.update(CARGO_NET_OFFLINE="true", npm_config_offline="true", GIT_TERMINAL_PROMPT="0")
+    else:
+        env.pop("CARGO_NET_OFFLINE", None)
+
+
+def binary(folder, name):
+    path = folder / "bin" / (name + (".exe" if os.name == "nt" else ""))
+    if not validate(path, False) or not os.access(path, os.X_OK):
+        raise ValueError(f"工具组不完整或没有执行权限，缺少 {path}")
+    return str(path)
+
+
+def bind(root, env, paths, *, suite=False):
+    if "rust" in paths:
+        rust = paths["rust"]
+        for name in ("rustc", "cargo", "rustdoc") + (("rustfmt", "cargo-fmt", "clippy-driver", "cargo-clippy") if suite else ()):
+            binary(rust, name)
+        for key in ("RUSTUP_TOOLCHAIN", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER",
+                    "CARGO_BUILD_RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER", "RUSTFLAGS",
+                    "CARGO_ENCODED_RUSTFLAGS", "RUSTDOCFLAGS", "CARGO_ENCODED_RUSTDOCFLAGS"):
+            env.pop(key, None)
+        env.update(PATH=str(rust / "bin") + os.pathsep + env["PATH"],
+                   RUSTUP_HOME=str(root / ".work/rustup"), RUSTC=binary(rust, "rustc"),
+                   RUSTDOC=binary(rust, "rustdoc"), CARGO=binary(rust, "cargo"))
+    if "cargo" in paths:
+        home = directory(root, ".work", "vendor-home", create=True)
+        if validate(home / "config", False):
+            raise ValueError("独立 Cargo 目录含旧配置，请移走 .work/vendor-home/config")
+        location = json.dumps(str(paths["cargo"]), ensure_ascii=False)
+        save(home / "config.toml", '[source.crates-io]\nreplace-with = "package"\n'
+             f'[source.package]\ndirectory = {location}\n[net]\noffline = true\n')
+        env.update(CARGO_HOME=str(home), CARGO_NET_OFFLINE="true")
+    if "node" in paths:
+        binary(paths["node"], "node")
+        env.pop("NODE_OPTIONS", None)
+        env["PATH"] = str(paths["node"] / "bin") + os.pathsep + env["PATH"]
+    if "playwright" in paths:
+        env.update(NODE_PATH=str(paths["playwright"]),
+                   CLOUD_DRIVE_PLAYWRIGHT=str(paths["playwright"] / "playwright"))
+    if "browser" in paths:
+        env["PLAYWRIGHT_BROWSERS_PATH"] = str(paths["browser"])
+
+
+def executable(env, name):
+    """Windows process creation does not search the supplied child PATH."""
+    if os.name == "nt":
+        match = shutil.which(name + ".exe", path=env["PATH"])
+        if not match:
+            raise ValueError(f"未找到 {name}，请检查所选环境")
+        return match
+    return name
+
+
+def probe(root, env, *cmd):
+    try:
+        result = subprocess.run(cmd, cwd=root, env=env, capture_output=True, timeout=15)
+        if result.returncode == 0:
+            return result.stdout.decode("utf-8", "replace").replace("\r\n", "\n").strip()
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return ""
+
+
+def required_tools(root, env, suite, ui):
+    checks = [("rustc", "-vV"), ("cargo", "-V")]
+    if suite:
+        checks.extend([("rustfmt", "-V"), ("cargo-clippy", "-V"), ("cargo-fmt", "--version")])
+    versions = {}
+    for name, flag in checks:
+        output = probe(root, env, executable(env, name), flag)
+        if not output:
+            raise ValueError(f"{name} 无法运行，请用 doctor 检查环境并补齐 Rust 工具组")
+        versions[name] = output.splitlines()[0]
+        if name == "rustc":
+            match = re.search(r"^host: ([A-Za-z0-9_-]+)$", output, re.M)
+            if not match:
+                raise ValueError("无法识别 rustc -vV 的主机目标")
+            versions["target"] = match[1]
+            versions["rustc"] = output
+    if ui:
+        from . import collect
+        node = executable(env, "node")
+        versions["node"] = probe(root, env, node, "--version")
+        if not versions["node"]:
+            raise ValueError("界面测试需要 Node，请切换环境或准备 node 组件")
+        selected_node = Path(shutil.which("node", path=env["PATH"])).resolve()
+        from .paths import load
+        for base in (selected_node.parent / "node_modules", selected_node.parent.parent / "lib/node_modules"):
+            manifest = base / "npm/package.json"
+            if manifest.is_file():
+                versions["npm"] = load(manifest).get("version")
+                break
+        versions["playwright"] = collect.playwright_info(root, env)
+        versions["browser"] = collect.browser_info(root, env)
+        if not probe(root, env, node, "-e", "const pw=require(process.env.CLOUD_DRIVE_PLAYWRIGHT||'playwright');"
+                     "if (pw.chromium) console.log('ok')"):
+            raise ValueError("选用的 Node 无法载入 Playwright，请检查组合")
+    return versions
+
+
+def dependencies(root, args, env, versions):
+    cargo = executable(env, "cargo")
+    cmd = [cargo, "fetch", "--locked", "--target", versions["target"]]
+    local = args.offline or env.get("CARGO_NET_OFFLINE") == "true"
+    if local:
+        result = subprocess.run([*cmd, "--offline"], cwd=root, env=env, stderr=subprocess.PIPE)
+        if not result.returncode:
+            return
+        if env["CARGO_HOME"] == str(root / ".work/vendor-home") or not permission(args, "Cargo 依赖"):
+            message = result.stderr.decode("utf-8", "replace").replace("\r\n", "\n").strip()
+            raise ValueError(f"离线依赖预检失败，原产物保留。请补齐依赖或切换方案\n{message}")
+        offline_mode(env, False)
+    if subprocess.run(cmd, cwd=root, env=env).returncode:
+        raise ValueError("Cargo 依赖预检失败，原产物保留，请检查 Cargo.lock 和资源来源")
+    if args.offline:
+        offline_mode(env, True)
+
+
+def preflight(root, args, env, prepare_runtime, *, suite=False):
+    profile = choose_profile(root, args)
+    ui = getattr(args, "ui", False)
+    parts = profiles.BUILD + (profiles.UI if ui else ())
+    sources = profile["sources"]
+    print(" · ".join(f"{k}={sources[k][:12]}" for k in parts), flush=True)
+    paths, info = profiles.resolve(root, sources, parts)
+    offline_mode(env, args.offline)
+    bind(root, env, paths, suite=suite)
+    versions = required_tools(root, env, suite, ui)
+    if "rust" in paths and versions["target"] != profiles.target():
+        raise ValueError("包中 rustc 的主机目标与平台不一致")
+    if "v8" in paths:
+        env["CLOUD_DRIVE_V8"] = str(paths["v8"])
+    try:
+        prepare_runtime(env, args.offline)
+    except MissingRuntime:
+        if "v8" in paths or not permission(args, "V8 静态库"):
+            raise
+        prepare_runtime(env, False)
+    if args.action in ("build", "verify") or args.ask:
+        dependencies(root, args, env, versions)
+    if "cargo" in paths:
+        args.offline = True
+    if "browser" in info and info["browser"].get("revision") != versions["browser"].get("revision"):
+        raise ValueError("包内 Chromium 修订与所选 Playwright 不匹配")
+    return profile, versions

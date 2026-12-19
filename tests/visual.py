@@ -4,6 +4,7 @@ import http.client
 from contextlib import closing
 import json
 import os
+from pathlib import Path
 import secrets
 import shutil
 import sqlite3
@@ -15,6 +16,9 @@ import zlib
 from media_sources import configure, purge, save
 from photo_fixtures import _chunk, transfer
 from support import Client, WORK, instance, server
+
+HELPERS = Path(os.environ.get("CLOUD_DRIVE_TEST_ASSETS", WORK / "media")) / "helpers"
+MODELS = Path(os.environ.get("CLOUD_DRIVE_TEST_ASSETS", WORK.parent)) / "models"
 
 
 def picture(width=160, cut=.5, alternate=False, reverse=False):
@@ -153,9 +157,9 @@ def footage(folder):
 
 def check_video(binary, models):
     folder = binary.parent
-    shutil.copytree(WORK / "media" / "helpers", folder / "helpers")
+    shutil.copytree(HELPERS, folder / "helpers")
     if models:
-        shutil.copytree(WORK.parent / "models", folder / "models")
+        shutil.copytree(MODELS, folder / "models")
     data = footage(folder)
     with server(binary) as api, closing(sqlite3.connect(folder / "data/state/drive.sqlite3")) as db:
         api.action("setup", name="owner", password=secrets.token_hex(16))

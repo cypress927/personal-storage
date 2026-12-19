@@ -113,7 +113,9 @@ def run():
     parser = argparse.ArgumentParser(description="获取或检查云盘本地分析模型。仅 install 会联网")
     parser.add_argument("command", choices=("install", "verify"))
     parser.add_argument("pack", choices=("faces", "clip", "all"), nargs="?", default="all")
-    parser.add_argument("--dist", action="store_true", help="使用 dist/models 目录")
+    where = parser.add_mutually_exclusive_group()
+    where.add_argument("--directory", type=Path, help="在指定目录内准备 models/")
+    where.add_argument("--dist", action="store_true", help="使用 dist/models 目录")
     parser.add_argument("--from-dir", type=Path, help="用本地资源目录离线安装")
     args = parser.parse_args()
     manifest = json.loads(Path(__file__).with_name("models.json").read_text(encoding="utf-8"))
@@ -121,7 +123,10 @@ def run():
     if not expected or any(Path(i["name"]).name != i["name"] or i["name"] in ("", ".", "..")
                            for i in expected):
         raise ValueError("无效的模型清单")
-    dest = (ROOT / "dist" if args.dist else ROOT) / "models"
+    dest = (args.directory or (ROOT / "dist" if args.dist else ROOT)) / "models"
+    if args.directory:
+        if not safe(args.directory, True):
+            raise ValueError("目标目录不存在")
     if args.dist:
         safe(dest.parent, True)
     safe(dest, True)

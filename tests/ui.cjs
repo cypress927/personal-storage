@@ -1,4 +1,4 @@
-const { chromium } = require("playwright");
+const { chromium } = require(process.env.CLOUD_DRIVE_PLAYWRIGHT || "playwright");
 const { spawn } = require("node:child_process");
 const { once } = require("node:events");
 const fs = require("node:fs");

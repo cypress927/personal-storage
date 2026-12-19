@@ -15,6 +15,9 @@ from media_sources import configure, save
 from photo_fixtures import label, transfer
 from support import WORK, instance, server
 
+HELPERS = Path(os.environ.get("CLOUD_DRIVE_TEST_ASSETS", WORK / "media")) / "helpers"
+MODELS = Path(os.environ.get("CLOUD_DRIVE_TEST_ASSETS", WORK.parent)) / "models"
+
 
 def wait(read, condition):
     end = time.monotonic() + 90
@@ -27,7 +30,7 @@ def wait(read, condition):
 
 
 def fixture(directory, image=None):
-    ffmpeg = WORK / "media/helpers" / ("ffmpeg.exe" if os.name == "nt" else "ffmpeg")
+    ffmpeg = HELPERS / ("ffmpeg.exe" if os.name == "nt" else "ffmpeg")
     output = directory / ("portrait.mp4" if image else "clip.mp4")
     # One blank frame, then two frames with the same legible word.
     subprocess.run([ffmpeg, "-v", "error", "-f", "image2pipe", "-framerate", "1",
@@ -87,7 +90,7 @@ def check(binary, real, models, portrait):
         source = api.node(file)["media"]["source"]
         assert source == api.node(copy)["photo"]["source"]
         if real:
-            shutil.copytree(WORK / "media/helpers", path / "helpers")
+            shutil.copytree(HELPERS, path / "helpers")
             api.action("indexRetry", category="all", id=file)
             api.wait_index(file)
             assert api.node(copy)["index"] == "ready"
@@ -104,7 +107,7 @@ def check(binary, real, models, portrait):
             assert not list((path / "data/maintenance").glob("video-*"))
             print("通过：安装解码器后重试、跨空间实际抽帧、GPS、缩略图、画面文字及命中秒数")
             if models:
-                shutil.copytree(WORK.parent / "models", path / "models")
+                shutil.copytree(MODELS, path / "models")
                 settings(faces=True, scenes=True, semantic=True)
                 for kind in ("faces", "scenes", "semantic"):
                     wait(lambda: api.node(file)["media"], lambda m: m["index"][kind] != "pending")

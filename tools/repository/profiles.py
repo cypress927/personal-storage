@@ -1,0 +1,187 @@
+"""Named selections contain policy and immutable package IDs, never local paths."""
+import platform
+import re
+
+from .paths import directory, load, save_json, validate, digest
+
+BUILD = ("rust", "cargo", "v8")
+UI = ("node", "playwright", "browser")
+MEDIA = ("faces", "clip", "ffmpeg", "speech", "rclone")
+COMPONENTS = BUILD + UI + MEDIA + ("fixtures",)
+REAL = {"media": ("ffmpeg", "faces", "clip"), "vision": ("ffmpeg", "faces", "clip", "fixtures"),
+        "webdav": ("rclone",), "all": ("ffmpeg", "faces", "clip", "fixtures", "rclone")}
+SCOPES = {"build": BUILD, "ui": BUILD + UI, "full": BUILD + UI + MEDIA}
+POLICIES = {"offline": "只用本地资源", "ask": "缺少时询问", "allow": "可联网补齐"}
+PLATFORM_SPECIFIC = {"rust", "v8", "node", "browser", "ffmpeg", "speech", "rclone"}
+
+
+def target():
+    arch = platform.machine().lower()
+    arch = {"amd64": "x86_64", "arm64": "aarch64"}.get(arch, arch)
+    os_name = platform.system()
+    return arch + "-" + {"Windows": "pc-windows-msvc", "Darwin": "apple-darwin",
+                         "Linux": "unknown-linux-gnu"}.get(os_name, os_name.lower())
+
+
+def check_name(name):
+    if (not isinstance(name, str) or not re.fullmatch(r"[\w-]{1,48}", name)
+            or re.fullmatch(r"system|con|prn|aux|nul|com\d|lpt\d", name, re.I)):
+        raise ValueError("方案名请用 1 到 48 个汉字、字母、数字、下划线或短横线，避免系统保留名")
+
+
+def system():
+    return {"name": "system", "network": "allow", "sources": dict.fromkeys(COMPONENTS, "system")}
+
+
+def active(root):
+    path = directory(root, ".local") / "settings.json"
+    name = load(path, {"active": "system"}).get("active")
+    if name != "system":
+        check_name(name)
+    return name
+
+
+def names(root):
+    return sorted(p.stem for p in directory(root, ".local", "profiles").glob("*.json"))
+
+
+def read(root, name=None):
+    if name is None:
+        name = active(root)
+    if name == "system":
+        return system()
+    check_name(name)
+    path = directory(root, ".local", "profiles") / (name + ".json")
+    profile = load(path)
+    if profile is None:
+        raise ValueError(f"找不到方案 {name}，请执行 env list 或 env reset")
+    sources = profile.get("sources")
+    if (profile.get("name") != name or profile.get("network") not in tuple(POLICIES)
+            or not isinstance(sources, dict) or set(sources) != set(COMPONENTS)
+            or not all(isinstance(i, str) and re.fullmatch(r"system|off|[0-9a-f]{64}", i)
+                       for i in sources.values())):
+        raise ValueError(f"方案 {name} 格式异常，可用 env reset 后重新保存")
+    return profile
+
+
+def summary(profile):
+    return f"环境 {profile['name']} · {POLICIES[profile['network']]}"
+
+
+def references(root, key):
+    return [name for name in names(root) if key in read(root, name)["sources"].values()]
+
+
+def identify(root, prefix):
+    from . import packages
+    if not re.fullmatch("[0-9a-f]{8,64}", prefix):
+        raise ValueError("请输入资源包 SHA-256 或至少 8 位的唯一前缀")
+    matches = [key for key in packages.list_packs(root) if key.startswith(prefix)]
+    if len(matches) != 1:
+        raise ValueError(f"找不到唯一资源包 {prefix}，请用 pack list 核对或重新导入")
+    return matches[0]
+
+
+def pairs(items):
+    result = {}
+    for item in items or ():
+        part, _, value = item.partition("=")
+        if part not in COMPONENTS or not value or part in result:
+            raise ValueError("请为每个组件指定一个来源，例如 rust=system")
+        result[part] = value
+    return result
+
+
+def configure(root, args):
+    from . import packages
+    check_name(args.name)
+    path = directory(root, ".local", "profiles", create=True) / (args.name + ".json")
+    exists = validate(path, False)
+    if exists and (not args.replace or args.name not in names(root)):
+        raise ValueError("已存在同名方案，修改原方案请使用原名和 --replace")
+    if args.package:
+        key = identify(root, args.package)
+        parts = packages.inspect_pack(root, key)["components"]
+        profile = {"network": "offline", "sources": {
+            item: key if item in parts else "off" for item in COMPONENTS}}
+    else:
+        profile = read(root, args.base or (args.name if exists else "system"))
+    profile["name"] = args.name
+    if args.network:
+        profile["network"] = args.network
+    for part, source in pairs(args.overrides).items():
+        if source not in ("off", "system"):
+            source = identify(root, source)
+            if part not in packages.inspect_pack(root, source)["components"]:
+                raise ValueError(f"所选包不包含 {part}")
+        profile["sources"][part] = source
+    save_json(path, profile)
+    print(f"已保存方案 {args.name}")
+
+
+def resolve(root, sources, components):
+    """Only open packages for requested parts. Never substitute another source."""
+    from . import packages
+    groups = {}
+    paths, details = {}, {}
+    for part in components:
+        key = sources[part]
+        if key == "off":
+            raise ValueError(f"方案未启用 {part}，请用 env save 修改来源或选择其他方案")
+        if key != "system":
+            groups.setdefault(key, []).append(part)
+    for key, parts in groups.items():
+        try:
+            meta = packages.inspect_pack(root, key)
+            for part in parts:
+                info = meta["components"].get(part)
+                if not isinstance(info, dict):
+                    raise ValueError(f"缺少 {part}")
+                if part in PLATFORM_SPECIFIC and meta.get("target") != target():
+                    raise ValueError(f"{part} 与本机不兼容，包为 {meta.get('target')}，需要 {target()}")
+                if part == "cargo" and info.get("lock") != digest(root / "Cargo.lock"):
+                    raise ValueError("Cargo.lock 已变化，请更换依赖包或明确改用 cargo=system")
+                details[part] = info
+            paths.update(packages.deploy_many(root, key, parts))
+        except (ValueError, OSError) as error:
+            raise ValueError(f"资源包 {key[:12]} 无法提供 {', '.join(parts)}，{error}。可重新导入或切换方案") from error
+    return paths, details
+
+
+def run(root, args):
+    action = args.operation
+    if action == "list":
+        current = active(root)
+        for name in ["system", *names(root)]:
+            print("→" if name == current else " ", name)
+    elif action == "show":
+        profile = read(root, args.name)
+        print(summary(profile))
+        for key, value in profile["sources"].items():
+            print(f"  {key:<12} {value}")
+    elif action == "report":
+        record = load(directory(root, ".local", "reports") / "latest.json")
+        if not record:
+            print("尚未执行构建或测试")
+        else:
+            import json
+            print(json.dumps(record, indent=2, ensure_ascii=False))
+    elif action == "delete":
+        check_name(args.name)
+        if args.name == active(root):
+            raise ValueError("请先用 env reset 或 env use 切换当前方案")
+        if not args.yes:
+            raise ValueError("删除方案请加 --yes，原包不受影响")
+        path = directory(root, ".local", "profiles") / (args.name + ".json")
+        if validate(path, False):
+            path.unlink()
+        print(f"已移除方案 {args.name}，资源包保留")
+    else:
+        if action == "save":
+            configure(root, args)
+            if not args.use:
+                return 0
+        profile = system() if action == "reset" else read(root, args.name)
+        save_json(directory(root, ".local", create=True) / "settings.json", {"active": profile["name"]})
+        print("当前" + summary(profile))
+    return 0

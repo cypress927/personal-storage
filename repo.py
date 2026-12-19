@@ -11,13 +11,16 @@ import platform
 import re
 import runpy
 import shutil
-import stat
 import subprocess
 import sys
 import tempfile
 import unicodedata
 from urllib.request import urlopen
 
+
+sys.dont_write_bytecode = True
+from tools.repository.paths import ensure, validate
+from tools.repository import assets, bundles, commands, environment, profiles, reports, vcs
 
 ROOT = Path(__file__).resolve().parent
 WORK = ROOT / ".work"
@@ -26,29 +29,6 @@ DIST = ROOT / "dist"
 PROGRAM = "cloud-drive.exe" if os.name == "nt" else "cloud-drive"
 PYTHON = "py -3" if os.name == "nt" else "python3"
 REPO = PYTHON + " repo.py"
-
-
-def validate(path, directory):
-    """Check without following symlinks, including Windows junctions."""
-    try:
-        info = path.lstat()
-    except FileNotFoundError:
-        return False
-    if stat.S_ISLNK(info.st_mode) or (
-        getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
-    ):
-        raise ValueError(f"路径为链接或重解析点，已停止操作 {path}")
-    if directory:
-        if not stat.S_ISDIR(info.st_mode) or os.path.ismount(path):
-            raise ValueError(f"目录类型异常或为挂载点，已停止操作 {path}")
-    elif not stat.S_ISREG(info.st_mode):
-        raise ValueError(f"不是普通文件，已停止操作 {path}")
-    return True
-
-
-def ensure(path):
-    if not validate(path, True):
-        path.mkdir()
 
 
 def lock(handle):
@@ -158,14 +138,20 @@ def build_environment(toolchain=None):
         PYTHONDONTWRITEBYTECODE="1", NODE_DISABLE_COMPILE_CACHE="1",
         npm_config_cache=str(cache / "npm"),
     )
-    env.pop("CARGO_BUILD_TARGET", None)
+    for key in ("CARGO_BUILD_TARGET", "CLOUD_DRIVE_V8", "CLOUD_DRIVE_PLAYWRIGHT",
+                "RUSTY_V8_ARCHIVE", "RUSTY_V8_MIRROR", "RUSTY_V8_SRC_BINDING_PATH",
+                "V8_FROM_SOURCE", "V8_FORCE_DEBUG"):
+        env.pop(key, None)
+    env.update(RUSTUP_AUTO_INSTALL="0", RUSTUP_NO_UPDATE_CHECK="1", PIP_DISABLE_PIP_VERSION_CHECK="1",
+               XDG_CONFIG_HOME=str(home / ".config"), XDG_DATA_HOME=str(home / ".local/share"),
+               XDG_STATE_HOME=str(home / ".local/state"), GIT_CONFIG_NOSYSTEM="1")
     if os.name == "nt":
         env.update(USERPROFILE=str(home), LOCALAPPDATA=str(cache), APPDATA=str(home))
     return env
 
 
 def host_target(env):
-    rust = subprocess.run(["rustc", "-vV"], cwd=ROOT, env=env, text=True,
+    rust = subprocess.run([environment.executable(env, "rustc"), "-vV"], cwd=ROOT, env=env, text=True,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     target = re.search(r"^host: ([A-Za-z0-9_-]+)$", rust.stdout, re.M)
     if rust.returncode or not target:
@@ -215,9 +201,14 @@ def prepare_runtime(env, offline):
     cache = WORK / "cargo/.rusty_v8"
     ensure(cache)
     dest = cache / f"v{version}-{name}"
-    if not verified_archive(dest, size, digest):
+    if "CLOUD_DRIVE_V8" in env:
+        source = Path(env["CLOUD_DRIVE_V8"])
+        dest = source / dest.name if source.is_dir() else source
+        if not verified_archive(dest, size, digest):
+            raise ValueError(f"指定的 V8 与 {name} 的大小或摘要不符")
+    elif not verified_archive(dest, size, digest):
         if offline:
-            raise ValueError(f"缺少或损坏的 V8 缓存 {dest}，联网后执行 {REPO} fetch")
+            raise environment.MissingRuntime(f"缺少或损坏的 V8 缓存 {dest}，联网后执行 {REPO} fetch")
         url = f"https://github.com/denoland/rusty_v8/releases/download/v{version}/{name}"
         print(f"正在获取 V8 {version} 静态库 · {name} · {size/1e6:.1f} MB", flush=True)
         with tempfile.NamedTemporaryFile(dir=WORK / "tmp", delete=False) as out:
@@ -267,8 +258,19 @@ def development_cargo(command):
             validate(TARGET, True)
         toolchain = command[1][1:] if len(command) > 1 and command[1].startswith("+") else None
         env = build_environment(toolchain)
-        if action in ("build", "b", "clippy", "check", "c", "test", "t", "run", "r",
-                      "doc", "d", "bench", "rustc"):
+        if action != "clean":
+            profile = profiles.read(ROOT)
+            if toolchain and profile["sources"]["rust"] != "system":
+                raise ValueError("指定 +toolchain 前请先切换到本机 Rust 方案")
+            needs_v8 = action in ("build", "b", "clippy", "check", "c", "test", "t", "run", "r",
+                                  "doc", "d", "bench", "rustc")
+            paths, _ = profiles.resolve(ROOT, profile["sources"], profiles.BUILD if needs_v8 else ("rust", "cargo"))
+            environment.bind(ROOT, env, paths, suite=action in ("clippy", "fmt"))
+            if "v8" in paths:
+                env["CLOUD_DRIVE_V8"] = str(paths["v8"])
+            if profile["network"] != "allow":
+                environment.offline_mode(env, True)
+        if action != "clean" and needs_v8:
             options = command[:command.index("--")] if "--" in command else command
             offline = ("--offline" in options or "--frozen" in options
                        or env.get("CARGO_NET_OFFLINE", "").lower() in ("true", "1"))
@@ -337,21 +339,12 @@ def docs(check):
     print(f"已更新 {out} · {version}", flush=True)
 
 
-def verify(args):
+def verify(args, env, extra):
     """Exercise the release build in .work. Only verify cleans and publishes."""
-    docs(check=True)
     publishing = args.action == "verify"
     if publishing:
         clean()
-    else:
-        # An incremental build must not follow a link into the published tree.
-        validate(TARGET, True)
-        validate(TARGET / "release", True)
-        validate(TARGET / "release" / PROGRAM, False)
-    env = build_environment()
-    # The API tests rely on assert for both requests and result checks.
     env.pop("PYTHONOPTIMIZE", None)
-    prepare_runtime(env, args.offline)
     env["PROFILE"] = "release"
     locked = ["--locked"] + (["--offline"] if args.offline else [])
     commands = [
@@ -366,7 +359,9 @@ def verify(args):
                                  "jobs", "background", "models_check", "remote_files", "remote_site"))
     if args.ui:
         commands.extend([["node", "tests/ui.cjs"], ["node", "tests/media_ui.cjs"], ["node", "tests/visual_ui.cjs"]])
-    for cmd in commands:
+    for cmd in commands + extra:
+        if cmd[0] in ("cargo", "node"):
+            cmd[0] = environment.executable(env, cmd[0])
         print("→", " ".join(cmd), flush=True)
         result = subprocess.run(cmd, cwd=ROOT, env=env)
         if result.returncode:
@@ -404,25 +399,33 @@ def guide(*, compact=False):
 两项操作均保留 dist/data/、dist/models/ 和 dist/helpers/。详细步骤见 docs/构建.md。""")
 
 
-def doctor():
-    env = build_environment()
+def doctor(args):
     print(f"主机 {platform.system()} {platform.machine()} · Python {platform.python_version()}")
-    print("构建需要 Python 3.9+、近期稳定版 Rust 和本机 C/C++ 工具链。")
-    available = sys.version_info >= (3, 9)
-    for name in ("rustc", "cargo", "rustfmt", "cargo-clippy", "node"):
-        found = shutil.which(name, path=env["PATH"])
-        print(f"  {name:<15} {found or '未找到'}")
-        if name in ("rustc", "cargo") and not found:
-            available = False
-    print("  rustfmt 和 Clippy 用于完整验证，Node、Playwright 和浏览器仅用于界面测试。")
-    print("  Windows 请安装 Rust MSVC 工具链、Visual Studio C++ 生成工具和 Windows SDK。"
-          if os.name == "nt" else "  macOS 需 Xcode 命令行工具，Linux 需 C/C++ 编译器和开发头文件。")
-    if available:
-        target = host_target(env)
-        version, name, size, _ = runtime_asset(target)
-        print(f"  原生目标 {target} · V8 {version} · {name} · {size/1e6:.1f} MB")
-        print("已找到基础工具。使用“检查编译目标”验证编译器及依赖能否工作。")
-    return 0 if available else 1
+    print("Windows 需 MSVC 和 Windows SDK，macOS 需 Xcode 命令行工具，Linux 需 C/C++ 编译器与开发头文件。")
+    profile = profiles.read(ROOT, args.profile)
+    print(profiles.summary(profile))
+    env = build_environment()
+    parts = profiles.SCOPES["ui" if args.ui else "build"]
+    for part in parts:
+        print(f"  {part:<12} {profile['sources'][part][:12]}")
+    paths, _ = profiles.resolve(ROOT, profile["sources"], parts)
+    environment.bind(ROOT, env, paths, suite=args.ui)
+    environment.offline_mode(env, True)
+    versions = environment.required_tools(ROOT, env, args.ui, args.ui)
+    for name, value in versions.items():
+        print(f"  {name:<12} {str(value).splitlines()[0]}")
+    if "v8" in paths:
+        env["CLOUD_DRIVE_V8"] = str(paths["v8"])
+    try:
+        prepare_runtime(env, True)
+        args.offline, args.ask = True, False
+        environment.dependencies(ROOT, args, env, versions)
+    except (ValueError, OSError) as problem:
+        print(f"本地依赖不完整 · {problem}")
+        print("本机模式可用 fetch 补齐，离线方案请检查 pack list 和 env show。")
+        return 1
+    print("本地依赖预检通过 · " + reports.compare(ROOT, profile, versions, env))
+    return 0
 
 
 def parse(argv):
@@ -431,7 +434,10 @@ def parse(argv):
     actions.add_parser("clean", help="只清理编译产物")
     actions.add_parser("clean-cache", help="仅移除托管的 Cargo 仓库缓存与 V8 静态库缓存")
     actions.add_parser("guide", help="查看启动、停机、清理和升级说明")
-    actions.add_parser("doctor", help="检查本机构建环境")
+    commands.add_parsers(actions)
+    check = actions.add_parser("doctor", help="检查所选构建环境，不联网")
+    check.add_argument("--ui", action="store_true", help="同时检查浏览器测试所需组件")
+    commands.selection(check, offline=False)
     helper = actions.add_parser("helper", help="管理 WebDAV、SFTP、SMB 备份助手")
     helper.add_argument("--install", action="store_true", help="校验后安装，默认仅离线检查")
     helper.add_argument("--directory", default=str(DIST), help="可执行文件所在目录，默认 dist")
@@ -446,20 +452,23 @@ def parse(argv):
     model.add_argument("command", choices=("install", "verify"))
     model.add_argument("pack", choices=("faces", "clip", "all"), nargs="?", default="all")
     model.add_argument("--dist", action="store_true", help="选择 dist/models 而非根目录 models")
+    for option in (model, helper, video):
+        commands.selection(option)
     document = actions.add_parser("docs", help="从设计文档和插图生成离线 HTML")
     document.add_argument("--check", action="store_true", help="只核对版本与文档，不更新文件")
     for name, title in (("build", "清理并构建"), ("test", "运行 Rust 测试，加 --all 在 .work/ 内运行全套测试"),
                         ("verify", "核对文档，清理、构建、回归测试，通过后再发布"),
                         ("check", "检查全部目标"), ("fetch", "下载锁定的依赖")):
         command = actions.add_parser(name, help=title)
-        if name != "fetch":
-            command.add_argument("--offline", action="store_true", help="仅使用本地依赖")
+        commands.selection(command)
         if name == "build":
             command.add_argument("--debug", action="store_true", help="构建调试版")
         if name == "test":
             command.add_argument("--all", action="store_true",
                                  help="检查文档，增量构建发布版并运行全套测试，保留 dist/")
         if name in ("test", "verify"):
+            command.add_argument("--real", choices=("media", "vision", "webdav", "all"),
+                                 help="在完整回归上增加真实材料测试，媒体和视觉包含界面回归")
             command.add_argument("--ui", action="store_true",
                                  help="增加 Playwright 浏览器回归" + ("，包含 --all" if name == "test" else ""))
     return parser.parse_args(argv)
@@ -467,6 +476,7 @@ def parse(argv):
 
 def execute(argv, *, from_menu=False):
     args = parse(argv)
+    args.interactive = from_menu
     result = run_action(args)
     if result == 0 and args.action in ("build", "verify"):
         guide(compact=from_menu)
@@ -478,56 +488,74 @@ def run_action(args):
         guide()
         return 0
     with repository_lock():
+        if args.action == "git":
+            return vcs.run(ROOT, args)
+        if args.action == "env":
+            return profiles.run(ROOT, args)
+        if args.action == "pack":
+            return bundles.run(ROOT, build_environment(), args, prepare_runtime)
         if args.action == "doctor":
-            return doctor()
-        if args.action == "clean-cache":
-            clean_cache()
+            return doctor(args)
+        if args.action in ("clean-cache", "clean"):
+            (clean_cache if args.action == "clean-cache" else clean)()
             return 0
         if args.action in ("helper", "media"):
-            script = "tools/media.py" if args.action == "media" else "tools/rclone.py"
-            cmd = [sys.executable, "-B", script, "--directory", str(Path(args.directory).absolute())]
-            if args.action == "media":
-                if args.speech:
-                    cmd.append("--speech")
-                if args.from_model:
-                    cmd.extend(["--from-model", str(Path(args.from_model).absolute())])
-            if args.from_archive:
-                if not args.install:
-                    raise SystemExit("从本地安装包安装需要指定 --install")
-                cmd.extend(["--from-archive", str(Path(args.from_archive).absolute())])
-            if not args.install:
-                cmd.append("--check")
-            return subprocess.run(cmd, cwd=ROOT, env=build_environment()).returncode
+            return assets.helper(ROOT, build_environment(), args)
         if args.action == "models":
-            cmd = [sys.executable, "-B", "tools/models.py", args.command, args.pack]
-            if args.dist:
-                cmd.append("--dist")
-            return subprocess.run(cmd, cwd=ROOT, env=build_environment()).returncode
+            return assets.models(ROOT, build_environment(), args)
         if args.action == "docs":
             docs(args.check)
             return 0
-        if args.action == "verify" or (args.action == "test" and (args.all or args.ui)):
-            return verify(args)
-        if args.action in ("clean", "build"):
-            clean()
-        if args.action == "clean":
-            return 0
-        validate(TARGET, True)
-        cmd = ["cargo", args.action, "--locked"]
-        if getattr(args, "offline", False):
-            cmd.append("--offline")
-        if args.action == "build" and not args.debug:
-            cmd.append("--release")
-        if args.action == "check":
-            cmd.append("--all-targets")
-        env = build_environment()
-        prepare_runtime(env, getattr(args, "offline", False))
-        result = subprocess.run(cmd, cwd=ROOT, env=env)
-        if result.returncode == 0 and args.action == "build":
-            publish("debug" if args.debug else "release")
-        elif result.returncode == 0 and args.action == "fetch":
-            print(f"依赖已缓存，可以运行 {REPO} build --offline")
-        return result.returncode
+        return compile_action(args)
+
+
+def compile_action(args):
+    real_mode = getattr(args, "real", None)
+    if real_mode in ("media", "vision", "all"):
+        args.ui = True
+    suite = args.action == "verify" or (args.action == "test" and (args.all or args.ui or real_mode))
+    if suite:
+        docs(check=True)
+    validate(TARGET, True)
+    if suite or args.action == "build":
+        profile_dir = "debug" if getattr(args, "debug", False) else "release"
+        validate(TARGET / profile_dir, True)
+        validate(TARGET / profile_dir / PROGRAM, False)
+    env = build_environment()
+    profile, versions = environment.preflight(ROOT, args, env, prepare_runtime, suite=suite)
+    print(reports.compare(ROOT, profile, versions, env))
+    status = 1
+    try:
+        if suite:
+            with tempfile.TemporaryDirectory(dir=WORK / "tmp", prefix="suite-") as temp:
+                extra = []
+                if real_mode:
+                    from tools.repository import real
+                    extra = real.commands(ROOT, env, args, Path(temp))
+                status = verify(args, env, extra)
+        else:
+            status = cargo_action(args, env)
+        return status
+    finally:
+        reports.record(ROOT, args, env, profile, versions, status)
+
+
+def cargo_action(args, env):
+    if args.action == "build":
+        clean()
+    cmd = [environment.executable(env, "cargo"), args.action, "--locked"]
+    if args.offline:
+        cmd.append("--offline")
+    if args.action == "build" and not args.debug:
+        cmd.append("--release")
+    if args.action == "check":
+        cmd.append("--all-targets")
+    result = subprocess.run(cmd, cwd=ROOT, env=env)
+    if result.returncode == 0 and args.action == "build":
+        publish("debug" if args.debug else "release")
+    elif result.returncode == 0 and args.action == "fetch":
+        print(f"依赖已准备，可以运行 {REPO} build --offline")
+    return result.returncode
 
 
 MENU = {
@@ -546,6 +574,9 @@ MENU = {
     "13": ("增量构建并运行全套测试（保留 dist/）", ["test", "--all"]),
     "14": ("管理外部备份助手（WebDAV、SFTP、Samba）", ["helper"]),
     "15": ("校验或安装视频与语音工具", ["media"]),
+    "16": ("选择和管理环境、查看验证报告", ["env"]),
+    "17": ("导入、导出和清理离线资源包", ["pack"]),
+    "18": ("Git 版本管理与源码导出", ["git"]),
 }
 
 
@@ -555,7 +586,11 @@ def show_menu():
     binary = DIST / PROGRAM
     print(f"\nPersonal Storage {release} · 仓库工具 · {system} {platform.machine()}")
     print("发布程序", binary, "（已存在）" if binary.is_file() else "（尚未构建）")
-    print("首次使用建议选 3 检查环境，再选 1 构建。选 11 查看运行说明。\n")
+    try:
+        print(profiles.summary(profiles.read(ROOT)))
+    except (ValueError, OSError) as error:
+        print(f"无法读取环境 · {error}，可选 16 恢复本机模式。")
+    print("本机先选 3 检查，再选 1 构建。离线先选 17 导入，再选 16 切换。选 11 查看运行说明。\n")
 
     # These labels contain Chinese and ASCII. Align by terminal cells so a
     # long label never wraps underneath another option in the second column.
@@ -590,6 +625,12 @@ def choose(prompt, choices):
 def plan(argv):
     args = list(argv)
     action = args[0]
+    if action == "env":
+        return commands.profile_plan(ROOT, choose)
+    if action == "pack":
+        return commands.package_plan(ROOT, choose)
+    if action == "git":
+        return vcs.plan(choose)
     if action in ("doctor", "guide"):
         return args
     if action == "media":
@@ -603,7 +644,7 @@ def plan(argv):
         if pack == "0":
             return []
         command = choose("安装会核对固定来源并补齐缺失或损坏的工具。不会自动启用索引或执行重试。",
-                         {"1": "只检查（离线）", "2": "联网下载并安装"})
+                         {"1": "只检查（离线）", "2": "按当前方案补齐并安装"})
         if command == "0":
             return []
         args += ["--directory", str(DIST if where == "1" else ROOT)]
@@ -616,7 +657,7 @@ def plan(argv):
                        {"1": str(DIST), "2": str(ROOT)})
         if where == "0":
             return []
-        command = choose("安装会下载并核对指定版本的官方工具，不会创建任务或连接存储。",
+        command = choose("安装会按当前方案获取并核对指定版本的官方工具，不会创建任务或连接存储。",
                          {"1": "只检查（离线）", "2": "安装到所选目录的 helpers 子目录"})
         if command == "0":
             return []
@@ -626,7 +667,7 @@ def plan(argv):
                        {"1": str(DIST / PROGRAM), "2": str(ROOT / PROGRAM)})
         if where == "0":
             return []
-        command = choose("在线安装只补齐缺失或损坏的资源，安装不会自动开启分析。",
+        command = choose("按方案安装只补齐缺失或损坏的资源，安装不会自动开启分析。",
                          {"1": "校验本地文件（离线）", "2": "联网下载并校验"})
         if command == "0":
             return []
@@ -649,27 +690,34 @@ def plan(argv):
         if action == "test":
             print("复用现有编译产物，测试成功或失败都保留 dist/ 中的程序。")
         scope = choose("选择测试范围",
-                       {"1": "运行全套测试", "2": "增加界面测试（需 Node、Playwright 和 Chromium）"})
+                       {"1": "运行全套测试", "2": "增加界面测试（需 Node、Playwright 和 Chromium）",
+                        "3": "增加真实材料回归，需提前准备对应资源"})
         if scope == "0":
             return []
         if scope == "2":
             args.append("--ui")
+        elif scope == "3":
+            real = commands.pick(choose, "需要的资源将准备到临时实例", ["media", "vision", "webdav", "all"],
+                                 ["界面、模型与视频解码", "界面、模型、解码和指定样本", "本机 WebDAV 与 rclone", "全部"])
+            if not real:
+                return []
+            args.extend(["--real", real])
     elif action == "test":
         print("使用 .work/ 中的测试目录，不替换 dist/ 中的程序。")
     elif action == "check":
         print("检查程序和测试代码能否编译，不发布可执行文件。")
     elif action == "clean-cache":
         print(f"将删除 {WORK / 'cargo/registry'} 和 {WORK / 'cargo/.rusty_v8'}。")
-        print("保留编译产物和运行数据。下次构建需联网，请先结束其他编译任务。")
+        print("保留编译产物和运行数据。使用本机依赖时下次构建可能需联网，请先结束其他编译任务。")
     elif action == "fetch":
         print(f"准备 Cargo.lock 中的依赖及本平台的 V8 静态库，缓存于 {WORK / 'cargo'}。")
     if action in ("build", "verify", "clean"):
         print(f"清理范围为 {TARGET} 和 {DIST / PROGRAM}。")
         print("请先停止正在使用这些产物的程序。保留运行数据、模型和依赖缓存。")
         if action != "clean":
-            print(f"先清理再编译。成功发布到 {DIST / PROGRAM}，失败时旧发布程序也已删除。")
+            print(f"预检通过后先清理再编译。成功发布到 {DIST / PROGRAM}，失败时旧发布程序也已删除。")
     if action in ("build", "verify", "test", "check"):
-        network = choose("依赖模式", {"1": "允许联网补齐缺失的依赖", "2": "离线，仅使用已缓存的依赖"})
+        network = choose("依赖模式", {"1": "按当前方案的联网策略执行", "2": "本次仅使用本地资源"})
         if network == "0":
             return []
         if network == "2":
@@ -697,12 +745,19 @@ def interactive():
         at_menu = False
         title, command = MENU[choice]
         print(f"\n{choice}. {title}")
-        args = plan(command)
+        try:
+            args = plan(command)
+        except (ValueError, OSError) as error:
+            print(f"无法准备操作，{error}")
+            continue
         if not args:
             print("已取消，未执行操作。")
             continue
         try:
             result = execute(args, from_menu=True)
+            if not result and args[0] == "git" and args[1] in ("pull", "switch", "create", "merge", "detach"):
+                print("版本操作已完成。请重新打开仓库工具以加载当前代码。")
+                return 0
             print("操作完成。" if not result else f"操作未完成，退出码 {result}。请按提示修复后重试。")
         except (OSError, ValueError) as error:
             print(f"操作未完成，{error}")

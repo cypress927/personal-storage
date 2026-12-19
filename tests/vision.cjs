@@ -5,7 +5,7 @@ const {spawn}=require('node:child_process');
 const {once}=require('node:events');
 const {randomUUID}=require('node:crypto');
 const engine=process.env.ENGINE||'chromium';
-const launcher=require('playwright')[engine];
+const launcher=require(process.env.CLOUD_DRIVE_PLAYWRIGHT||'playwright')[engine];
 const repo=path.resolve(__dirname,'..'), work=path.join(repo,'.work');
 const samples=process.argv.slice(2).map(f=>fs.readFileSync(f));
 assert.equal(samples.length,2,'请依次提供 astronaut.png 和 chelsea.png 的本地路径');
@@ -21,7 +21,7 @@ const errors=[];
   const dir=path.join(root,'models');
   fs.mkdirSync(dir);
   for (const item of require('../tools/models.json'))
-    fs.copyFileSync(path.join(repo,'models',item.name),path.join(dir,item.name));
+    fs.copyFileSync(path.join(process.env.CLOUD_DRIVE_TEST_ASSETS||repo,'models',item.name),path.join(dir,item.name));
   server=spawn(exe,['--port','0'],{cwd:root,stdio:['ignore','pipe','inherit']});
   const [line]=await once(server.stdout,'data');
   const url=line.toString().match(/http:\/\/127\.0\.0\.1:\d+/)[0];

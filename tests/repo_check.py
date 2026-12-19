@@ -19,6 +19,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 WORK = REPO / ".work"
+sys.path.insert(0, str(REPO))
 
 
 def write(path, content=b"keep"):
@@ -29,6 +30,10 @@ def write(path, content=b"keep"):
 
 class RepositoryTests(unittest.TestCase):
     def setUp(self):
+        # Mock CLI choices independently of the outer test runner's policy.
+        network = patch.dict(os.environ, CARGO_NET_OFFLINE="false")
+        network.start()
+        self.addCleanup(network.stop)
         WORK.mkdir(exist_ok=True)
         info = WORK.lstat()
         if (not stat.S_ISDIR(info.st_mode) or os.path.ismount(WORK)
@@ -41,6 +46,8 @@ class RepositoryTests(unittest.TestCase):
         self.root.mkdir()
         self.script = self.root / "repo.py"
         shutil.copyfile(REPO / "repo.py", self.script)
+        shutil.copytree(REPO / "tools/repository", self.root / "tools/repository")
+        shutil.copyfile(REPO / "tools/__init__.py", self.root / "tools/__init__.py")
         # The script must derive all paths from its copy, even from another cwd.
         self.addCleanup(os.chdir, Path.cwd())
         os.chdir(self.scratch)
@@ -48,6 +55,17 @@ class RepositoryTests(unittest.TestCase):
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         self.repo = module
+        # These cases exercise process order and cleanup using fake compilers.
+        # Real preflight and persistent reports have independent isolation tests.
+        for target, name, value in ((module.environment, "required_tools", {}),
+                                    (module.environment, "dependencies", None),
+                                    (module.environment, "executable", None),
+                                    (module.reports, "compare", ""), (module.reports, "record", None)):
+            mock = patch.object(target, name, return_value=value)
+            method = mock.start()
+            if name == "executable":
+                method.side_effect = lambda env, program: program
+            self.addCleanup(mock.stop)
         self.assertEqual(module.ROOT, self.root)
         self.assertEqual(module.WORK, self.root / ".work")
         self.assertEqual(module.TARGET, module.WORK / "target")
@@ -153,8 +171,8 @@ class RepositoryTests(unittest.TestCase):
         self.assertIn("http://127.0.0.1:7878/", wide)
         self.assertNotIn("运行与部署", wide)
         self.assertIn("已存在", narrow)
-        self.assertRegex(wide, r"1\. .+  +9\. ")
-        self.assertNotRegex(narrow, r"1\. .+  +9\. ")
+        self.assertRegex(wide, r"1\. .+  +11\. ")
+        self.assertNotRegex(narrow, r"1\. .+  +11\. ")
         for key, (title, _) in self.repo.MENU.items():
             self.assertIn(f"{key}. {title}", wide)
             self.assertIn(f"{key}. {title}", narrow)
@@ -616,6 +634,11 @@ class RepositoryTests(unittest.TestCase):
                         old.rename(path)
                 self.assertEqual(self.stale.read_bytes(), b"keep")
                 self.assertEqual(self.output.read_bytes(), b"keep")
+
+
+def load_tests(loader, tests, pattern):
+    tests.addTests(loader.discover(str(REPO / "tests/repository"), pattern="test_*.py"))
+    return tests
 
 
 if __name__ == "__main__":

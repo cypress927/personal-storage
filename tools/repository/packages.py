@@ -1,0 +1,362 @@
+"""Immutable offline packages. Callers hold the repository lock for mutations.
+
+Only the two JSON records and raw objects named by SHA-256 are read from ZIP.
+A file name in a component is always relative to its own new, empty directory.
+An archive never supplies installation commands or links.
+"""
+from contextlib import contextmanager
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import tempfile
+import unicodedata
+import zipfile
+import zlib
+
+from .paths import digest as _hash, directory, validate
+
+
+MAX_FILES = 250_000
+MAX_BYTES = 64 * 1024**3  # Includes expanded copies of deduplicated files.
+MAX_INDEX = 128 * 1024**2
+MAX_MANIFEST = 1024**2
+SHA = re.compile(r"[a-f0-9]{64}")
+DEVICE = re.compile(r"CON|AUX|PRN|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[0-9¹²³]", re.I)
+
+
+def _identifier(value):
+    if not isinstance(value, str) or not SHA.fullmatch(value):
+        raise ValueError("资源包编号或文件摘要应为 64 位小写 SHA-256")
+    return value
+
+
+def validate_segment(name):
+    if (not name or name.endswith((".", " ")) or len(name.encode("utf-8")) > 255
+            or DEVICE.fullmatch(name.split(".")[0].rstrip())
+            or re.search(r'[\x00-\x1f\\/:*?"<>|\ud800-\udfff]', name)):
+        raise ValueError(f"资源包中有不安全的路径名称 {name!r}")
+
+
+def _name(name):
+    if not isinstance(name, str) or not re.fullmatch(r"[\w-][\w.-]{0,95}", name):
+        raise ValueError("名称请使用 1 至 96 个字母、汉字、数字、下划线、连字符或中间的点")
+    validate_segment(name)
+    return name
+
+
+def _tree(folder, *, deleting=False):
+    def fail(error):
+        raise error
+
+    if not validate(folder, True):
+        raise ValueError(f"未找到资源目录 {folder}")
+    for parent, dirs, names in os.walk(folder, onerror=fail):
+        current = Path(parent)
+        if deleting and current.name.lower() == "data" and set(map(str.lower, dirs)) & {
+            "state", "objects", "staging", "backups"
+        }:
+            raise ValueError(f"部署目录有运行数据，请先迁出 {current}")
+        dirs.sort()
+        for name in dirs:
+            validate(current / name, True)
+        for name in sorted(names):
+            path = current / name
+            validate(path, False)
+            yield path
+
+
+def _transfer(source, output=None, limit=MAX_BYTES):
+    digest = hashlib.sha256()
+    size = 0
+    for block in iter(lambda: source.read(1024 * 1024), b""):
+        size += len(block)
+        if size > limit:
+            raise ValueError("资源超过大小限制")
+        digest.update(block)
+        if output is not None:
+            output.write(block)
+    return size, digest.hexdigest()
+
+
+def _file(path, *, archive=None, seen=None):
+    """Fingerprint once. Buffer small source files so export needn't reopen them."""
+    with path.open("rb") as source:
+        info = os.fstat(source.fileno())
+        data = source.read(info.st_size + 1) if info.st_size <= 1024 * 1024 else None
+        if data is None:
+            size, digest = _transfer(source)
+        else:
+            size, digest = len(data), hashlib.sha256(data).hexdigest()
+        if size != info.st_size:
+            raise ValueError(f"打包时资源已改变，请重试 {path}")
+        if archive is not None and digest not in seen:
+            seen.add(digest)
+            name = "objects/" + digest
+            if path.suffix.lower() in (".gz", ".tgz", ".xz", ".zip"):
+                # Already compressed, including the large V8 and Rust downloads.
+                name = zipfile.ZipInfo(name)
+            with archive.open(name, "w", force_zip64=True) as obj:
+                if data is not None:
+                    obj.write(data)
+                else:
+                    source.seek(0)
+                    if _transfer(source, obj) != (size, digest):
+                        raise ValueError(f"打包时资源已改变，请重试 {path}")
+    return {"sha256": digest, "size": size, "executable": bool(info.st_mode & 0o111)}
+
+
+def _components(metadata):
+    parts = metadata.get("components") if isinstance(metadata, dict) else None
+    if (not isinstance(parts, dict) or not parts or not isinstance(metadata.get("target"), str)
+            or not metadata["target"].isprintable() or "error" in metadata
+            or not all(isinstance(v, dict) for v in parts.values())):
+        raise ValueError("资源包的组件清单或目标平台无效")
+    names = {_name(key) for key in parts}
+    _check_paths(names)
+    return names
+
+
+def _check_paths(files):
+    # Catch file/parent conflicts and aliases even on a case-sensitive export host.
+    seen = {}
+    for path in files:
+        parts = path.split("/")
+        if len(parts) > 100 or len(path) > 4096:
+            raise ValueError("资源路径过深或过长")
+        current = seen
+        for index, name in enumerate(parts):
+            validate_segment(name)
+            key = unicodedata.normalize("NFC", name).casefold()
+            leaf = index == len(parts) - 1
+            original, children = current.setdefault(key, (name, None if leaf else {}))
+            if original != name or (children is None) != leaf:
+                raise ValueError(f"资源包内有名称冲突 {path}")
+            current = children
+
+
+def _objects(contents, components):
+    if not isinstance(contents, dict) or contents.keys() != components:
+        raise ValueError("组件与资源清单不一致")
+    sizes = {}
+    count = total = 0
+    for files in contents.values():
+        if not isinstance(files, dict) or not files:
+            raise ValueError("资源包包含空组件或错误的文件清单")
+        count += len(files)
+        if count > MAX_FILES:
+            raise ValueError("资源包展开后的文件数量超出限制")
+        _check_paths(files)
+        for item in files.values():
+            if (not isinstance(item, dict) or type(item.get("size")) is not int
+                    or item["size"] < 0 or not isinstance(item.get("executable"), bool)):
+                raise ValueError("资源包中的文件信息无效")
+            digest = _identifier(item.get("sha256"))
+            total += item["size"]
+            if total > MAX_BYTES or sizes.setdefault(digest, item["size"]) != item["size"]:
+                raise ValueError("资源包展开后过大或文件长度冲突")
+    return sizes
+
+
+def _unique(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"资源包清单存在重复项 {key!r}")
+        result[key] = value
+    return result
+
+
+def _read(archive, name, limit):
+    if name not in archive.namelist() or archive.getinfo(name).file_size > limit:
+        raise ValueError(f"资源包缺少清单或清单过大 {name}")
+    return json.loads(archive.read(name).decode("utf-8"), object_pairs_hook=_unique)
+
+
+def _write(archive, name, data, limit):
+    encoded = json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+                         allow_nan=False).encode("utf-8")
+    if len(encoded) > limit:
+        raise ValueError(f"资源包清单过大 {name}")
+    # ZipFile.open(name, 'w') uses a fixed timestamp, unlike writestr.
+    with archive.open(name, "w") as writer:
+        writer.write(encoded)
+
+
+def _unpack(archive, digest, size, writer=None):
+    with archive.open("objects/" + digest) as source:
+        if _transfer(source, writer, size) != (size, digest):
+            raise ValueError(f"资源对象长度或 SHA-256 校验失败 {digest}")
+
+
+@contextmanager
+def _archive(path, *, verify=False, index=False):
+    try:
+        with zipfile.ZipFile(path) as archive:
+            entries = archive.infolist()
+            if len(entries) > MAX_FILES + 2 or len(entries) != len(set(archive.namelist())):
+                raise ValueError("资源包内有过多或重复的 ZIP 条目")
+            if any(e.orig_filename != e.filename or e.flag_bits & 0x61
+                   or e.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
+                   or stat.S_IFMT(e.external_attr >> 16) not in (0, stat.S_IFREG) for e in entries):
+                raise ValueError("资源包内有不支持的 ZIP 条目")
+            info = _read(archive, "manifest.json", MAX_MANIFEST)
+            if not isinstance(info, dict) or type(info.get("version")) is not int or info["version"] != 1:
+                raise ValueError("无法识别资源包版本，请使用匹配的仓库工具")
+            components = _components(info.get("metadata"))
+            contents = None
+            if verify or index:
+                contents = _read(archive, "contents.json", MAX_INDEX)
+                sizes = _objects(contents, components)
+                expected = {"objects/" + digest: size for digest, size in sizes.items()}
+                actual = {e.filename: e.file_size for e in entries
+                          if e.filename not in ("manifest.json", "contents.json")}
+                if actual != expected:
+                    raise ValueError("资源包内的对象与清单不符")
+                if verify:
+                    for digest, size in sizes.items():
+                        _unpack(archive, digest, size)
+            yield archive, info["metadata"], contents
+    except (zipfile.BadZipFile, EOFError, zlib.error, RecursionError, NotImplementedError) as exc:
+        raise ValueError(f"资源包格式错误或内容损坏 {path}") from exc
+
+
+def create(root, parts, metadata, name):
+    """Write a single portable copy of each distinct object. Never mutate input."""
+    _name(name)
+    components = _components(metadata)
+    if parts.keys() != components:
+        raise ValueError("导出的组件与清单不一致")
+    dest = directory(root, "resources", "exports", create=True) / (name + ".zip")
+    exists = validate(dest, False)
+    contents = {}
+    seen = set()
+    with tempfile.TemporaryDirectory(dir=directory(root, ".work", "tmp", create=True)) as scratch:
+        path = Path(scratch) / "export.zip"
+        with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as out:
+            _write(out, "manifest.json", {"version": 1, "metadata": metadata}, MAX_MANIFEST)
+            for key, folder in sorted(parts.items()):
+                files = contents[key] = {}
+                for p in _tree(folder):
+                    files[p.relative_to(folder).as_posix()] = _file(p, archive=out, seen=seen)
+            _objects(contents, components)
+            _write(out, "contents.json", contents, MAX_INDEX)
+        if exists:
+            if _hash(dest) != _hash(path):
+                raise ValueError(f"同名导出文件已有不同内容，请改用其他名称 {dest}")
+        else:
+            os.replace(path, dest)
+    return dest
+
+
+def import_pack(root, path, expected=None):
+    path = Path(path)
+    if not validate(path, False):
+        raise ValueError(f"没有找到资源包 {path}")
+    if expected is not None:
+        _identifier(expected)
+    with tempfile.TemporaryDirectory(dir=directory(root, ".work", "tmp", create=True)) as scratch:
+        copy = Path(scratch) / "import.zip"
+        with path.open("rb") as src, copy.open("xb") as out:
+            _, digest = _transfer(src, out, MAX_BYTES + MAX_INDEX * 2)
+        if expected is not None and expected != digest:
+            raise ValueError("资源包与提供的 SHA-256 不一致")
+        with _archive(copy, verify=True):
+            pass
+        dest = directory(root, "resources", "packages", create=True) / (digest + ".zip")
+        if not validate(dest, False) or _hash(dest) != digest:
+            os.replace(copy, dest)
+    return digest
+
+
+def _stored(root, digest, verify):
+    _identifier(digest)
+    folder = directory(root, "resources", "packages")
+    if not validate(folder / (digest + ".zip"), False):
+        raise ValueError(f"未找到资源包，请先导入 {digest}")
+    path = folder / (digest + ".zip")
+    if verify and _hash(path) != digest:
+        raise ValueError(f"资源包已变化，请重新导入原始文件 {digest}")
+    return path
+
+
+def inspect_pack(root, id, verify=False):
+    with _archive(_stored(root, id, verify), verify=verify) as (_, info, _contents):
+        return info
+
+
+def list_packs(root):
+    folder = directory(root, "resources", "packages")
+    result = {}
+    if folder.exists():
+        for path in sorted(folder.glob("*.zip")):
+            if SHA.fullmatch(path.stem):
+                try:
+                    result[path.stem] = inspect_pack(root, path.stem)
+                except (ValueError, OSError) as error:
+                    result[path.stem] = {"components": {}, "error": str(error)}
+    return result
+
+
+def _ready(folder, files):
+    # Validate all descendants before undertaking any repair or removal.
+    present = {path.relative_to(folder).as_posix(): path for path in _tree(folder, deleting=True)}
+    return files.keys() == present.keys() and all(_file(p) == files[name] for name, p in present.items())
+
+
+def deploy_many(root, id, components):
+    """Verify the original and repair each derived component atomically."""
+    paths = {}
+    with _archive(_stored(root, id, True), index=True) as (archive, _, contents):
+        selected = list(dict.fromkeys(components))
+        missing = [key for key in selected if key not in contents]
+        if missing:
+            raise ValueError("资源包缺少组件 " + "、".join(missing))
+        base = directory(root, ".work", "environments", id, create=True)
+        for key in selected:
+            dest = paths[key] = base / key
+            files = contents[key]
+            exists = validate(dest, True)
+            if exists and _ready(dest, files):
+                continue
+            with tempfile.TemporaryDirectory(dir=directory(root, ".work", "tmp", create=True)) as scratch:
+                fresh = Path(scratch) / "component"
+                parents = set()
+                for name, item in files.items():
+                    p = fresh / name
+                    if p.parent not in parents:
+                        p.parent.mkdir(parents=True, exist_ok=True)
+                        parents.add(p.parent)
+                    with p.open("xb") as writer:
+                        _unpack(archive, item["sha256"], item["size"], writer)
+                    p.chmod(0o755 if item["executable"] else 0o644)
+                if exists:
+                    os.replace(dest, Path(scratch) / "old")
+                os.replace(fresh, dest)
+    return paths
+
+
+def deploy(root, id, component):
+    return deploy_many(root, id, [component])[component]
+
+
+def purge(root, id):
+    """Discard only the deployment. No original or selection is removed."""
+    folder = directory(root, ".work", "environments", _identifier(id))
+    if folder.exists():
+        for _ in _tree(folder, deleting=True):
+            pass
+        shutil.rmtree(folder)
+
+
+def remove(root, id):
+    """Caller checks profile references and obtains confirmation first."""
+    _identifier(id)
+    folder = directory(root, "resources", "packages")
+    if folder.exists():
+        path = folder / (id + ".zip")
+        if validate(path, False):
+            path.unlink()
