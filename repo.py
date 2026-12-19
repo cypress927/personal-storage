@@ -135,7 +135,7 @@ def build_environment(toolchain=None):
         CARGO_BUILD_BUILD_DIR=str(TARGET),
         TMPDIR=str(temp), TMP=str(temp), TEMP=str(temp),
         XDG_CACHE_HOME=str(cache), CLANG_MODULE_CACHE_PATH=str(cache / "clang"),
-        PYTHONDONTWRITEBYTECODE="1", NODE_DISABLE_COMPILE_CACHE="1",
+        PYTHONDONTWRITEBYTECODE="1", PYTHONIOENCODING="utf-8", NODE_DISABLE_COMPILE_CACHE="1",
         npm_config_cache=str(cache / "npm"),
     )
     for key in ("CARGO_BUILD_TARGET", "CLOUD_DRIVE_V8", "CLOUD_DRIVE_PLAYWRIGHT",
@@ -189,13 +189,15 @@ def locked_version(package):
     return match[1] if match else None
 
 
-def prepare_runtime(env, offline):
+def prepare_runtime(env, offline, target=None):
     # cargo fetch only obtains the crate. The V8 build script separately downloads
     # an archive into target, which clean deletes. Pin a verified copy outside target.
     v8 = locked_version("v8")
     if not v8:
+        if target:
+            raise ValueError("Cargo.lock 没有锁定 V8 版本")
         return
-    version, name, size, digest = runtime_asset(host_target(env))
+    version, name, size, digest = runtime_asset(target or host_target(env))
     if version != v8:
         raise ValueError("V8 版本与 Cargo.lock 不一致，请同步 tools/v8.json 的版本和校验值")
     cache = WORK / "cargo/.rusty_v8"
@@ -203,7 +205,11 @@ def prepare_runtime(env, offline):
     dest = cache / f"v{version}-{name}"
     if "CLOUD_DRIVE_V8" in env:
         source = Path(env["CLOUD_DRIVE_V8"])
-        dest = source / dest.name if source.is_dir() else source
+        if source.is_dir():
+            validate(source, True)
+            dest = source / dest.name if (source / dest.name).exists() else source / name
+        else:
+            dest = source
         if not verified_archive(dest, size, digest):
             raise ValueError(f"指定的 V8 与 {name} 的大小或摘要不符")
     elif not verified_archive(dest, size, digest):
@@ -226,9 +232,8 @@ def prepare_runtime(env, offline):
             os.replace(staging, dest)
         finally:
             staging.unlink(missing_ok=True)
-    for key in ("RUSTY_V8_MIRROR", "RUSTY_V8_SRC_BINDING_PATH", "V8_FROM_SOURCE", "V8_FORCE_DEBUG"):
-        env.pop(key, None)
     env["RUSTY_V8_ARCHIVE"] = str(dest)
+    env["CLOUD_DRIVE_V8_FILENAME"] = f"v{version}-{name}"
     print(f"V8 静态库校验通过 · {dest}", flush=True)
 
 
@@ -258,24 +263,24 @@ def development_cargo(command):
             validate(TARGET, True)
         toolchain = command[1][1:] if len(command) > 1 and command[1].startswith("+") else None
         env = build_environment(toolchain)
-        if action != "clean":
-            profile = profiles.read(ROOT)
-            if toolchain and profile["sources"]["rust"] != "system":
-                raise ValueError("指定 +toolchain 前请先切换到本机 Rust 方案")
-            needs_v8 = action in ("build", "b", "clippy", "check", "c", "test", "t", "run", "r",
-                                  "doc", "d", "bench", "rustc")
-            paths, _ = profiles.resolve(ROOT, profile["sources"], profiles.BUILD if needs_v8 else ("rust", "cargo"))
-            environment.bind(ROOT, env, paths, suite=action in ("clippy", "fmt"))
-            if "v8" in paths:
-                env["CLOUD_DRIVE_V8"] = str(paths["v8"])
-            if profile["network"] != "allow":
-                environment.offline_mode(env, True)
-        if action != "clean" and needs_v8:
+        profile = profiles.read(ROOT)
+        if toolchain and profile["sources"]["rust"] != "system":
+            raise ValueError("指定 +toolchain 前请先切换到本机 Rust 方案")
+        needs_v8 = action in ("build", "b", "clippy", "check", "c", "test", "t", "run", "r",
+                              "doc", "d", "bench", "rustc")
+        parts = ("rust",) if action == "clean" else (profiles.BUILD if needs_v8 else ("rust", "cargo"))
+        paths, _ = profiles.resolve(ROOT, profile["sources"], parts)
+        environment.bind(ROOT, env, paths, suite=action in ("clippy", "fmt"))
+        if "v8" in paths:
+            env["CLOUD_DRIVE_V8"] = str(paths["v8"])
+        if profile["network"] != "allow":
+            environment.offline_mode(env, True)
+        if needs_v8:
             options = command[:command.index("--")] if "--" in command else command
             offline = ("--offline" in options or "--frozen" in options
                        or env.get("CARGO_NET_OFFLINE", "").lower() in ("true", "1"))
             prepare_runtime(env, offline)
-        return subprocess.run(command, cwd=ROOT, env=env).returncode
+        return subprocess.run([environment.executable(env, command[0]), *command[1:]], cwd=ROOT, env=env).returncode
 
 
 def publish(profile):
@@ -346,7 +351,7 @@ def verify(args, env, extra):
         clean()
     env.pop("PYTHONOPTIMIZE", None)
     env["PROFILE"] = "release"
-    locked = ["--locked"] + (["--offline"] if args.offline else [])
+    locked = ["--locked"] + (["--offline"] if args.offline or env.get("CARGO_NET_OFFLINE") == "true" else [])
     commands = [
         [sys.executable, "-B", "tests/repo_check.py"],
         ["cargo", "fmt", "--check"],
@@ -359,6 +364,9 @@ def verify(args, env, extra):
                                  "jobs", "background", "models_check", "remote_files", "remote_site"))
     if args.ui:
         commands.extend([["node", "tests/ui.cjs"], ["node", "tests/media_ui.cjs"], ["node", "tests/visual_ui.cjs"]])
+    # Extended scenarios include the ordinary smoke pass of the same script.
+    extended = {piece for cmd in extra for piece in cmd if piece.startswith("tests/")}
+    commands = [cmd for cmd in commands if cmd[-1] not in extended]
     for cmd in commands + extra:
         if cmd[0] in ("cargo", "node"):
             cmd[0] = environment.executable(env, cmd[0])
@@ -405,6 +413,8 @@ def doctor(args):
     profile = profiles.read(ROOT, args.profile)
     print(profiles.summary(profile))
     env = build_environment()
+    host = reports.host_info(ROOT, env)
+    print("系统工具 · " + " · ".join(f"{k} {v}" for k, v in host.items() if k in ("sdk", "msvc", "CC", "CXX", "linker", "libc")))
     parts = profiles.SCOPES["ui" if args.ui else "build"]
     for part in parts:
         print(f"  {part:<12} {profile['sources'][part][:12]}")
@@ -413,6 +423,8 @@ def doctor(args):
     environment.offline_mode(env, True)
     versions = environment.required_tools(ROOT, env, args.ui, args.ui)
     for name, value in versions.items():
+        if isinstance(value, dict):
+            value = " · ".join(f"{k} {v}" for k, v in value.items() if v)
         print(f"  {name:<12} {str(value).splitlines()[0]}")
     if "v8" in paths:
         env["CLOUD_DRIVE_V8"] = str(paths["v8"])
@@ -429,7 +441,7 @@ def doctor(args):
 
 
 def parse(argv):
-    parser = argparse.ArgumentParser(description="云盘仓库工具，build 总是先运行 clean")
+    parser = argparse.ArgumentParser(description="云盘仓库工具，build 在依赖预检通过后先清理再构建")
     actions = parser.add_subparsers(dest="action", required=True)
     actions.add_parser("clean", help="只清理编译产物")
     actions.add_parser("clean-cache", help="仅移除托管的 Cargo 仓库缓存与 V8 静态库缓存")
@@ -467,7 +479,7 @@ def parse(argv):
             command.add_argument("--all", action="store_true",
                                  help="检查文档，增量构建发布版并运行全套测试，保留 dist/")
         if name in ("test", "verify"):
-            command.add_argument("--real", choices=("media", "vision", "webdav", "all"),
+            command.add_argument("--real", choices=profiles.REAL,
                                  help="在完整回归上增加真实材料测试，媒体和视觉包含界面回归")
             command.add_argument("--ui", action="store_true",
                                  help="增加 Playwright 浏览器回归" + ("，包含 --all" if name == "test" else ""))
@@ -544,7 +556,7 @@ def cargo_action(args, env):
     if args.action == "build":
         clean()
     cmd = [environment.executable(env, "cargo"), args.action, "--locked"]
-    if args.offline:
+    if args.offline or env.get("CARGO_NET_OFFLINE") == "true":
         cmd.append("--offline")
     if args.action == "build" and not args.debug:
         cmd.append("--release")
@@ -759,6 +771,9 @@ def interactive():
                 print("版本操作已完成。请重新打开仓库工具以加载当前代码。")
                 return 0
             print("操作完成。" if not result else f"操作未完成，退出码 {result}。请按提示修复后重试。")
+        except SystemExit:
+            # argparse may reject a free-form name entered in the menu.
+            print("操作未完成，请核对参数并重试。")
         except (OSError, ValueError) as error:
             print(f"操作未完成，{error}")
 

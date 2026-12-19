@@ -17,7 +17,7 @@ import tempfile
 from urllib.request import urlopen
 import zipfile
 
-from .paths import digest, directory, load, validate
+from .paths import digest, directory, load, program_path, validate
 from .packages import validate_segment
 
 
@@ -32,7 +32,7 @@ class MissingResource(ValueError):
 
 def _run(root, env, args):
     # Windows does not use the child's PATH to locate the executable.
-    args = [shutil.which(args[0], path=env.get("PATH")) or args[0], *args[1:]]
+    args = [program_path(env, args[0]), *args[1:]]
     proc = subprocess.run(args, cwd=root, env=env, capture_output=True, text=True,
                           encoding="utf-8", errors="replace")
     if proc.returncode:
@@ -301,10 +301,7 @@ def _node(root, dest, env, target, offline, source):
         if source:
             node = _file(source, "bin/" + exe if (source / "bin" / exe).exists() else exe)
         else:
-            found = shutil.which("node", path=env.get("PATH"))
-            if not found:
-                raise ValueError("未找到 Node，请指定本地安装目录或官方安装包")
-            node = Path(found).resolve()
+            node = Path(program_path(env, "node")).resolve()
         version = _run(root, env, [str(node), "--version"]).lstrip("v")
         if not re.fullmatch(VERSION, version):
             raise ValueError("无法确定本机 Node 版本")

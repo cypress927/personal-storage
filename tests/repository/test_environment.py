@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 import repo
-from tools.repository import profiles, packages
+from tools.repository import environment, profiles, packages
 
 
 class EnvironmentTests(unittest.TestCase):
@@ -52,6 +52,21 @@ class EnvironmentTests(unittest.TestCase):
         self.assertEqual(profiles.references(self.root, key), ["离线"])
         self.action("delete", "离线", "--yes")
         self.assertTrue(packages.inspect_pack(self.root, key))
+
+    def test_repeating_a_save_preserves_the_same_selection(self):
+        key = self.pack()
+        for _ in range(2):
+            self.action("save", "portable", "--package", key, "--use")
+        with self.assertRaises(ValueError):
+            self.action("save", "portable", "--set", "faces=off")
+        self.assertEqual(profiles.read(self.root)["sources"]["faces"], key)
+
+    def test_link_failure_explains_missing_sdk_and_cleans_probe(self):
+        with patch.object(environment, "executable", return_value="rustc"), \
+                patch("subprocess.run", return_value=subprocess.CompletedProcess([], 1, stderr=b"linker failure")):
+            with self.assertRaisesRegex(ValueError, "SDK.*linker failure"):
+                environment.link_probe(self.root, {"TMPDIR": str(self.root / ".work")})
+        self.assertFalse(list((self.root / ".work").iterdir()))
 
     def test_invalid_override_never_changes_active_choice(self):
         self.action("save", "old", "--use")

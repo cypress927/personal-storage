@@ -14,7 +14,7 @@
 
 ## 快速开始
 
-已有可执行文件可直接跳到[启动和停机](#启动和停机)。从源码构建需要 Python 3.9+、近期稳定版 Rust 和本机 C/C++ 工具链。首次构建需联网获取锁定的 Rust 依赖和当前平台的 V8 静态库，详见[各平台构建说明](docs/构建.md)。
+已有可执行文件可直接跳到[启动和停机](#启动和停机)。从源码构建需要 Python 3.9+ 和本机 C/C++ 工具链。Rust 可由本机或资源包提供。本机首次构建需要获取锁定的 Rust 依赖和当前平台的 V8 静态库，详见[各平台构建说明](docs/构建.md)。
 
 ```sh
 git clone https://github.com/cypress927/personal-storage.git
@@ -22,6 +22,8 @@ cd personal-storage
 ```
 
 运行 `python3 repo.py`（Windows 用 `py -3 repo.py`）打开交互菜单。可先选 **3 检查开发环境**，再选 **1 构建发布版**。菜单会在执行前说明清理范围，完成后显示实际路径和启动命令。操作结束后按回车查看菜单，直接输入编号继续，或输入 **0** 退出。选 **11** 可查看启动、停机、升级与清理说明。也可以直接运行下表的命令。
+
+**离线或混合环境**可先用 **17** 导入可信资源包，再用 **16** 从包创建并切换方案。脚本直接调用包内 Rust，无需全局安装。导出时可逐项增减组件，本机 Rust 默认直接提取。**18** 管理 Git 和源码快照。查看[导出、离线重建与清理](docs/构建.md#用已有包在新机器构建)和[Windows 实机接手](docs/Windows环境接手.md)。Git 只保存代码和清单，资源包独立保管。
 
 | 平台 | 构建 | 启动 |
 | --- | --- | --- |
@@ -128,11 +130,11 @@ python3 repo.py media --speech --install
 也可在仓库菜单选 **9 安装或校验媒体模型**，或在仓库根目录运行以下命令。Windows 将 `python3` 换成 `py -3`。
 
 ```sh
-python3 tools/models.py install all --dist
-python3 tools/models.py verify all --dist
+python3 repo.py models install all --dist
+python3 repo.py models verify all --dist
 ```
 
-只需一套时将 `all` 换成 `faces` 或 `clip`。程序在仓库根目录时去掉 `--dist`。离线部署可复制含许可文件的已校验 `models/` 到程序旁边，或用 `--from-dir models` 从本地安装。在网页点 **刷新模型状态**。请避免网页和脚本同时写入同一模型目录。详见[本机照片分析模型说明](docs/照片分析模型.md)。
+只需一套时将 `all` 换成 `faces` 或 `clip`。程序在仓库根目录时去掉 `--dist`。离线部署可复制含许可文件的已校验 `models/` 到程序旁边，或加 `--offline` 从本地已备好的资源安装。在网页点 **刷新模型状态**。请避免网页和脚本同时写入同一模型目录。详见[本机照片分析模型说明](docs/照片分析模型.md)。
 
 ## 个人整理与传输
 

@@ -195,6 +195,10 @@ class CollectionTests(unittest.TestCase):
 
     def test_cargo_no_fetch_when_offline(self):
         write(self.root / "Cargo.lock", "")
+        compiler = self.root / ("cargo" + collect.EXE)
+        write(compiler, "fake")
+        compiler.chmod(0o755)
+        self.env["PATH"] = str(self.root)
         with patch("subprocess.run") as run:
             run.return_value.returncode = 1
             run.return_value.stderr = "offline mode"

@@ -28,6 +28,8 @@ ACTIONS = {
     "merge": "合并指定分支或提交到当前分支",
     "commit": "仅提交已暂存的改动",
     "push": "推送当前分支到远端同名分支",
+    "stage": "暂存指定文件",
+    "unstage": "取消指定文件的暂存，保留工作区内容",
 }
 READ = {
     "status": ["status", "-sb"],
@@ -50,6 +52,8 @@ def add_parser(actions):
             sub.add_argument("remote", nargs="?", default="origin", help="已配置的远端名称，默认 origin")
         if action in REF:
             sub.add_argument("ref", help="分支名" if action in ("create", "switch") else "分支、标签或提交号")
+        if action in ("stage", "unstage"):
+            sub.add_argument("paths", nargs="+", help="仓库相对文件路径，不接受目录和通配符")
         if action == "commit":
             sub.add_argument("-m", "--message", required=True, help="提交说明")
 
@@ -68,6 +72,8 @@ def plan(choose):
     if action in REF:
         label = "本地分支名" if action in ("create", "switch") else "分支、标签或提交号"
         args.append(input(label + "，留空取消 > ").strip())
+    if action in ("stage", "unstage"):
+        args.append(input("仓库相对文件路径，留空取消 > ").strip())
     if action == "commit":
         print("用 Git 暂存指定文件，选择“查看将要提交的改动”可核对范围。不会自动暂存。")
         args.extend(["-m", input("提交说明，留空取消 > ").strip()])
@@ -182,6 +188,21 @@ def run(root, args):
         return _git(root, *READ[action]).returncode
     if action == "export":
         return _export(root)
+    if action in ("stage", "unstage"):
+        selected = []
+        for name in args.paths:
+            path = Path(name)
+            if path.anchor or not path.parts or ".." in path.parts or any(c in name for c in "*?"):
+                raise ValueError("只接受仓库内的单个文件路径")
+            _guard(path.as_posix())
+            parent = directory(root, *path.parts[:-1])
+            if not validate(parent / path.name, False):
+                previous = _read(root, "--literal-pathspecs", "ls-files", "-z", "--", path.as_posix())
+                if previous != path.as_posix() + "\0":
+                    raise ValueError("未找到指定的文件或已跟踪的删除项")
+            selected.append(path.as_posix())
+        cmd = ["add"] if action == "stage" else ["restore", "--staged"]
+        return _git(root, "--literal-pathspecs", *cmd, "--", *selected).returncode
     if action == "commit":
         if not args.message.strip():
             raise ValueError("提交说明不能为空")

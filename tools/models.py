@@ -125,8 +125,11 @@ def run():
         raise ValueError("无效的模型清单")
     dest = (args.directory or (ROOT / "dist" if args.dist else ROOT)) / "models"
     if args.directory:
-        if not safe(args.directory, True):
-            raise ValueError("目标目录不存在")
+        if ".." in args.directory.parts:
+            raise ValueError("目标目录不能含上级跳转")
+        for path in reversed([args.directory.absolute(), *args.directory.absolute().parents]):
+            if path.parent != path and not safe(path, True):
+                raise ValueError("目标目录不存在")
     if args.dist:
         safe(dest.parent, True)
     safe(dest, True)

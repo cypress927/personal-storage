@@ -164,6 +164,22 @@ class VersionTests(unittest.TestCase):
         self.assertEqual(vcs.revision(self.root), before)
         self.assertEqual(self.script.read_bytes(), b"local")
 
+    def test_stage_explicit_files_and_undo_without_touching_content(self):
+        (self.root / "data").mkdir()
+        (self.root / "data/secret").write_bytes(b"private")
+        self.script.write_bytes(b"pending")
+        for name in (".", "../a", "data", "data/secret", "*", "missing"):
+            with self.assertRaises(ValueError):
+                self.action("stage", name)
+        self.assertEqual(self.action("stage", "程序"), 0)
+        self.assertEqual(self.git("show", ":程序"), "pending")
+        self.assertEqual(self.action("unstage", "程序"), 0)
+        self.assertEqual(self.git("show", ":程序"), "original")
+        self.assertEqual(self.script.read_bytes(), b"pending")
+        self.script.unlink()
+        self.assertEqual(self.action("stage", "程序"), 0)
+        self.assertEqual(self.git("ls-files"), "")
+
     def test_menu_confirmation(self):
         self.assertEqual(vcs.plan(lambda *_: "0"), [])
         self.assertEqual(vcs.plan(lambda *_: "1"), ["git", "status"])

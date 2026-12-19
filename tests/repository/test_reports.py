@@ -105,6 +105,9 @@ class ReportsTests(unittest.TestCase):
             host = json.loads(self.latest.read_text())["host"]
             self.assertEqual(host["sdk"], "10.0.22621.0")
             self.assertEqual(host["msvc"], "14.41.34120")
+            self.env = {k.upper(): v for k, v in self.env.items()}
+            self.record()
+            self.assertEqual(json.loads(self.latest.read_text())["host"], host)
             self.env = {}
             self.record()
             self.assertEqual(json.loads(self.latest.read_text())["host"]["sdk"], "unknown")

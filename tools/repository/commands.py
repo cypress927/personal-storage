@@ -51,6 +51,9 @@ def add_parsers(actions):
     group = export.add_mutually_exclusive_group()
     group.add_argument("--scope", choices=profiles.SCOPES, default="build", help="构建、含界面回归、含模型和助手")
     group.add_argument("--components", help="按逗号指定组件，可选 " + ", ".join(profiles.COMPONENTS))
+    export.add_argument("--exclude", action="append", help="从导出范围取消指定组件，用英文逗号分隔")
+    export.add_argument("--rust-source", choices=("current", "installed", "official"), default="current",
+                        help="默认沿用方案，本机 Rust 直接提取。installed 强制提取本机，official 下载本机同版发行包")
     export.add_argument("--input", action="append", metavar="组件=路径", help="指定已有目录或官方发行材料，可重复")
     export.add_argument("--with-source", action="store_true", help="附带当前干净 Git 提交的源码")
     selection(export)
@@ -97,6 +100,7 @@ def profile_plan(root, choose):
         name = input("新方案名，留空取消 > ").strip()
         if not name:
             return []
+        profiles.check_name(name)
         args = ["env", "save", name]
         base = pick(choose, "以哪套环境为起点？", ["system", "package", *profiles.names(root)],
                     ["本机", "已导入包，缺少的组件关闭", *profiles.names(root)])
@@ -158,37 +162,7 @@ def package_plan(root, choose):
         sha = input("整包 SHA-256，留空仅校验内部一致性 > ").strip()
         return [*args, path] + (["--sha256", sha] if sha else [])
     if op == "export":
-        scope = pick(choose, "导出范围", ["build", "ui", "full", "custom"],
-                     ["构建和接口测试 · Rust、Cargo 依赖、V8", "再加界面测试 · Node、Playwright、Chromium",
-                      "再加模型和全部助手，不含私人样本", "指定组件或从本地材料制包"])
-        if not scope:
-            return []
-        name = input("导出文件名，不含 .zip，留空取消 > ").strip()
-        if not name:
-            return []
-        args.append(name)
-        if scope == "custom":
-            print("可选组件", ", ".join(profiles.COMPONENTS))
-            keys = input("用英文逗号分隔组件，留空取消 > ").strip()
-            if not keys:
-                return []
-            args.extend(["--components", keys])
-            for key in keys.split(","):
-                path = input(f"{key} 本地材料路径，留空沿用方案 > ").strip().strip('"')
-                if path:
-                    args.extend(["--input", f"{key.strip()}={path}"])
-        else:
-            args.extend(["--scope", scope])
-        source = choose("资源保存在 resources/exports/，不会进入 Git。", {"1": "仅环境", "2": "附带当前已提交源码"})
-        if source == "0":
-            return []
-        if source == "2":
-            args.append("--with-source")
-        network = choose("联网导出会尝试获取对应版本的官方完整工具包，可能需要数 GB。",
-                         {"1": "仅本地", "2": "按方案允许联网获取"})
-        if network == "0":
-            return []
-        args.append("--offline" if network == "1" else "--online")
+        return export_plan(choose)
     else:
         key = select_package(root, choose)
         if not key:
@@ -199,3 +173,71 @@ def package_plan(root, choose):
         args.append("--yes")
     print("即将执行", *args)
     return args if choose("确认本次操作？", {"1": "执行"}) == "1" else []
+
+
+def export_plan(choose):
+    scope = pick(choose, "先选起点，再按需增减组件", ["build", "ui", "full", "custom"],
+                 ["构建与接口测试", "加界面回归", "再加模型和助手", "从空列表选择"])
+    if not scope:
+        return []
+    selected = set(profiles.SCOPES.get(scope, ()))
+    descriptions = ("Rust 工具链", "Cargo 依赖源码", "V8 静态库", "Node 与可用的 npm",
+                    "Playwright 模块", "Chromium 无头浏览器", "人脸模型", "图文模型",
+                    "视频解码", "语音工具与模型", "网络助手", "显式提供的测试样本")
+    for i, (key, label) in enumerate(zip(profiles.COMPONENTS, descriptions), 1):
+        mark = "选" if key in selected else "  "
+        print(f"  {i:>2} [{mark}] {key} · {label}")
+    while True:
+        answer = input("输入要切换的编号，多个用空格分隔。回车确定，0 取消 > ").strip()
+        if answer == "0":
+            return []
+        if not answer and selected:
+            break
+        positions = answer.replace(",", " ").replace("，", " ").split()
+        choices = {str(i): part for i, part in enumerate(profiles.COMPONENTS, 1)}
+        if not positions or not all(pos in choices for pos in positions):
+            print("至少选一项，请输入上面列出的编号。")
+            continue
+        selected.symmetric_difference_update({choices[pos] for pos in positions})
+        print("当前已选 · " + ("、".join(k for k in profiles.COMPONENTS if k in selected) or "空"))
+    parts = [key for key in profiles.COMPONENTS if key in selected]
+    mode = choose("材料来源", {"1": "沿用当前方案", "2": "为部分组件指定本地路径"})
+    if mode == "0":
+        return []
+    args = ["--components", ",".join(parts)]
+    inputs = set()
+    if mode == "2":
+        for key in parts:
+            path = input(f"{key} 本地材料路径，留空沿用方案 > ").strip().strip('"')
+            if path:
+                args.extend(["--input", f"{key}={path}"])
+                inputs.add(key)
+    rust = None
+    if "rust" in selected and "rust" not in inputs:
+        rust = pick(choose, "Rust 将在仓库内直接运行，接收方无需预装",
+                    ["current", "installed", "official"],
+                    ["沿用方案，本机直接提取，资源包原样复用", "指定提取本机 Rust，不下载",
+                     "下载本机同版完整官方发行包，包括原始归档"])
+        if not rust:
+            return []
+        args.extend(["--rust-source", rust])
+    name = input("导出文件名，不含 .zip，留空取消 > ").strip()
+    if not name:
+        return []
+    source = choose("保存到 resources/exports/，不进入 Git", {"1": "仅资源", "2": "附带当前已提交源码"})
+    if source == "0":
+        return []
+    if source == "2":
+        args.append("--with-source")
+    if rust == "official":
+        policy = choose("完整发行包需要联网，离线方案仍禁止下载。", {"1": "允许联网获取"})
+        if policy == "0":
+            return []
+        args.append("--online")
+    else:
+        policy = choose("Rust 提取不联网。其他组件缺少时如何处理？", {"1": "仅用本地", "2": "按方案允许联网"})
+        if policy == "0":
+            return []
+        args.append("--offline" if policy == "1" else "--online")
+    print("最终导出", name + ".zip", *args)
+    return ["pack", "export", name, *args] if choose("确认导出？", {"1": "执行"}) == "1" else []

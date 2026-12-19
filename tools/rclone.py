@@ -3,12 +3,15 @@
 
 import argparse
 import hashlib
+from http.client import HTTPException
 import os
 from pathlib import Path
 import platform
 import stat
 import sys
 import tempfile
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
 from urllib.request import build_opener, HTTPRedirectHandler
 from zipfile import BadZipFile, ZipFile
 
@@ -40,9 +43,13 @@ def package():
     return f"rclone-{VERSION}-{target}", ARCHIVES[target]
 
 
-class NoRedirects(HTTPRedirectHandler):
+class ReleaseRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        raise ValueError("官方下载地址发生跳转，已停止安装")
+        dest = urlsplit(newurl)
+        if (urlsplit(req.full_url).netloc != "github.com" or dest.scheme != "https"
+                or dest.netloc != "release-assets.githubusercontent.com"):
+            raise ValueError("下载地址异常，已停止安装")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 def regular(path, directory=False):
@@ -66,6 +73,34 @@ def digest(source, target=None, limit=192 * 1024 * 1024):
         if target is not None:
             target.write(block)
     return h.hexdigest()
+
+
+def save_archive(stream, archive, expected):
+    with stream, archive.open("xb") as target:
+        if digest(stream, target, 96 * 1024 * 1024) != expected:
+            raise ValueError("安装包 SHA-256 不匹配，原助手未更改")
+
+
+def download(name, archive, expected):
+    urls = (f"https://downloads.rclone.org/{VERSION}/{name}.zip",
+            f"https://github.com/rclone/rclone/releases/download/{VERSION}/{name}.zip")
+    opener = build_opener(ReleaseRedirect())
+    hint = f'也可下载官方 {name}.zip 后使用 --from-archive "{name}.zip" 离线安装'
+    for url in urls:
+        print(f"正在获取 {url}", flush=True)
+        try:
+            save_archive(opener.open(url, timeout=90), archive, expected)
+            return
+        except (URLError, HTTPException, ConnectionError, TimeoutError) as exc:
+            if isinstance(exc, HTTPError) and exc.fp is not None:
+                exc.close()
+            if url == urls[-1]:
+                raise ValueError(f"下载失败，{exc}。{hint}") from exc
+            print(f"下载失败，{exc}。将重试同版本 GitHub 官方发布包。", flush=True)
+            archive.unlink(missing_ok=True)
+        except ValueError as exc:
+            # An unexpected redirect or failed integrity check needs user attention.
+            raise ValueError(f"{exc}。{hint}") from exc
 
 
 def verify(exe, receipt, archive_hash):
@@ -108,14 +143,9 @@ def run():
         if args.from_archive:
             if not regular(args.from_archive):
                 raise ValueError("找不到指定的 ZIP 安装包")
-            stream = args.from_archive.open("rb")
+            save_archive(args.from_archive.open("rb"), archive, expected)
         else:
-            url = f"https://downloads.rclone.org/{VERSION}/{name}.zip"
-            print(f"正在获取 {url}", flush=True)
-            stream = build_opener(NoRedirects()).open(url, timeout=90)
-        with stream, archive.open("xb") as target:
-            if digest(stream, target, 96 * 1024 * 1024) != expected:
-                raise ValueError("安装包 SHA-256 不匹配，原助手未更改")
+            download(name, archive, expected)
         staged = Path(scratch) / exe.name
         with ZipFile(archive) as z, z.open(f"{name}/{exe.name}") as src, staged.open("xb") as target:
             checksum = digest(src, target)

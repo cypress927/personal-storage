@@ -76,3 +76,17 @@ def save(path, text):
 
 def save_json(path, value):
     save(path, json.dumps(value, ensure_ascii=False, sort_keys=True, indent=2) + "\n")
+
+
+def program_path(env, name):
+    """Search child PATH in order. Windows shutil.which may prepend the cwd."""
+    if Path(name).is_absolute():
+        return str(name)
+    executable = name + (".exe" if os.name == "nt" else "")
+    for entry in env.get("PATH", "").split(os.pathsep):
+        folder = Path(entry.strip('"'))
+        if folder.is_absolute():
+            candidate = folder / executable
+            if candidate.is_file() and os.access(candidate, os.X_OK):
+                return str(candidate)
+    raise FileNotFoundError(f"所选环境中找不到 {name}，请核对来源或安装对应工具")

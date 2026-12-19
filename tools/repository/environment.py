@@ -3,12 +3,11 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
-import sys
+import tempfile
 
 from . import profiles
-from .paths import directory, save, validate
+from .paths import directory, load, program_path, save, validate
 
 
 class MissingRuntime(ValueError):
@@ -17,6 +16,8 @@ class MissingRuntime(ValueError):
 
 def choose_profile(root, args):
     selected = profiles.read(root, getattr(args, "profile", None))
+    if hasattr(args, "network_mode"):
+        return selected
     network = selected["network"]
     if getattr(args, "offline", False) or os.getenv("CARGO_NET_OFFLINE", "").lower() in ("1", "true"):
         network = "offline"
@@ -92,10 +93,7 @@ def bind(root, env, paths, *, suite=False):
 def executable(env, name):
     """Windows process creation does not search the supplied child PATH."""
     if os.name == "nt":
-        match = shutil.which(name + ".exe", path=env["PATH"])
-        if not match:
-            raise ValueError(f"未找到 {name}，请检查所选环境")
-        return match
+        return program_path(env, name)
     return name
 
 
@@ -131,14 +129,17 @@ def required_tools(root, env, suite, ui):
         versions["node"] = probe(root, env, node, "--version")
         if not versions["node"]:
             raise ValueError("界面测试需要 Node，请切换环境或准备 node 组件")
-        selected_node = Path(shutil.which("node", path=env["PATH"])).resolve()
-        from .paths import load
+        selected_node = Path(program_path(env, "node")).resolve()
         for base in (selected_node.parent / "node_modules", selected_node.parent.parent / "lib/node_modules"):
             manifest = base / "npm/package.json"
             if manifest.is_file():
                 versions["npm"] = load(manifest).get("version")
                 break
         versions["playwright"] = collect.playwright_info(root, env)
+        minimum = re.fullmatch(r">=\s*(\d+)", versions["playwright"].get("node") or "")
+        node_version = re.match(r"v(\d+)", versions["node"])
+        if minimum and (not node_version or int(node_version[1]) < int(minimum[1])):
+            raise ValueError(f"当前 Playwright 需要 Node {minimum[1]} 或以上版本")
         versions["browser"] = collect.browser_info(root, env)
         if not probe(root, env, node, "-e", "const pw=require(process.env.CLOUD_DRIVE_PLAYWRIGHT||'playwright');"
                      "if (pw.chromium) console.log('ok')"):
@@ -146,7 +147,20 @@ def required_tools(root, env, suite, ui):
     return versions
 
 
+def link_probe(root, env):
+    """Check that rustc can find its standard library and the native linker."""
+    with tempfile.TemporaryDirectory(dir=env["TMPDIR"], prefix="link-") as scratch:
+        output = Path(scratch) / ("probe.exe" if os.name == "nt" else "probe")
+        check = subprocess.run([executable(env, "rustc"), "--crate-name", "probe", "-", "-o", str(output)],
+                               cwd=root, env=env, input=b"fn main() {}", capture_output=True)
+        if check.returncode:
+            detail = check.stderr.decode("utf-8", "replace").strip()
+            raise ValueError(f"无法链接最小程序，请检查系统开发工具和 SDK。{detail}")
+
+
 def dependencies(root, args, env, versions):
+    if args.action in ("build", "verify", "doctor"):
+        link_probe(root, env)
     cargo = executable(env, "cargo")
     cmd = [cargo, "fetch", "--locked", "--target", versions["target"]]
     local = args.offline or env.get("CARGO_NET_OFFLINE") == "true"
@@ -186,8 +200,6 @@ def preflight(root, args, env, prepare_runtime, *, suite=False):
         prepare_runtime(env, False)
     if args.action in ("build", "verify") or args.ask:
         dependencies(root, args, env, versions)
-    if "cargo" in paths:
-        args.offline = True
     if "browser" in info and info["browser"].get("revision") != versions["browser"].get("revision"):
         raise ValueError("包内 Chromium 修订与所选 Playwright 不匹配")
     return profile, versions

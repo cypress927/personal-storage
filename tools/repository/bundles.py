@@ -11,33 +11,66 @@ from .paths import digest, directory, validate
 
 def select_parts(args):
     inputs = {key: Path(path).absolute() for key, path in profiles.pairs(args.input).items()}
-    if args.components is not None:
-        wanted = {s.strip() for s in args.components.split(",")}
-        if not wanted.issubset(profiles.COMPONENTS):
+    def parse(text):
+        keys = {s.strip() for s in text.split(",")}
+        if not keys.issubset(profiles.COMPONENTS):
             raise ValueError("请检查组件名，可选 " + ", ".join(profiles.COMPONENTS))
-    else:
-        wanted = set(profiles.SCOPES[args.scope])
-    wanted.update(inputs)
+        return keys
+
+    wanted = (parse(args.components) if args.components is not None
+              else set(profiles.SCOPES[args.scope]).union(inputs))
+    for excluded in args.exclude or []:
+        wanted.difference_update(parse(excluded))
+    if not wanted or not wanted.issuperset(inputs):
+        raise ValueError("请至少选择一项，并移除未选中组件的 --input")
+    if args.rust_source != "current" and ("rust" not in wanted or "rust" in inputs):
+        raise ValueError("--rust-source 需要选中 rust，不能同时指定 --input rust=路径")
     return [part for part in profiles.COMPONENTS if part in wanted], inputs
+
+
+def tool(root, env, args, part, dest, source):
+    """A missing local Rust receipt must never trigger an implicit download."""
+    target = profiles.target()
+    if part == "rust":
+        official = args.rust_source == "official"
+        if official and not environment.permission(args, "官方 Rust 完整发行包"):
+            raise ValueError("离线时无法下载官方 Rust，请选择提取本机工具或提供本地材料")
+        return collect.collect(part, root, dest, env, target, not official, source)
+    try:
+        return collect.collect(part, root, dest, env, target, args.offline, source)
+    except collect.MissingResource:
+        if not environment.permission(args, part):
+            raise
+        online = env.copy()
+        environment.offline_mode(online, False)
+        return collect.collect(part, root, dest, online, target, False, source)
+
+
+def info_revision(metadata, part):
+    return metadata["components"][part].get("revision")
 
 
 def export(root, env, args, prepare_runtime):
     from . import reports
     parts, inputs = select_parts(args)
     profile = environment.choose_profile(root, args)
+    if args.rust_source in ("installed", "official"):
+        profile["sources"]["rust"] = "system"
+    print("最终导出 · " + "、".join(parts + (["source"] if args.with_source else [])))
     environment.offline_mode(env, args.offline)
     for key in ("CLOUD_DRIVE_V8", "CLOUD_DRIVE_PLAYWRIGHT"):
         env.pop(key, None)
     required = [key for key in parts if key not in inputs]
-    # Selecting only cargo or browser still uses the configured collector.
+    # Re-exporting an already packaged component needs no host collector.
     for part, dependency in (("cargo", "rust"), ("browser", "playwright"), ("playwright", "node")):
-        if part in required and dependency not in inputs and dependency not in required:
+        collecting = (part in required and profile["sources"][part] == "system")
+        if (collecting or (part == "browser" and part in inputs)) and dependency not in inputs and dependency not in required:
             required.append(dependency)
     paths, info = profiles.resolve(root, profile["sources"], required)
     target = profiles.target()
     environment.bind(root, env, paths)
     metadata = {"target": target, "revision": vcs.revision(root), "lock": digest(root / "Cargo.lock"),
-                "components": {}, "evidence": reports.evidence(root, profile)}
+                "components": {}}
     with tempfile.TemporaryDirectory(dir=root / ".work/tmp", prefix="bundle-") as scratch:
         stage = Path(scratch)
         output = {}
@@ -49,31 +82,40 @@ def export(root, env, args, prepare_runtime):
             source = inputs.get(part)
             if part in paths:
                 dest, record = paths[part], info[part]
+                if part in profiles.MEDIA and not assets.check(root, env, dest, part):
+                    raise ValueError(f"所选包中的 {part} 不符合当前项目清单")
+                if part == "v8":
+                    env["CLOUD_DRIVE_V8"] = str(dest)
+                    prepare_runtime(env, True, target=target)
             else:
                 dest = directory(stage, part, create=True)
                 if part == "v8":
                     if source:
                         env["CLOUD_DRIVE_V8"] = str(source)
                     try:
-                        prepare_runtime(env, args.offline)
+                        prepare_runtime(env, args.offline, target=target)
                     except environment.MissingRuntime:
                         if not environment.permission(args, part):
                             raise
-                        prepare_runtime(env, False)
+                        prepare_runtime(env, False, target=target)
                     archive = Path(env["RUSTY_V8_ARCHIVE"])
-                    shutil.copy(archive, dest / archive.name)
+                    shutil.copy(archive, dest / env["CLOUD_DRIVE_V8_FILENAME"])
                     record = {"version": json.loads((root / "tools/v8.json").read_text(encoding="utf-8"))["version"]}
                 elif part in profiles.MEDIA or part == "fixtures":
                     record = assets.collect(root, env, args, part, dest, source)
                 else:
-                    record = collect.collect(part, root, dest, env, target, args.offline, source)
+                    record = tool(root, env, args, part, dest, source)
             if part in ("rust", "node", "playwright"):
                 environment.bind(root, env, {part: dest})
             output[part] = dest
             metadata["components"][part] = record
         if "browser" in output and "playwright" in output:
-            if metadata["components"]["browser"]["revision"] != metadata["components"]["playwright"]["revision"]:
+            if not info_revision(metadata, "browser") or info_revision(metadata, "browser") != info_revision(metadata, "playwright"):
                 raise ValueError("Playwright 与无头浏览器修订不匹配，请更换来源")
+        versions = {"rustc" if k == "rust" else k: v for k, v in metadata["components"].items()
+                    if k in ("rust", "node", "playwright", "browser")}
+        effective = {**profile, "sources": {**profile["sources"], **dict.fromkeys(inputs, "explicit")}}
+        metadata["evidence"] = reports.evidence(root, effective, versions, env)
         print("正在校验并封装，原包和当前方案保持不变", flush=True)
         path = packages.create(root, output, metadata, args.name)
     print(f"已导出 {path}\nSHA-256  {digest(path)}\n使用 pack import 导入，原文件可单独保存。")

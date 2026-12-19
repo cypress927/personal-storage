@@ -8,8 +8,8 @@ BUILD = ("rust", "cargo", "v8")
 UI = ("node", "playwright", "browser")
 MEDIA = ("faces", "clip", "ffmpeg", "speech", "rclone")
 COMPONENTS = BUILD + UI + MEDIA + ("fixtures",)
-REAL = {"media": ("ffmpeg", "faces", "clip"), "vision": ("ffmpeg", "faces", "clip", "fixtures"),
-        "webdav": ("rclone",), "all": ("ffmpeg", "faces", "clip", "fixtures", "rclone")}
+REAL = {"media": ("ffmpeg", "faces", "clip"), "vision": ("fixtures", "ffmpeg", "faces", "clip"),
+        "webdav": ("rclone",), "all": ("fixtures", "ffmpeg", "faces", "clip", "rclone")}
 SCOPES = {"build": BUILD, "ui": BUILD + UI, "full": BUILD + UI + MEDIA}
 POLICIES = {"offline": "只用本地资源", "ask": "缺少时询问", "allow": "可联网补齐"}
 PLATFORM_SPECIFIC = {"rust", "v8", "node", "browser", "ffmpeg", "speech", "rclone"}
@@ -24,8 +24,8 @@ def target():
 
 
 def check_name(name):
-    if (not isinstance(name, str) or not re.fullmatch(r"[\w-]{1,48}", name)
-            or re.fullmatch(r"system|con|prn|aux|nul|com\d|lpt\d", name, re.I)):
+    if (not isinstance(name, str) or not re.fullmatch(r"\w[\w-]{0,47}", name)
+            or re.fullmatch(r"system|package|con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]", name, re.I)):
         raise ValueError("方案名请用 1 到 48 个汉字、字母、数字、下划线或短横线，避免系统保留名")
 
 
@@ -97,7 +97,7 @@ def configure(root, args):
     check_name(args.name)
     path = directory(root, ".local", "profiles", create=True) / (args.name + ".json")
     exists = validate(path, False)
-    if exists and (not args.replace or args.name not in names(root)):
+    if exists and args.name not in names(root):
         raise ValueError("已存在同名方案，修改原方案请使用原名和 --replace")
     if args.package:
         key = identify(root, args.package)
@@ -115,6 +115,11 @@ def configure(root, args):
             if part not in packages.inspect_pack(root, source)["components"]:
                 raise ValueError(f"所选包不包含 {part}")
         profile["sources"][part] = source
+    if exists and not args.replace:
+        if load(path) != profile:
+            raise ValueError("修改原方案请加 --replace，或使用新名称")
+        print(f"方案 {args.name} 已是指定配置")
+        return
     save_json(path, profile)
     print(f"已保存方案 {args.name}")
 

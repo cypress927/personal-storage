@@ -42,7 +42,7 @@ def validate_segment(name):
 
 
 def _name(name):
-    if not isinstance(name, str) or not re.fullmatch(r"[\w-][\w.-]{0,95}", name):
+    if not isinstance(name, str) or not re.fullmatch(r"\w[\w.-]{0,95}", name):
         raise ValueError("名称请使用 1 至 96 个字母、汉字、数字、下划线、连字符或中间的点")
     validate_segment(name)
     return name

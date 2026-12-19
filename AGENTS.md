@@ -82,4 +82,5 @@
 | 同内容能否跨空间共享分析和命中时间 | [内容归属](src/photos.sql)、[视频提取](src/video.rs)、[语义匹配](src/photos/semantic.rs)、[搜索](web/search.js) | [引用、账号与恢复](tests/media_sources.py)、[视频](tests/video.py)、[媒体界面](tests/media_ui.cjs) |
 | 哪些数据库可打开或恢复 | [唯一建库与结构检查入口](src/database.rs)、[整站快照](src/backup.rs) | [不完整目录、异构库和恢复演练](tests/ops.py) |
 | 外部备份的归属、调度、取回与轮换 | [单向规则](docs/单向备份设计.md)、[任务与存储](src/remote/mod.rs)、[调度](src/remote/worker.rs)、[界面](web/remote.js) | [文件](tests/remote_files.py)、[空机恢复](tests/remote_site.py)、[交互](tests/remote_ui.cjs)、[存储适配](src/remote/storage/tests.rs) |
-| 构建或清理会影响哪些目录 | [仓库脚本](repo.py) | [隔离目录中的清理、版本检查和发布测试](tests/repo_check.py) |
+| 构建或清理会影响哪些目录 | [仓库脚本](repo.py)、[组件来源与预检](tools/repository/environment.py) | [隔离目录中的清理、版本检查和发布测试](tests/repo_check.py) |
+| 环境如何提取、组合和独立恢复 | [设计与边界](docs/仓库环境与离线资源.md)、[进度](docs/仓库环境改造进度.md)、[Windows 接手](docs/Windows环境接手.md) | [仓库工具回归](tests/repository/)，运行 `python3 -B tests/repo_check.py` |

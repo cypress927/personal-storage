@@ -14,7 +14,7 @@ A single Rust executable includes SQLite, the web interface and offline OCR for 
 
 ## Quick start
 
-If you already have the executable, skip to [Running the server](#running-the-server). To build from source, install Python 3.9 or newer, a recent stable Rust toolchain with Cargo, and a native C/C++ toolchain. The first build fetches the dependencies pinned in `Cargo.lock` and a verified V8 static library for your platform.
+If you already have the executable, skip to [Running the server](#running-the-server). To build from source, install Python 3.9 or newer and a native C/C++ toolchain. Rust and Cargo can come from a local installation or a resource pack. A first build using local tools fetches the dependencies pinned in `Cargo.lock` and a verified V8 static library for your platform.
 
 ```sh
 git clone https://github.com/cypress927/personal-storage.git
@@ -22,6 +22,17 @@ cd personal-storage
 ```
 
 Run `python3 repo.py` or, on Windows, `py -3 repo.py` to open the interactive menu. Choose **3** to check your environment, then **1** to build a release. The menu explains what will be cleaned before you confirm and prints the output path and launch command when the build succeeds. After an operation, press Enter to show the menu, type another option number to continue, or enter **0** to exit. Choose **11** for startup, shutdown, upgrade and cleanup instructions. You can also run the commands below directly.
+
+**Offline builds** use menu **17** to import a trusted resource pack and **16** to select a profile. Rust runs directly from the repository. Exports let you choose components and extract your local Rust installation by default. Use **18** for Git operations and source snapshots. Git tracks code and manifests. Store large packs separately. See the [build guide](docs/构建.md) and [Windows handoff](docs/Windows环境接手.md) in Chinese.
+
+```sh
+python3 repo.py pack import /path/to/pack.zip
+python3 repo.py env save portable --package PACK_ID --use
+python3 repo.py doctor
+python3 repo.py build --offline
+```
+
+Use the SHA-256 ID printed during import. To mix local Rust with the selected pack, run `python3 repo.py env save hybrid --base portable --set rust=system --use`. Run `python3 repo.py env reset` to restore the system profile without deleting packages.
 
 | Platform | Native toolchain | Build | Run |
 | --- | --- | --- | --- |
@@ -135,11 +146,11 @@ The visual index samples once per second by default. OCR, face grouping, scene a
 Only a local administrator can manage model files from the web interface. You can also choose **9** in the repository menu or run these commands from the repository root for a server in `dist/`. On Windows, replace `python3` with `py -3`.
 
 ```sh
-python3 tools/models.py install all --dist
-python3 tools/models.py verify all --dist
+python3 repo.py models install all --dist
+python3 repo.py models verify all --dist
 ```
 
-For a single pack, use `faces` or `clip` in place of `all`. Omit `--dist` if the executable is in the repository root. For offline installs, copy a verified `models/` directory with its licenses beside the executable or add `--from-dir models` to the install command. Click **Refresh model status** (刷新模型状态) afterward. Avoid simultaneous writes from the script and web interface. See the [model guide](docs/照片分析模型.md) for details in Chinese.
+For a single pack, use `faces` or `clip` in place of `all`. Omit `--dist` if the executable is in the repository root. For offline installs, copy a verified `models/` directory with its licenses beside the executable or add `--offline` to use previously prepared local resources. Click **Refresh model status** (刷新模型状态) afterward. Avoid simultaneous writes from the script and web interface. See the [model guide](docs/照片分析模型.md) for details in Chinese.
 
 ## Organizing and transferring files
 

@@ -22,7 +22,7 @@ def _version(text):
     return match[0] if match else UNKNOWN
 
 
-def _host(root, env):
+def host_info(root, env):
     system = platform.system()
     host = {"os": system, "version": _version(platform.release()), "target": profiles.target(),
             "python": platform.python_version()}
@@ -33,7 +33,7 @@ def _host(root, env):
                                     ("msvc", "VCToolsVersion", "MSVC")):
             match = re.search(component + r"[\\/](?:10[\\/]include[\\/])?([\d.]+)",
                               env.get("INCLUDE", ""), re.I)
-            host[key] = _version(env.get(var) or (match[1] if match else ""))
+            host[key] = _version(env.get(var) or env.get(var.upper()) or (match[1] if match else ""))
     else:
         child = dict(env, xcrun_nocache="1", TMPDIR=str(root / ".work"))
         if system == "Darwin":
@@ -129,7 +129,7 @@ def record(root, args, env, profile, versions, status):
         if getattr(args, "network_granted", False):
             network = "approved"
         result = {"time": datetime.now(timezone.utc).isoformat(timespec="seconds"), "scope": scope,
-                  "status": int(status), "network": network, "host": _host(root, env),
+                  "status": int(status), "network": network, "host": host_info(root, env),
                   "source": _source(root), "tools": _tools(versions), "sources": _sources(profile, scope)}
         save_json(folder / "latest.json", result)
         runs = load(folder / "scopes.json", {})
@@ -164,7 +164,7 @@ def compare(root, profile, versions, env=None):
         if not old:
             return "未验证 · 尚无本机执行记录"
         scope = old["scope"]
-        context = {"source": _source(root), "host": _host(root, env or os.environ)}
+        context = {"source": _source(root), "host": host_info(root, env or os.environ)}
         changes = _differences(old, scope, context, profile, versions)
         if changes:
             return "与上次执行有差异 · " + "、".join(changes) + " · 请重新验证"
@@ -179,7 +179,7 @@ def compare(root, profile, versions, env=None):
 
 def evidence(root, profile, versions=None, env=None):
     """Describe matching runs on the source host, never a test of the new package itself."""
-    context = {"source": _source(root), "host": _host(root, env or os.environ)}
+    context = {"source": _source(root), "host": host_info(root, env or os.environ)}
     runs = {}
     try:
         previous = load(directory(root, ".local", "reports") / "scopes.json", {})
