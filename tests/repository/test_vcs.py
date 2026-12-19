@@ -60,6 +60,18 @@ class VersionTests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()), patch.object(subprocess, "run", quiet):
             return vcs.run(self.root, self.parser.parse_args(["git", *argv]))
 
+    def test_revision_uses_only_the_supplied_tool_path_and_preserves_it(self):
+        selected = self.root / ".work"
+        env = {"PATH": str(selected), "GIT_DIR": "ignored"}
+        self.assertEqual(vcs.revision(self.root, env), "unknown")
+        git = selected / ("git.exe" if os.name == "nt" else "git")
+        git.touch(mode=0o755)
+        with patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, self.sha.encode())) as run:
+            self.assertEqual(vcs.revision(self.root, env), self.sha)
+        self.assertEqual(Path(run.call_args.args[0][0]), git)
+        self.assertNotIn("GIT_DIR", run.call_args.kwargs["env"])
+        self.assertEqual(env, {"PATH": str(selected), "GIT_DIR": "ignored"})
+
     def test_export_and_snapshot_are_independent_of_user_files(self):
         self.assertEqual(vcs.revision(self.root), self.sha)
         self.assertEqual(vcs.revision(self.root / ".work"), "unknown")

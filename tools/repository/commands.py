@@ -2,6 +2,12 @@
 from . import profiles, vcs
 
 
+def package_defaults():
+    if "clt" in profiles.native_parts():
+        return "缺少的 clt 和 macos-sdk 沿用本机，其他缺项关闭"
+    return "缺少的组件关闭"
+
+
 def selection(command, offline=True):
     command.add_argument("--profile", help="仅本次使用指定方案，system 为本机")
     if offline:
@@ -26,9 +32,9 @@ def add_parsers(actions):
     save.add_argument("name")
     group = save.add_mutually_exclusive_group()
     group.add_argument("--base", help="从另一方案复制，默认 system，修改时沿用原方案")
-    group.add_argument("--package", help="从指定资源包建立离线方案，未包含的项关闭")
+    group.add_argument("--package", help="从指定资源包建立离线方案，" + package_defaults())
     save.add_argument("--set", dest="overrides", action="append", metavar="组件=来源",
-                      help="可重复，来源为 system、off 或包 ID。组件含 " + " ".join(profiles.COMPONENTS))
+                      help="可重复，来源为 system、off 或包 ID。组件含 " + " ".join(profiles.available_components()))
     save.add_argument("--network", choices=profiles.POLICIES)
     save.add_argument("--use", action="store_true", help="保存后切换")
     save.add_argument("--replace", action="store_true", help="允许修改已有方案")
@@ -50,7 +56,11 @@ def add_parsers(actions):
     export.add_argument("name", help="文件名，不含 .zip")
     group = export.add_mutually_exclusive_group()
     group.add_argument("--scope", choices=profiles.SCOPES, default="build", help="构建、含界面回归、含模型和助手")
-    group.add_argument("--components", help="按逗号指定组件，可选 " + ", ".join(profiles.COMPONENTS))
+    group.add_argument("--components", help="按逗号指定组件，可选 " + ", ".join(profiles.available_components()))
+    include_help = "在预设范围中添加组件，用英文逗号分隔"
+    if "clt" in profiles.native_parts():
+        include_help += "。预设不含 Apple 工具，按需添加 --include clt,macos-sdk"
+    export.add_argument("--include", action="append", help=include_help)
     export.add_argument("--exclude", action="append", help="从导出范围取消指定组件，用英文逗号分隔")
     export.add_argument("--rust-source", choices=("current", "installed", "official"), default="current",
                         help="默认沿用方案，本机 Rust 直接提取。installed 强制提取本机，official 下载本机同版发行包")
@@ -103,7 +113,7 @@ def profile_plan(root, choose):
         profiles.check_name(name)
         args = ["env", "save", name]
         base = pick(choose, "以哪套环境为起点？", ["system", "package", *profiles.names(root)],
-                    ["本机", "已导入包，缺少的组件关闭", *profiles.names(root)])
+                    ["本机", "已导入包，" + package_defaults(), *profiles.names(root)])
         if not base:
             return []
         if base == "package":
@@ -113,16 +123,16 @@ def profile_plan(root, choose):
                 return []
             args.extend(["--package", key])
             parts = packages.inspect_pack(root, key)["components"]
-            draft = {"sources": {c: key if c in parts else "off" for c in profiles.COMPONENTS},
-                     "network": "offline"}
+            draft = profiles.from_package(key, parts)
         else:
             args.extend(["--base", base])
             draft = profiles.read(root, base)
     changes = {}
+    components = profiles.available_components()
     while True:
-        labels = [f"{k} · {v[:12]}" for k, v in draft["sources"].items()]
+        labels = [f"{k} · {draft['sources'][k][:12]}" for k in components]
         choice = pick(choose, "按需更换来源，system 为本机，off 为关闭",
-                      ["done", "network", *profiles.COMPONENTS],
+                      ["done", "network", *components],
                       ["完成设置", "联网策略 · " + profiles.POLICIES[draft["network"]], *labels])
         if not choice:
             return []
@@ -181,10 +191,12 @@ def export_plan(choose):
     if not scope:
         return []
     selected = set(profiles.SCOPES.get(scope, ()))
+    components = profiles.available_components()
     descriptions = ("Rust 工具链", "Cargo 依赖源码", "V8 静态库", "Node 与可用的 npm",
                     "Playwright 模块", "Chromium 无头浏览器", "人脸模型", "图文模型",
-                    "视频解码", "语音工具与模型", "网络助手", "显式提供的测试样本")
-    for i, (key, label) in enumerate(zip(profiles.COMPONENTS, descriptions), 1):
+                    "视频解码", "语音工具与模型", "网络助手", "显式提供的测试样本",
+                    "本项目使用的 Apple 命令行开发工具，不含 SDK", "macOS SDK")
+    for i, (key, label) in enumerate(zip(components, descriptions), 1):
         mark = "选" if key in selected else "  "
         print(f"  {i:>2} [{mark}] {key} · {label}")
     while True:
@@ -194,21 +206,24 @@ def export_plan(choose):
         if not answer and selected:
             break
         positions = answer.replace(",", " ").replace("，", " ").split()
-        choices = {str(i): part for i, part in enumerate(profiles.COMPONENTS, 1)}
+        choices = {str(i): part for i, part in enumerate(components, 1)}
         if not positions or not all(pos in choices for pos in positions):
             print("至少选一项，请输入上面列出的编号。")
             continue
         selected.symmetric_difference_update({choices[pos] for pos in positions})
-        print("当前已选 · " + ("、".join(k for k in profiles.COMPONENTS if k in selected) or "空"))
-    parts = [key for key in profiles.COMPONENTS if key in selected]
+        print("当前已选 · " + ("、".join(k for k in components if k in selected) or "空"))
+    parts = [key for key in components if key in selected]
+    if selected.intersection(profiles.APPLE):
+        print("包含 Apple 开发资源，请仅在有权使用的 macOS 设备上自用。")
     mode = choose("材料来源", {"1": "沿用当前方案", "2": "为部分组件指定本地路径"})
     if mode == "0":
         return []
     args = ["--components", ",".join(parts)]
     inputs = set()
     if mode == "2":
+        hints = {"clt": "CommandLineTools 目录", "macos-sdk": "MacOSX.sdk 目录"}
         for key in parts:
-            path = input(f"{key} 本地材料路径，留空沿用方案 > ").strip().strip('"')
+            path = input(f"{key} {hints.get(key, '本地材料路径')}，留空沿用方案 > ").strip().strip('"')
             if path:
                 args.extend(["--input", f"{key}={path}"])
                 inputs.add(key)

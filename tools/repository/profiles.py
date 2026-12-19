@@ -7,12 +7,32 @@ from .paths import directory, load, save_json, validate, digest
 BUILD = ("rust", "cargo", "v8")
 UI = ("node", "playwright", "browser")
 MEDIA = ("faces", "clip", "ffmpeg", "speech", "rclone")
-COMPONENTS = BUILD + UI + MEDIA + ("fixtures",)
+APPLE = ("clt", "macos-sdk")
+BASE_COMPONENTS = BUILD + UI + MEDIA + ("fixtures",)
+COMPONENTS = BASE_COMPONENTS + APPLE
 REAL = {"media": ("ffmpeg", "faces", "clip"), "vision": ("fixtures", "ffmpeg", "faces", "clip"),
         "webdav": ("rclone",), "all": ("fixtures", "ffmpeg", "faces", "clip", "rclone")}
 SCOPES = {"build": BUILD, "ui": BUILD + UI, "full": BUILD + UI + MEDIA}
 POLICIES = {"offline": "只用本地资源", "ask": "缺少时询问", "allow": "可联网补齐"}
-PLATFORM_SPECIFIC = {"rust", "v8", "node", "browser", "ffmpeg", "speech", "rclone"}
+PLATFORM_SPECIFIC = {"rust", "v8", "node", "browser", "ffmpeg", "speech", "rclone", *APPLE}
+
+
+def native_parts():
+    return APPLE if platform.system() == "Darwin" else ()
+
+
+def build_parts():
+    """Local build requirements differ from the opt-in export presets."""
+    return BUILD + native_parts()
+
+
+def available_components():
+    return BASE_COMPONENTS + native_parts()
+
+
+def check_platform(parts):
+    if not native_parts() and set(APPLE).intersection(parts):
+        raise ValueError("clt 和 macos-sdk 仅可在 macOS 上选用")
 
 
 def target():
@@ -31,6 +51,16 @@ def check_name(name):
 
 def system():
     return {"name": "system", "network": "allow", "sources": dict.fromkeys(COMPONENTS, "system")}
+
+
+def from_package(key, parts):
+    """Packages without native tools retain their original system dependency."""
+    check_platform(parts)
+    sources = {part: "system" if part in APPLE else "off" for part in COMPONENTS}
+    for part in COMPONENTS:
+        if part in parts:
+            sources[part] = key
+    return {"network": "offline", "sources": sources}
 
 
 def active(root):
@@ -56,6 +86,8 @@ def read(root, name=None):
     if profile is None:
         raise ValueError(f"找不到方案 {name}，请执行 env list 或 env reset")
     sources = profile.get("sources")
+    if isinstance(sources, dict) and set(sources) == set(BASE_COMPONENTS):
+        sources.update(dict.fromkeys(APPLE, "system"))
     if (profile.get("name") != name or profile.get("network") not in tuple(POLICIES)
             or not isinstance(sources, dict) or set(sources) != set(COMPONENTS)
             or not all(isinstance(i, str) and re.fullmatch(r"system|off|[0-9a-f]{64}", i)
@@ -65,7 +97,11 @@ def read(root, name=None):
 
 
 def summary(profile):
-    return f"环境 {profile['name']} · {POLICIES[profile['network']]}"
+    label = f"环境 {profile['name']} · {POLICIES[profile['network']]}"
+    for part in native_parts():
+        source = profile["sources"][part]
+        label += f" · {part}=" + {"system": "本机", "off": "关闭"}.get(source, source[:12])
+    return label
 
 
 def references(root, key):
@@ -89,6 +125,7 @@ def pairs(items):
         if part not in COMPONENTS or not value or part in result:
             raise ValueError("请为每个组件指定一个来源，例如 rust=system")
         result[part] = value
+    check_platform(result)
     return result
 
 
@@ -102,8 +139,7 @@ def configure(root, args):
     if args.package:
         key = identify(root, args.package)
         parts = packages.inspect_pack(root, key)["components"]
-        profile = {"network": "offline", "sources": {
-            item: key if item in parts else "off" for item in COMPONENTS}}
+        profile = from_package(key, parts)
     else:
         profile = read(root, args.base or (args.name if exists else "system"))
     profile["name"] = args.name
@@ -116,17 +152,19 @@ def configure(root, args):
                 raise ValueError(f"所选包不包含 {part}")
         profile["sources"][part] = source
     if exists and not args.replace:
-        if load(path) != profile:
+        if read(root, args.name) != profile:
             raise ValueError("修改原方案请加 --replace，或使用新名称")
-        print(f"方案 {args.name} 已是指定配置")
+        print(f"{summary(profile)} · 已是指定配置")
         return
     save_json(path, profile)
-    print(f"已保存方案 {args.name}")
+    print(f"已保存方案 · {summary(profile)}")
 
 
 def resolve(root, sources, components):
     """Only open packages for requested parts. Never substitute another source."""
     from . import packages
+    components = tuple(components)
+    check_platform(components)
     groups = {}
     paths, details = {}, {}
     for part in components:
@@ -136,6 +174,7 @@ def resolve(root, sources, components):
         if key != "system":
             groups.setdefault(key, []).append(part)
     for key, parts in groups.items():
+        print(f"正在校验和准备 {key[:12]} · " + "、".join(parts), flush=True)
         try:
             meta = packages.inspect_pack(root, key)
             for part in parts:
@@ -162,8 +201,8 @@ def run(root, args):
     elif action == "show":
         profile = read(root, args.name)
         print(summary(profile))
-        for key, value in profile["sources"].items():
-            print(f"  {key:<12} {value}")
+        for key in available_components():
+            print(f"  {key:<12} {profile['sources'][key]}")
     elif action == "report":
         record = load(directory(root, ".local", "reports") / "latest.json")
         if not record:

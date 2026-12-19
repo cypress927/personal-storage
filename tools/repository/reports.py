@@ -22,6 +22,18 @@ def _version(text):
     return match[0] if match else UNKNOWN
 
 
+def _macos_sdk(root, env):
+    if env.get("CLOUD_DRIVE_SDK_VERSION"):
+        return _version(env["CLOUD_DRIVE_SDK_VERSION"])
+    if env.get("SDKROOT"):
+        from . import apple_sdk
+        try:
+            return _version(apple_sdk.installed_version(Path(env["SDKROOT"])))
+        except (OSError, ValueError):
+            return UNKNOWN
+    return _version(probe(root, env, "xcrun", "--show-sdk-version"))
+
+
 def host_info(root, env):
     system = platform.system()
     host = {"os": system, "version": _version(platform.release()), "target": profiles.target(),
@@ -38,7 +50,9 @@ def host_info(root, env):
         child = dict(env, xcrun_nocache="1", TMPDIR=str(root / ".work"))
         if system == "Darwin":
             host["version"] = _version(platform.mac_ver()[0])
-            host["sdk"] = _version(probe(root, child, "xcrun", "--show-sdk-version"))
+            host["sdk"] = _macos_sdk(root, child)
+            if env.get("MACOSX_DEPLOYMENT_TARGET"):
+                host["deployment_target"] = _version(env["MACOSX_DEPLOYMENT_TARGET"])
         else:
             host["libc"] = _version(platform.libc_ver()[1])
             host["linker"] = _version(probe(root, child, "ld", "--version"))
@@ -72,7 +86,7 @@ def _tools(versions):
     return result
 
 
-def _source(root):
+def _source(root, env):
     # The checkout may be dirty or restored from a ZIP without .git. Hash build
     # inputs independently of Git, ignoring local assets and generated caches.
     h = hashlib.sha256()
@@ -101,8 +115,12 @@ def _source(root):
                         (".rs", ".sql", ".js", ".cjs", ".py", ".html", ".css", ".json", ".gz")):
                     add(base / filename)
     lock = root / "Cargo.lock"
-    return {"revision": vcs.revision(root), "code": h.hexdigest(),
+    return {"revision": vcs.revision(root, env), "code": h.hexdigest(),
             "lock": digest(lock) if validate(lock, False) else UNKNOWN}
+
+
+def _context(root, env):
+    return {"source": _source(root, env), "host": host_info(root, os.environ if env is None else env)}
 
 
 def _scope(args):
@@ -113,7 +131,7 @@ def _scope(args):
 
 
 def _sources(profile, scope):
-    parts = profiles.SCOPES["ui" if "--ui" in scope else "build"]
+    parts = profiles.build_parts() + (profiles.UI if "--ui" in scope else ())
     mode = scope.partition(" --real ")[2]
     if mode:
         parts += profiles.REAL[mode]
@@ -129,8 +147,8 @@ def record(root, args, env, profile, versions, status):
         if getattr(args, "network_granted", False):
             network = "approved"
         result = {"time": datetime.now(timezone.utc).isoformat(timespec="seconds"), "scope": scope,
-                  "status": int(status), "network": network, "host": host_info(root, env),
-                  "source": _source(root), "tools": _tools(versions), "sources": _sources(profile, scope)}
+                  "status": int(status), "network": network, **_context(root, env),
+                  "tools": _tools(versions), "sources": _sources(profile, scope)}
         save_json(folder / "latest.json", result)
         runs = load(folder / "scopes.json", {})
         runs[scope] = result
@@ -164,7 +182,7 @@ def compare(root, profile, versions, env=None):
         if not old:
             return "未验证 · 尚无本机执行记录"
         scope = old["scope"]
-        context = {"source": _source(root), "host": host_info(root, env or os.environ)}
+        context = _context(root, env)
         changes = _differences(old, scope, context, profile, versions)
         if changes:
             return "与上次执行有差异 · " + "、".join(changes) + " · 请重新验证"
@@ -179,7 +197,7 @@ def compare(root, profile, versions, env=None):
 
 def evidence(root, profile, versions=None, env=None):
     """Describe matching runs on the source host, never a test of the new package itself."""
-    context = {"source": _source(root), "host": host_info(root, env or os.environ)}
+    context = _context(root, env)
     runs = {}
     try:
         previous = load(directory(root, ".local", "reports") / "scopes.json", {})

@@ -138,7 +138,7 @@ def build_environment(toolchain=None):
         PYTHONDONTWRITEBYTECODE="1", PYTHONIOENCODING="utf-8", NODE_DISABLE_COMPILE_CACHE="1",
         npm_config_cache=str(cache / "npm"),
     )
-    for key in ("CARGO_BUILD_TARGET", "CLOUD_DRIVE_V8", "CLOUD_DRIVE_PLAYWRIGHT",
+    for key in ("CARGO_BUILD_TARGET", "CLOUD_DRIVE_SDK_VERSION", "CLOUD_DRIVE_V8", "CLOUD_DRIVE_PLAYWRIGHT",
                 "RUSTY_V8_ARCHIVE", "RUSTY_V8_MIRROR", "RUSTY_V8_SRC_BINDING_PATH",
                 "V8_FROM_SOURCE", "V8_FORCE_DEBUG"):
         env.pop(key, None)
@@ -268,9 +268,9 @@ def development_cargo(command):
             raise ValueError("指定 +toolchain 前请先切换到本机 Rust 方案")
         needs_v8 = action in ("build", "b", "clippy", "check", "c", "test", "t", "run", "r",
                               "doc", "d", "bench", "rustc")
-        parts = ("rust",) if action == "clean" else (profiles.BUILD if needs_v8 else ("rust", "cargo"))
+        parts = ("rust",) if action == "clean" else (profiles.build_parts() if needs_v8 else ("rust", "cargo"))
         paths, _ = profiles.resolve(ROOT, profile["sources"], parts)
-        environment.bind(ROOT, env, paths, suite=action in ("clippy", "fmt"))
+        environment.bind_build(ROOT, env, paths, suite=action in ("clippy", "fmt"))
         if "v8" in paths:
             env["CLOUD_DRIVE_V8"] = str(paths["v8"])
         if profile["network"] != "allow":
@@ -409,17 +409,17 @@ def guide(*, compact=False):
 
 def doctor(args):
     print(f"主机 {platform.system()} {platform.machine()} · Python {platform.python_version()}")
-    print("Windows 需 MSVC 和 Windows SDK，macOS 需 Xcode 命令行工具，Linux 需 C/C++ 编译器与开发头文件。")
+    print("Windows 需 MSVC 和 Windows SDK，macOS 需本机或资源包中的 CLT 与 SDK，Linux 需 C/C++ 编译器与开发头文件。")
     profile = profiles.read(ROOT, args.profile)
     print(profiles.summary(profile))
     env = build_environment()
-    host = reports.host_info(ROOT, env)
-    print("系统工具 · " + " · ".join(f"{k} {v}" for k, v in host.items() if k in ("sdk", "msvc", "CC", "CXX", "linker", "libc")))
-    parts = profiles.SCOPES["ui" if args.ui else "build"]
+    parts = profiles.build_parts() + (profiles.UI if args.ui else ())
     for part in parts:
         print(f"  {part:<12} {profile['sources'][part][:12]}")
     paths, _ = profiles.resolve(ROOT, profile["sources"], parts)
-    environment.bind(ROOT, env, paths, suite=args.ui)
+    environment.bind_build(ROOT, env, paths, suite=args.ui)
+    host = reports.host_info(ROOT, env)
+    print("所选工具 · " + " · ".join(f"{k} {v}" for k, v in host.items() if k in ("sdk", "msvc", "CC", "CXX", "linker", "libc")))
     environment.offline_mode(env, True)
     versions = environment.required_tools(ROOT, env, args.ui, args.ui)
     for name, value in versions.items():

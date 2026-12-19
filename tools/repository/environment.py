@@ -90,6 +90,14 @@ def bind(root, env, paths, *, suite=False):
         env["PLAYWRIGHT_BROWSERS_PATH"] = str(paths["browser"])
 
 
+def bind_build(root, env, paths, *, suite=False):
+    bind(root, env, paths, suite=suite)
+    if any(key in paths for key in profiles.APPLE):
+        from . import apple_tools
+        apple_tools.bind(paths, env, profiles.target())
+        apple_tools.check(env, paths)
+
+
 def executable(env, name):
     """Windows process creation does not search the supplied child PATH."""
     if os.name == "nt":
@@ -181,12 +189,12 @@ def dependencies(root, args, env, versions):
 def preflight(root, args, env, prepare_runtime, *, suite=False):
     profile = choose_profile(root, args)
     ui = getattr(args, "ui", False)
-    parts = profiles.BUILD + (profiles.UI if ui else ())
+    parts = profiles.build_parts() + (profiles.UI if ui else ())
     sources = profile["sources"]
     print(" · ".join(f"{k}={sources[k][:12]}" for k in parts), flush=True)
     paths, info = profiles.resolve(root, sources, parts)
     offline_mode(env, args.offline)
-    bind(root, env, paths, suite=suite)
+    bind_build(root, env, paths, suite=suite)
     versions = required_tools(root, env, suite, ui)
     if "rust" in paths and versions["target"] != profiles.target():
         raise ValueError("包中 rustc 的主机目标与平台不一致")

@@ -14,7 +14,7 @@ A single Rust executable includes SQLite, the web interface and offline OCR for 
 
 ## Quick start
 
-If you already have the executable, skip to [Running the server](#running-the-server). To build from source, install Python 3.9 or newer and a native C/C++ toolchain. Rust and Cargo can come from a local installation or a resource pack. A first build using local tools fetches the dependencies pinned in `Cargo.lock` and a verified V8 static library for your platform.
+If you already have the executable, skip to [Running the server](#running-the-server). To build from source, you need Python 3.9 or newer and a native C/C++ toolchain. Rust and Cargo can come from a local installation or a resource pack. A first build using local tools fetches the dependencies pinned in `Cargo.lock` and a verified V8 static library for your platform.
 
 ```sh
 git clone https://github.com/cypress927/personal-storage.git
@@ -23,7 +23,7 @@ cd personal-storage
 
 Run `python3 repo.py` or, on Windows, `py -3 repo.py` to open the interactive menu. Choose **3** to check your environment, then **1** to build a release. The menu explains what will be cleaned before you confirm and prints the output path and launch command when the build succeeds. After an operation, press Enter to show the menu, type another option number to continue, or enter **0** to exit. Choose **11** for startup, shutdown, upgrade and cleanup instructions. You can also run the commands below directly.
 
-**Offline builds** use menu **17** to import a trusted resource pack and **16** to select a profile. Rust runs directly from the repository. Exports let you choose components and extract your local Rust installation by default. Use **18** for Git operations and source snapshots. Git tracks code and manifests. Store large packs separately. See the [build guide](docs/构建.md) and [Windows handoff](docs/Windows环境接手.md) in Chinese.
+**Offline builds** use menu **17** to import a trusted resource pack and **16** to select a profile. Rust runs directly from the repository. Exports let you choose components and extract your local Rust installation by default. On macOS, optionally add `--include clt,macos-sdk` to a preset export for personal use. To build without the system CLT, start with a separate Python installation. Use **18** for Git operations and source snapshots. Git tracks code and manifests. Store large packs separately. See the [build guide](docs/构建.md) and [Windows handoff](docs/Windows环境接手.md) in Chinese.
 
 ```sh
 python3 repo.py pack import /path/to/pack.zip
@@ -36,7 +36,7 @@ Use the SHA-256 ID printed during import. To mix local Rust with the selected pa
 
 | Platform | Native toolchain | Build | Run |
 | --- | --- | --- | --- |
-| macOS | Xcode Command Line Tools | `python3 repo.py build` | `./dist/cloud-drive` |
+| macOS | Local or packaged Command Line Tools and macOS SDK | `python3 repo.py build` | `./dist/cloud-drive` |
 | Linux | C/C++ compilers and system development headers | `python3 repo.py build` | `./dist/cloud-drive` |
 | Windows PowerShell | Rust MSVC toolchain, Visual Studio C++ Build Tools and Windows SDK | `py -3 repo.py build` | `.\dist\cloud-drive.exe` |
 

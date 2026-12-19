@@ -98,6 +98,16 @@ class ReportsTests(unittest.TestCase):
         (self.root / "Cargo.lock").write_text("unlocked")
         self.assertIn("Cargo.lock", reports.compare(self.root, self.profile, self.versions))
 
+    def test_report_revision_matches_the_selected_git_environment(self):
+        self.env = {"PATH": str(self.root / "tools")}
+        with patch.object(reports.vcs, "revision", return_value="unknown") as revision:
+            self.record()
+            reports.compare(self.root, self.profile, self.versions, self.env)
+            reports.evidence(self.root, self.profile, self.versions, self.env)
+        self.assertEqual(revision.call_count, 3)
+        for call in revision.call_args_list:
+            self.assertEqual(call.args, (self.root, self.env))
+
     def test_windows_versions_only_from_observed_values(self):
         with patch.object(reports.platform, "system", return_value="Windows"):
             self.env.update(WindowsSDKVersion="10.0.22621.0\\", VCToolsVersion="14.41.34120")
@@ -111,6 +121,37 @@ class ReportsTests(unittest.TestCase):
             self.env = {}
             self.record()
             self.assertEqual(json.loads(self.latest.read_text())["host"]["sdk"], "unknown")
+
+    @patch("platform.system", return_value="Darwin")
+    def test_selected_apple_tools_are_recorded_without_host_sdk_probe(self, _):
+        self.env.update(SDKROOT=str(self.root / "private-sdk"), CLOUD_DRIVE_SDK_VERSION="27.3")
+        self.profile["sources"].update(clt="a" * 64, **{"macos-sdk": "b" * 64})
+        self.record()
+        record = json.loads(self.latest.read_text())
+        self.assertEqual(record["host"]["sdk"], "27.3")
+        self.assertFalse(any("xcrun" in call.args for call in reports.probe.call_args_list))
+        for name in ("clt", "macos-sdk"):
+            self.assertEqual(record["sources"][name], self.profile["sources"][name])
+            changed = copy.deepcopy(self.profile)
+            changed["sources"][name] = "system"
+            self.assertIn("来源", reports.compare(self.root, changed, self.versions, self.env))
+        self.assertNotIn("private-sdk", self.latest.read_text())
+
+    @patch("platform.system", return_value="Darwin")
+    def test_explicit_sdk_never_falls_back_to_the_host_version(self, _):
+        sdk = self.root / "MacOSX.sdk"
+        self.env.pop("CLOUD_DRIVE_SDK_VERSION", None)
+        self.env["SDKROOT"] = str(sdk)
+        self.assertEqual(reports.host_info(self.root, self.env)["sdk"], "unknown")
+        versioned = self.root / "MacOSX26.0.sdk"
+        versioned.mkdir()
+        (versioned / "SDKSettings.json").write_text('{"CanonicalName":"macosx26.0","Version":"26.0"}')
+        try:
+            sdk.symlink_to(versioned.name, target_is_directory=True)
+        except OSError:
+            self.skipTest("需要创建 SDK 目录别名的权限")
+        self.assertEqual(reports.host_info(self.root, self.env)["sdk"], "26.0")
+        self.assertFalse(any("xcrun" in call.args for call in reports.probe.call_args_list))
 
     def test_unreadable_report_and_fetch_do_not_become_verification(self):
         self.args.action = "fetch"

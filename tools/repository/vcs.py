@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import zipfile
 
-from .paths import directory, digest, validate
+from .paths import directory, digest, program_path, validate
 
 
 ACTIONS = {
@@ -88,28 +88,29 @@ def plan(choose):
     return args if choose("请核对本次操作 · " + detail, {"1": "执行"}) == "1" else []
 
 
-def _git(root, *args, **kwargs):
+def _git(root, *args, env=None, **kwargs):
     if not (root / ".git").exists():
         raise ValueError("当前目录没有独立的 Git 仓库。请在完整的 Git 检出目录使用版本管理。")
-    env = os.environ.copy()
+    git = "git" if env is None else program_path(env, "git")
+    env = (os.environ if env is None else env).copy()
     for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY"):
         env.pop(key, None)
     env.update(TMPDIR=str(root / ".work"), TMP=str(root / ".work"), TEMP=str(root / ".work"),
                GIT_CEILING_DIRECTORIES=str(root.parent))
-    return subprocess.run(["git", "--no-pager", *args], cwd=root, env=env, **kwargs)
+    return subprocess.run([git, "--no-pager", *args], cwd=root, env=env, **kwargs)
 
 
-def _read(root, *args):
-    result = _git(root, *args, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+def _read(root, *args, env=None):
+    result = _git(root, *args, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if result.returncode:
         raise ValueError(f"Git 无法读取 {args[0]}，请核对分支、提交号和仓库状态。")
     return result.stdout.decode("utf-8").rstrip("\n")
 
 
-def revision(root):
+def revision(root, env=None):
     """Builds also work without Git, including inside an unrelated parent checkout."""
     try:
-        return _read(root, "rev-parse", "--verify", "HEAD")
+        return _read(root, "rev-parse", "--verify", "HEAD", env=env)
     except (OSError, ValueError):
         return "unknown"
 
@@ -131,19 +132,19 @@ def _guard(names):
             raise ValueError(f"发现本地保留或不安全的路径 {name!r}，操作已停止，请检查暂存区和提交历史。")
 
 
-def _tree(root, sha):
-    _guard(_read(root, "ls-tree", "-rz", "--name-only", sha))
+def _tree(root, sha, env=None):
+    _guard(_read(root, "ls-tree", "-rz", "--name-only", sha, env=env))
 
 
 @contextmanager
-def _archive(root):
-    sha = _read(root, "rev-parse", "--verify", "HEAD")
-    _tree(root, sha)
+def _archive(root, env=None):
+    sha = _read(root, "rev-parse", "--verify", "HEAD", env=env)
+    _tree(root, sha, env)
     work = directory(root, ".work", create=True)
     with tempfile.TemporaryDirectory(dir=work, prefix="source-") as folder:
         path = Path(folder) / f"source-{sha}.zip"
         with path.open("xb") as output:
-            if _git(root, "archive", "--format=zip", sha, stdout=output).returncode:
+            if _git(root, "archive", "--format=zip", sha, env=env, stdout=output).returncode:
                 raise ValueError("Git 源码导出失败，检查磁盘空间后重试。")
         with zipfile.ZipFile(path) as archive:
             for member in archive.infolist():
@@ -152,7 +153,7 @@ def _archive(root):
         yield sha, path
 
 
-def snapshot(root, dest):
+def snapshot(root, dest, env=None):
     """Collect committed sources for a combined package matching the active lockfile."""
     parts = dest.relative_to(root / ".work").parts
     if not parts or ".." in parts:
@@ -160,9 +161,9 @@ def snapshot(root, dest):
     directory(root, ".work", *parts, create=True)
     if any(dest.iterdir()):
         raise ValueError("源码组件需要空目录")
-    if _read(root, "status", "--porcelain", "--untracked-files=no"):
+    if _read(root, "status", "--porcelain", "--untracked-files=no", env=env):
         raise ValueError("已跟踪文件有改动。提交后再导出含源码的环境，或用 git export 单独导出当前提交。")
-    with _archive(root) as (sha, path), zipfile.ZipFile(path) as archive:
+    with _archive(root, env) as (sha, path), zipfile.ZipFile(path) as archive:
         for member in archive.infolist():
             file = Path(archive.extract(member, dest))
             if not member.is_dir() and (member.external_attr >> 16) & 0o111:

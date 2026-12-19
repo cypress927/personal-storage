@@ -14,22 +14,33 @@ def select_parts(args):
     def parse(text):
         keys = {s.strip() for s in text.split(",")}
         if not keys.issubset(profiles.COMPONENTS):
-            raise ValueError("请检查组件名，可选 " + ", ".join(profiles.COMPONENTS))
+            raise ValueError("请检查组件名，可选 " + ", ".join(profiles.available_components()))
         return keys
 
     wanted = (parse(args.components) if args.components is not None
               else set(profiles.SCOPES[args.scope]).union(inputs))
+    if args.include and args.components is not None:
+        raise ValueError("--include 用于追加预设，不能和 --components 同时使用")
+    for included in args.include or []:
+        wanted.update(parse(included))
     for excluded in args.exclude or []:
         wanted.difference_update(parse(excluded))
     if not wanted or not wanted.issuperset(inputs):
         raise ValueError("请至少选择一项，并移除未选中组件的 --input")
     if args.rust_source != "current" and ("rust" not in wanted or "rust" in inputs):
         raise ValueError("--rust-source 需要选中 rust，不能同时指定 --input rust=路径")
+    profiles.check_platform(wanted)
     return [part for part in profiles.COMPONENTS if part in wanted], inputs
 
 
 def tool(root, env, args, part, dest, source):
     """A missing local Rust receipt must never trigger an implicit download."""
+    if part == "clt":
+        from . import apple_tools
+        return apple_tools.collect(dest, source, env)
+    if part == "macos-sdk":
+        from . import apple_sdk
+        return apple_sdk.collect(dest, source)
     target = profiles.target()
     if part == "rust":
         official = args.rust_source == "official"
@@ -69,14 +80,17 @@ def export(root, env, args, prepare_runtime):
     paths, info = profiles.resolve(root, profile["sources"], required)
     target = profiles.target()
     environment.bind(root, env, paths)
-    metadata = {"target": target, "revision": vcs.revision(root), "lock": digest(root / "Cargo.lock"),
+    if any(part in paths for part in profiles.APPLE):
+        from . import apple_tools
+        apple_tools.bind(paths, env, target, build=False)
+    metadata = {"target": target, "revision": vcs.revision(root, env), "lock": digest(root / "Cargo.lock"),
                 "components": {}}
     with tempfile.TemporaryDirectory(dir=root / ".work/tmp", prefix="bundle-") as scratch:
         stage = Path(scratch)
         output = {}
         if args.with_source:
             output["source"] = stage / "source"
-            metadata["components"]["source"] = vcs.snapshot(root, output["source"])
+            metadata["components"]["source"] = vcs.snapshot(root, output["source"], env)
         for part in parts:
             print(f"正在准备 {part}", flush=True)
             source = inputs.get(part)
@@ -152,7 +166,14 @@ def run(root, env, args, prepare_runtime):
             print(path)
     elif op == "import":
         key = packages.import_pack(root, Path(args.path).absolute(), args.sha256)
-        print(f"导入并校验通过 · {key}\n创建并使用离线方案可执行 env save local --package {key[:12]} --use")
+        print(f"导入并校验通过 · {key}")
+        parts = packages.inspect_pack(root, key)["components"]
+        if set(profiles.BUILD).issubset(parts):
+            print(f"创建并使用离线方案可执行 env save local --package {key[:12]} --use")
+        else:
+            flags = " ".join(f"--set {part}={key[:12]}" for part in profiles.available_components() if part in parts)
+            if flags:
+                print(f"补充包可搭配已有方案，用实际方案名替换 BASE · env save local --base BASE {flags} --use")
     elif op == "export":
         export(root, env, args, prepare_runtime)
     else:

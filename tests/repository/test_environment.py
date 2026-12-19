@@ -2,6 +2,7 @@
 from contextlib import redirect_stdout
 from pathlib import Path
 import io
+import json
 import os
 import shutil
 import subprocess
@@ -11,7 +12,7 @@ import unittest
 from unittest.mock import patch
 
 import repo
-from tools.repository import environment, profiles, packages
+from tools.repository import commands, environment, profiles, packages
 
 
 class EnvironmentTests(unittest.TestCase):
@@ -60,6 +61,67 @@ class EnvironmentTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.action("save", "portable", "--set", "faces=off")
         self.assertEqual(profiles.read(self.root)["sources"]["faces"], key)
+
+    @patch("platform.system", return_value="Darwin")
+    def test_older_profiles_and_packs_use_existing_native_tools(self, _):
+        key = self.pack()
+        self.action("save", "portable", "--package", key)
+        path = self.root / ".local/profiles/portable.json"
+        old = json.loads(path.read_text(encoding="utf-8"))
+        for k in ("clt", "macos-sdk"):
+            old["sources"].pop(k, None)
+        path.write_text(json.dumps(old), encoding="utf-8")
+        profile = profiles.read(self.root, "portable")
+        self.assertEqual(profiles.build_parts(), profiles.BUILD + ("clt", "macos-sdk"))
+        for k in ("clt", "macos-sdk"):
+            self.assertEqual(profile["sources"][k], "system")
+            self.assertIn(k, profiles.summary(profile))
+        self.action("save", "portable", "--package", key)
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8")), old)
+        self.action("save", "copy", "--base", "portable", "--set", "clt=off")
+        with self.assertRaisesRegex(ValueError, "未启用 clt"):
+            profiles.resolve(self.root, profiles.read(self.root, "copy")["sources"], ["clt"])
+
+    @patch("platform.system", return_value="Darwin")
+    def test_apple_parts_follow_explicit_sources_and_target_checks(self, _):
+        def pack(part, target):
+            path = packages.create(self.root, {part: self.folder}, {
+                "components": {part: {"version": "1"}}, "target": target
+            }, part)
+            return packages.import_pack(self.root, path)
+
+        compiler = pack("clt", profiles.target())
+        sdk = pack("macos-sdk", "wrong-architecture")
+        self.action("save", "hybrid", "--package", compiler, "--use")
+        sources = profiles.read(self.root)["sources"]
+        self.assertEqual(sources["macos-sdk"], "system")
+        self.assertEqual(sources["clt"], compiler)
+        self.assertEqual(set(profiles.resolve(self.root, sources, ["clt", "macos-sdk"])[0]), {"clt"})
+        self.action("save", "hybrid", "--replace", "--set", "macos-sdk=" + sdk)
+        with self.assertRaisesRegex(ValueError, "不兼容"):
+            profiles.resolve(self.root, profiles.read(self.root)["sources"], ["macos-sdk"])
+
+    @patch("platform.system", return_value="Windows")
+    def test_non_apple_targets_never_resolve_apple_parts(self, _):
+        self.assertEqual(profiles.build_parts(), profiles.BUILD)
+        with self.assertRaisesRegex(ValueError, "macOS"):
+            self.action("save", "win", "--set", "macos-sdk=system")
+        with self.assertRaisesRegex(ValueError, "macOS"):
+            profiles.resolve(self.root, profiles.system()["sources"], ["clt"])
+
+    @patch("platform.system", return_value="Darwin")
+    def test_profile_menu_shows_and_edits_the_same_native_component(self, _):
+        self.action("save", "demo", "--package", self.pack())
+        # The JSON file has sorted keys. Menu positions must follow the displayed order.
+        with patch("builtins.input", side_effect=["4", "1", "16", "2", "1", "2"]), \
+                redirect_stdout(io.StringIO()) as output:
+            argv = commands.profile_plan(self.root, repo.choose)
+        self.assertIn("15. clt · system", output.getvalue())
+        self.assertIn("16. macos-sdk · system", output.getvalue())
+        self.action(*argv[1:])
+        sources = profiles.read(self.root, "demo")["sources"]
+        self.assertEqual(sources["clt"], "system")
+        self.assertEqual(sources["macos-sdk"], "off")
 
     def test_link_failure_explains_missing_sdk_and_cleans_probe(self):
         with patch.object(environment, "executable", return_value="rustc"), \

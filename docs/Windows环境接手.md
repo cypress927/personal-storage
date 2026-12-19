@@ -1,6 +1,6 @@
 # Windows 环境接手 · 2026-12-20
 
-分支 `codex/repository-environments`，设计起点 `07fc0d5`，核心实现 `21b6bae`。请使用该分支最新提交，后续修改包含逐项选择、Rust 提取策略和 Windows 环境变量修正。先看 [AGENTS.md](../AGENTS.md)、[构建用法](构建.md)、[进度](仓库环境改造进度.md) 和 [设计基线](仓库环境与离线资源.md)。工作从本页第三节继续。
+分支 `codex/repository-environments`，设计起点 `07fc0d5`，核心实现 `21b6bae`。请使用该分支最新提交，`25bc359` 完成逐项选择、Rust 提取策略和 Windows 环境变量修正。其后增加了 macOS 可选原生组件和独立验证脚本。先看 [AGENTS.md](../AGENTS.md)、[构建用法](构建.md)、[进度](仓库环境改造进度.md) 和 [设计基线](仓库环境与离线资源.md)。工作从本页第三节继续。
 
 ## 1. 哪些事情还没有得到证明
 
@@ -10,6 +10,16 @@
 
 这里的 SDK 特指 Windows Kits 的头文件、导入库、UCRT 及工具。C/C++ 编译器、链接器、库管理器、MSVC 标准库和运行库是另一组需求。只有 SDK 无法单独完成当前 `x86_64-pc-windows-msvc` 目标的构建。请分别说明是否仍需安装这两组工具。Windows 上的 Python 和系统本身仍是前提。
 
+### Mac 上已经验证了什么
+
+macOS arm64 已在禁止读取系统 CLT、默认位置 Xcode 和执行系统开发命令的条件下，使用普通包加 `clt`、`macos-sdk` 补充包，从零编译并通过 `verify --real all --offline`。入口为独立 Python 3.12.16。Mac 包是本机材料，不会随 Git 到达 Windows。Windows 上普通包导出预设也不会新增 Apple 选项。此结论仅适用于[记录的 Mac 组合](仓库环境改造进度.md)。
+
+可参考这几处实现，按 Windows 实测调整。
+
+- `profiles.native_parts()` 给出当前平台构建需要的组件，`available_components()` 决定菜单和命令帮助。`SCOPES` 只用于导出预设。若增加平台组件，同时更新旧方案的本机默认值、`--set` 和 `--input` 的合法范围、平台检查及报告来源。注意只测 SDK、只测工具和两者同时使用三种组合。
+- 对照[原生工具](../tools/repository/apple_tools.py)、[SDK 包内边界](../tools/repository/apple_sdk.py)及 `environment.bind_build`。分开采集、激活和链接预检，显式选择包后若关键文件缺失必须停止。Windows 的联接、重解析点、DLL 搜索和 PATH 处理需要单独验证。
+- [隔离实验](../tests/macos_isolated.py)是 Mac 专用。Windows 先按第 3 节建立本机基线，再用干净的 Windows 实例或受限进程检查实际编译、链接和运行依赖。先证明原开发工具确实不可访问，再给出免安装结论。普通 PowerShell 中只清 PATH 可能仍被注册表或其他安装发现机制影响。
+
 ## 2. 确认代码与资源边界
 
 已推送分支时，从仓库根目录用 PowerShell 执行下列命令。本地有改动时保留改动，避免强制切换。若用本地 Git bundle 交接，可从 bundle 克隆独立仓库，按同一分支名继续。**不要从 main 开始重做**。
@@ -18,6 +28,7 @@
 git status -sb
 git fetch origin
 git switch codex/repository-environments
+git merge --ff-only origin/codex/repository-environments
 git log -3 --oneline
 py -3 -B repo.py --help
 py -3 -B repo.py env list
