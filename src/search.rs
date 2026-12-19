@@ -28,18 +28,20 @@ pub(crate) fn format(name: &str) -> String {
 }
 pub fn annotate(c: &Connection, uid: i64, data: &mut Value) -> Result<()> {
     let mut statement = c.prepare(
-        "SELECT n.id,i.kind,i.error FROM nodes n JOIN versions v ON v.id=n.current
-        JOIN content_index i ON i.uid=n.uid AND i.object=v.object
-        WHERE n.uid=? AND n.trash IS NULL",
+        "SELECT m.node,m.source,i.kind,i.error FROM media_current m JOIN nodes n ON n.id=m.node
+        LEFT JOIN content_index i ON i.uid=m.uid AND i.object=m.object
+        WHERE m.uid=? AND n.trash IS NULL",
     )?;
-    let mut found = statement
-        .query_map([uid], |r| {
-            Ok((
-                (r.get::<_, i64>(0)?, r.get::<_, String>(1)?),
-                r.get::<_, String>(2)?,
-            ))
-        })?
-        .collect::<rusqlite::Result<HashMap<_, _>>>()?;
+    let mut rows = statement.query([uid])?;
+    let mut sources = HashMap::new();
+    let mut found = HashMap::new();
+    while let Some(row) = rows.next()? {
+        let id = row.get::<_, i64>(0)?;
+        sources.insert(id, row.get::<_, i64>(1)?);
+        if let Some(kind) = row.get::<_, Option<String>>(2)? {
+            found.insert((id, kind), row.get::<_, String>(3)?);
+        }
+    }
     let settings = &data["settings"].clone();
     for n in data["nodes"].as_array_mut().unwrap() {
         if n["folder"] == true || !n["trash"].is_null() {
@@ -55,7 +57,12 @@ pub fn annotate(c: &Connection, uid: i64, data: &mut Value) -> Result<()> {
             n["index"] = json!("off");
             continue;
         }
-        let error = found.remove(&(num(n, "id"), kind));
+        // All copies share one extraction job per format, even before it starts.
+        let id = num(n, "id");
+        if let Some(source) = sources.get(&id) {
+            n["indexKey"] = json!(format!("{source}:{kind}"));
+        }
+        let error = found.remove(&(id, kind));
         let status = match error {
             None => "pending",
             Some(s) if s.is_empty() => "ready",
@@ -262,6 +269,16 @@ pub(crate) fn video_text(samples: Vec<Value>) -> Result<Value> {
     Ok(json!({"text":text,"times":times}))
 }
 
+pub(crate) fn snapshot(app: &App) -> Result<Connection> {
+    // A read-only WAL snapshot avoids holding the writer during a scan.
+    let c = Connection::open_with_flags(
+        app.root.join(database::FILE),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+    c.execute_batch("PRAGMA temp_store=MEMORY; BEGIN;")?;
+    Ok(c)
+}
+
 fn query(app: &App, h: HeaderMap, v: Value) -> Result<Value> {
     let Some(terms) = v["terms"].as_array().filter(|arr| arr.len() <= 25) else {
         return err("最多 25 个搜索词");
@@ -278,12 +295,7 @@ fn query(app: &App, h: HeaderMap, v: Value) -> Result<Value> {
         }
         patterns.push((term, mode, t["highlight"] != false, txt(t, "field")));
     }
-    // A read-only WAL snapshot avoids holding the writer during a scan.
-    let c = Connection::open_with_flags(
-        app.root.join(database::FILE),
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )?;
-    c.execute_batch("PRAGMA temp_store=MEMORY; BEGIN;")?;
+    let c = snapshot(app)?;
     let uid = user(&c, &h)?;
     let settings::Site { documents, ocr, .. } = settings::read(&c)?;
     let speech = crate::photos::settings(&c)?["speech"] == true;

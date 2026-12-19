@@ -89,7 +89,7 @@ const errors=[];
     assert(Date.now()<end,JSON.stringify(status));
     await page.waitForTimeout(300)
   }
-  await page.goto(url+'/#tasks/0');
+  await page.goto(url+'/#tasks/index');
   await page.waitForFunction(()=>document.querySelector('.photo-ops')?.textContent.includes('待处理 0 · 失败 0'),
     null,{timeout:90000});
   const nodes=(await state()).nodes;
@@ -100,10 +100,11 @@ const errors=[];
   assert.deepEqual(a.people,nodes.find(n=>n.name==='again.png').photo.people);
   assert.equal(c.faces.length,0);
   assert.ok(a.scenes.includes('太空') && c.scenes.includes('宠物猫'));
-  const scores=await page.evaluate(async vectors=>{
-    const q=await DriveVision.text('一只猫');
-    return vectors.map(v=>DriveVision.score(q,v));
-  },[a.semantic,c.semantic]);
+  assert.equal(a.semantic,undefined);
+  const scores=await page.evaluate(async sources=>{
+    const result=await DriveVision.semantic('一只猫',false);
+    return sources.map(id=>result[id].score);
+  },[a.source,c.source]);
   assert.ok(scores[0]<.34 && scores[1]>.34,JSON.stringify(scores));
   await btn('高级搜索').click();
   const filters=page.locator('dialog.search-editor');
@@ -137,7 +138,7 @@ const errors=[];
   assert.equal((await state()).photoStats.faces.count,0);
   assert.ok(fs.existsSync(path.join(dir,'clip.onnx')));
   assert.deepEqual(errors,[]);
-  console.log(engine,'照片分析通过',a.scenes,c.scenes,scores);
+  console.log(engine,'媒体分析通过',a.scenes,c.scenes,scores);
 })().catch(async e=>{
   console.error(e);
   if (page) console.error((await page.locator('body').innerText()).slice(-2200));

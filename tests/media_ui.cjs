@@ -53,7 +53,8 @@ async function reachable(target){
   page=await browser.newPage({viewport:wide});
   page.setDefaultTimeout(8000);
   const errors=[];
-  page.on('pageerror',error=>errors.push(error.message));
+  page.on('pageerror',error=>{errors.push(error.message);console.error(error)});
+  page.on('console',line=>{if(line.type()==='error'&&line.text().includes('Error:'))errors.push(line.text().slice(0,300))});
   const state=async()=>(await page.request.get(url+'/api/state')).json();
   const btn=(name,scope=page)=>scope.getByRole('button',{name,exact:true});
   const nav=name=>btn(name,page.locator('.sidebar nav')).click();
@@ -164,9 +165,17 @@ async function reachable(target){
   await btn('开启拍摄信息').click();
   await btn('关闭拍摄信息').waitFor();
 
+  // The same missing decoder affects both copies, but one task retries both.
+  await page.goto(url+'/#tasks/index');
+  const textStatus=page.locator('section.card').filter({has:page.getByRole('heading',{name:'文字索引',exact:true})});
+  await textStatus.getByText(/失败 1$/).waitFor();
+  const failedVideo=page.locator('.index-kind').filter({hasText:'图片与视频文字'}).filter({hasText:'重试'});
+  await failedVideo.getByText(/包含相同内容的 2 个项目/).waitFor();
+
   // Feed the viewer two deterministic sampled regions. Only this read-only
   // fixture bypasses inference; the player still streams the uploaded WebM.
   await page.setViewportSize(wide);
+  await page.goto('about:blank');
   await page.route('**/api/state',async route=>{
     const response=await route.fetch(),json=await response.json();
     json.photoSettings.faces=true;
@@ -181,6 +190,7 @@ async function reachable(target){
   });
   await page.goto(url);
   await page.locator('.topbar input[type=search]').fill('林晓');
+  await btn('提取失败 1 项').waitFor();
   for(const item of [file,album]){
     await row(item.id).getByText('命中时间',{exact:true}).waitFor();
     await row(item.id).press('Enter');

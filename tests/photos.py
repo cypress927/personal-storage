@@ -150,7 +150,7 @@ def check(binary):
         api.action("photoPerson", id=person, rev=people[person], merge=split, mergeRev=people[split])
         assert api.node(b)["photo"]["people"] == [person]
         api.action("photoSettings", faces=False, scenes=False, semantic=False, epoch=epoch())
-        assert not api.node(a)["photo"]["scenes"] and api.node(a)["photo"]["semantic"] is None
+        assert not api.node(a)["photo"]["scenes"] and api.node(a)["photo"]["index"]["semantic"] == "off"
         assert api.state()["photoStats"]["semantic"]["count"] == 1
         name = api.action("backup")["name"]
     subprocess.run([binary, "--restore", name], cwd=binary.parent, check=True)
@@ -164,7 +164,8 @@ def check(binary):
         assert api.node(b)["photo"]["people"] == [person]
         api.action("photoSettings", faces=True, scenes=True, semantic=True, epoch=epoch())
         assert api.node(a)["photo"]["scenes"] == ["海边", "天空"]
-        assert len(api.node(a)["photo"]["semantic"]) == 512
+        assert api.node(a)["photo"]["index"]["semantic"] == "ready"
+        assert "semantic" not in api.node(a)["photo"]
         assert api.node(a)["photo"]["index"]["faces"] == "pending"
         assert api.node(b)["photo"]["people"] == [person]
         assert len(api.node(b)["photo"]["faces"]) == 1
@@ -192,12 +193,12 @@ def check(binary):
         assert file["space"] == "files" and "photo" not in file
         assert file["description"] == "保留的描述" and file["fav"] and file["tags"] == "假日"
         assert api.state()["photoStats"]["semantic"]["count"] == 1
-        assert file["media"]["people"] == [person] and len(file["media"]["semantic"]) == 512
+        assert file["media"]["people"] == [person] and file["media"]["index"]["semantic"] == "ready"
         api.edit("photoMeta", a, taken=None, expected=409)
         transfer(api, -1, a, move=True)
         metadata = api.node(a)["photo"]
         assert metadata["people"] == [person] and not metadata["albums"] and not metadata["takenManual"]
-        assert metadata["taken"] == "2025-06-23T04:05" and len(metadata["semantic"]) == 512
+        assert metadata["taken"] == "2025-06-23T04:05" and metadata["index"]["semantic"] == "ready"
         assert api.state()["user"]["used"] == before
         print("通过：目标修订校验、转出后相册和条目修改清除、人物和分析结果跨空间复用")
 

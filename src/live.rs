@@ -158,7 +158,7 @@ pub fn validate(c: &Connection) -> Result<()> {
         UNION ALL SELECT 1 FROM photo_faces f JOIN media_sources s ON s.id=f.source JOIN photo_people p ON p.id=f.person WHERE p.uid<>s.uid
         UNION ALL SELECT 1 FROM versions v JOIN nodes n ON n.id=v.node LEFT JOIN media_sources s ON s.uid=n.uid AND s.object=v.object WHERE s.id IS NULL
         UNION ALL SELECT 1 FROM media_sources s WHERE NOT EXISTS (SELECT 1 FROM versions v JOIN nodes n ON n.id=v.node WHERE v.object=s.object AND n.uid=s.uid)")?.exists([])?{
-        return err("照片、相册、人物或实况视频的引用不一致");
+        return err("媒体、相册、人物或实况视频的引用不一致");
     }
     Ok(())
 }

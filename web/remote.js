@@ -165,7 +165,7 @@
     props:{p:Object,store:Object,localPath:String},
     computed:{
       external(){return this.store?this.store.name+' / '+this.p.path:'存储不可用'},
-      source(){return this.p.kind==='site'?'所有账号的文件和照片':this.p.kind==='push'?this.localPath:this.external},
+      source(){return this.p.kind==='site'?'所有账号的文件和媒体':this.p.kind==='push'?this.localPath:this.external},
       target(){return this.p.kind==='pull'?join(this.localPath,basename(this.p.path)):this.external},
       policy(){
         if(this.p.kind==='site')return '整站恢复点 · '+retention(this.p);
@@ -250,7 +250,7 @@
             <small v-if="choices.length>=101">当前只列出部分结果，可输入更完整的名称。</small>
             <small>{{pathOf(p.node)}} · 仅限当前账号的文件空间</small>
           </template>
-          <p v-else>包含所有账号、文件、照片、历史版本、回收站和已有索引。恢复点可独立取回。</p>
+          <p v-else>包含所有账号、文件、媒体、历史版本、回收站和已有索引。恢复点可独立取回。</p>
           <label>外部存储<select required :value="p.store||''" @change="p.store=+$event.target.value">
             <option value="" disabled>选择存储位置</option>
             <option v-for="s in eligible" :key="s.id" :value="s.id">{{s.name}} · {{s.readOnly?'只读':'读写'}}</option>

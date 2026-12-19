@@ -338,7 +338,7 @@ impl Work {
                 return err("无法提取文字");
             };
             if kind == "ocr" && body.len() > 524288 {
-                return err("图片文字超过 512 KiB");
+                return err("画面文字超过 512 KiB");
             }
             c.execute("INSERT INTO content_index(uid,object,kind,body,error) VALUES(?,?,?,?,'') ON CONFLICT(uid,object,kind) DO UPDATE SET body=excluded.body,error=''",params![self.uid,self.object,self.fmt,body])?;
             if kind == "ocr" {
@@ -474,18 +474,34 @@ pub fn summary(c: &Connection, uid: i64) -> Result<Value> {
         };
         result[group][row.get::<_, String>(1)?] = true.into();
     }
-    let mut q=c.prepare("SELECT category,sum(again>=0),sum(again<0),sum(again>=0 AND uid=?1) FROM index_tasks JOIN nodes ON current=version WHERE trash IS NULL AND (uid=?1 OR ?2) GROUP BY category")?;
+    // Count actual work, not version tickets. One failed source has one
+    // retry button but all visible copies must surface its error.
+    let mut q = c.prepare(
+        "SELECT t.category,m.uid,max(t.again),min(m.node),max(t.rebuild),
+            CASE WHEN m.uid=?1 AND max(t.again)<0 THEN min(t.issue) END,
+            CASE WHEN m.uid=?1 AND max(t.again)<0 THEN json_group_array(m.node) END
+        FROM index_tasks t JOIN media_current m ON m.version=t.version
+        JOIN nodes n ON n.id=m.node WHERE n.trash IS NULL AND (m.uid=?1 OR ?2)
+        GROUP BY m.source,t.category,t.format ORDER BY min(m.node),t.category",
+    )?;
     let mut rows = q.query(params![uid, admin])?;
-    while let Some(r) = rows.next()? {
-        let k: String = r.get(0)?;
-        result["personal"][&k] = r.get::<_, i64>(3)?.into();
-        result["pending"][&k] = r.get::<_, i64>(1)?.into();
-        result["failed"][k] = r.get::<_, i64>(2)?.into();
-    }
-    let mut q=c.prepare("SELECT n.id,t.category,t.issue,t.rebuild FROM index_tasks t JOIN nodes n ON n.current=t.version WHERE n.uid=? AND n.trash IS NULL AND t.again<0")?;
-    let mut rows = q.query([uid])?;
-    while let Some(r) = rows.next()? {
-        result["problems"].as_array_mut().unwrap().push(json!({"id":r.get::<_,i64>(0)?,"kind":r.get::<_,String>(1)?,"error":r.get::<_,String>(2)?,"rebuild":r.get::<_,bool>(3)?}));
+    while let Some(row) = rows.next()? {
+        let kind = row.get::<_, String>(0)?;
+        let mine = row.get::<_, i64>(1)? == uid;
+        let failed = row.get::<_, i64>(2)? < 0;
+        let group = if failed { "failed" } else { "pending" };
+        result[group][&kind] = json!(num(&result[group], &kind) + 1);
+        if mine && !failed {
+            result["personal"][&kind] = json!(num(&result["personal"], &kind) + 1);
+        }
+        if mine && failed {
+            let ids =
+                serde_json::from_str::<Vec<i64>>(&row.get::<_, String>(6)?).unwrap_or_default();
+            result["problems"].as_array_mut().unwrap().push(json!({
+                "id":row.get::<_,i64>(3)?,"ids":ids,"kind":kind,
+                "error":row.get::<_,String>(5)?,"rebuild":row.get::<_,bool>(4)?
+            }));
+        }
     }
     Ok(result)
 }
@@ -498,22 +514,29 @@ pub fn annotate(c: &Connection, uid: i64, data: &mut Value) -> Result<()> {
         .map(|n| (num(n, "id"), n))
         .collect();
     for issue in status["problems"].as_array().unwrap() {
-        let Some(n) = nodes.get_mut(&num(issue, "id")) else {
-            continue;
-        };
-        let k = txt(issue, "kind");
-        if text(k) && n["index"] == "pending" {
-            n["index"] = "failed".into();
-            n["indexError"] = issue["error"].clone()
-        }
-        let media = if n["photo"].is_object() {
-            "photo"
-        } else {
-            "media"
-        };
-        if !text(k) && n[media]["index"][k] == "pending" {
-            n[media]["index"][k] = "error".into();
-            n[media]["errors"][k] = issue["error"].clone()
+        for id in issue["ids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_i64)
+        {
+            let Some(n) = nodes.get_mut(&id) else {
+                continue;
+            };
+            let k = txt(issue, "kind");
+            if text(k) && n["index"] == "pending" {
+                n["index"] = "failed".into();
+                n["indexError"] = issue["error"].clone()
+            }
+            let media = if n["photo"].is_object() {
+                "photo"
+            } else {
+                "media"
+            };
+            if !text(k) && n[media]["index"][k] == "pending" {
+                n[media]["index"][k] = "error".into();
+                n[media]["errors"][k] = issue["error"].clone()
+            }
         }
     }
     data["background"] = status;
@@ -527,7 +550,7 @@ pub async fn status(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>>
     })
     .await
 }
-pub async fn embedding(
+pub async fn semantic(
     State(app): State<App>,
     h: HeaderMap,
     Json(v): Json<Value>,
@@ -549,7 +572,9 @@ pub async fn embedding(
         if cfg["semantic"] != true {
             return err("语义搜索已关闭");
         }
-        let result = inference::predict(&a.root, "text", "", &query, limit)?;
+        let vector = inference::predict(&a.root, "text", "", &query, limit)?;
+        let result =
+            photos::semantic_matches(&search::snapshot(a)?, uid, v["trash"] == true, vector)?;
         let c = a.db.lock().unwrap();
         if user(&c, &h)? != uid || photos::settings(&c)?["epoch"] != cfg["epoch"] {
             return err("语义设置已变化，请重试");

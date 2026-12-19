@@ -9,9 +9,11 @@ use std::path::Path;
 mod analysis;
 mod metadata;
 mod people;
+mod semantic;
 pub(crate) use analysis::{publish, settings, KINDS};
 pub(crate) use metadata::{attach, check_rename, properties, valid_date};
 pub(crate) use people::merge_sources;
+pub(crate) use semantic::semantic_matches;
 
 pub(crate) fn image(name: &str) -> bool {
     name.rsplit_once('.').is_some_and(|(_, ext)| {
@@ -46,7 +48,7 @@ fn member(c: &Connection, uid: i64, node: i64, rev: Option<i64>) -> Result<()> {
     if !c.query_row("SELECT EXISTS(SELECT 1 FROM photo_data d JOIN nodes n ON d.node=n.id
         WHERE n.uid=?1 AND n.id=?2 AND n.parent=-1 AND n.trash IS NULL AND (?3 IS NULL OR n.rev=?3))",
         params![uid,node,rev], |r|r.get::<_,bool>(0))?{
-        return err("照片已变化或不可用，请刷新后重试")
+        return err("媒体已变化或不可用，请刷新后重试")
     }
     Ok(())
 }
@@ -143,7 +145,7 @@ fn album(c: &Connection, uid: i64, v: &Value) -> Result<Value> {
     for verb in ["add", "remove"] {
         if let Some(raw) = v.get(verb) {
             let Some(ids) = raw.as_array().filter(|a| a.len() <= 5000) else {
-                return err("每次可处理至多 5000 张照片");
+                return err("每次可处理至多 5000 项媒体");
             };
             for node in ids {
                 let n = node.as_i64().unwrap_or_default();
@@ -178,7 +180,7 @@ fn album(c: &Connection, uid: i64, v: &Value) -> Result<Value> {
                 params![id, node],
                 |r| r.get::<_, bool>(0),
             )? {
-                return err("封面必须是本相册内的照片");
+                return err("封面必须是本相册内的媒体");
             }
         }
         c.execute(
@@ -216,7 +218,7 @@ pub fn command(c: &Connection, root: &Path, uid: i64, a: &str, v: &Value) -> Res
         "photoFace" => people::face(c, uid, v),
         "photoPerson" => people::person(c, uid, v),
         "photoSettings" | "photoRebuild" | "photoClear" => analysis::admin(c, uid, a, v),
-        _ => err("不支持的照片操作"),
+        _ => err("不支持的媒体操作"),
     }
 }
 
@@ -232,7 +234,7 @@ pub fn annotate(c: &Connection, uid: i64, data: &mut Value) -> Result<()> {
         FROM media_current m LEFT JOIN photo_data d ON d.node=m.node WHERE m.node=? AND m.uid=?")?;
     let mut membership=c.prepare("SELECT album FROM photo_members m JOIN photo_albums a ON m.album=a.id WHERE m.node=? AND a.uid=?")?;
     let mut face_query=c.prepare("SELECT id,person,ignored,manual,box,time FROM photo_faces WHERE source=? AND (? OR manual=1) ORDER BY time,id")?;
-    let mut analysis = c.prepare("SELECT kind,CASE WHEN kind<>'speech' THEN result ELSE 'null' END,error FROM photo_analysis WHERE source=?")?;
+    let mut analysis = c.prepare("SELECT kind,CASE WHEN kind NOT IN ('speech','semantic') THEN result ELSE 'null' END,error FROM photo_analysis WHERE source=?")?;
     for n in data["nodes"].as_array_mut().unwrap() {
         let library = num(n, "parent") == LIBRARY;
         n["space"] = json!(if library { "photos" } else { "files" });
@@ -254,8 +256,8 @@ pub fn annotate(c: &Connection, uid: i64, data: &mut Value) -> Result<()> {
                     "lat":r.get::<_,Option<f64>>(3)?,"lng":r.get::<_,Option<f64>>(4)?,
                     "lostAlbums":r.get::<_,Option<i64>>(6)?.unwrap_or_default(),
                     "width":0,"height":0,"camera":"","video":video,"duration":0,
-                    "people":[],"faces":[],"scenes":[],"semantic":null,"albums":[],
-                    "sceneFrames":[],"semanticFrames":[],"index":{},"errors":{}
+                    "people":[],"faces":[],"scenes":[],"albums":[],
+                    "sceneFrames":[],"index":{},"errors":{}
                 }),
             ))
         })?;
@@ -326,8 +328,7 @@ pub fn annotate(c: &Connection, uid: i64, data: &mut Value) -> Result<()> {
                     p["scenes"] = json!(tags);
                     p["sceneFrames"] = result;
                 }
-                "semantic" if video => p["semanticFrames"] = result,
-                "semantic" | "scenes" => p[&k] = result,
+                "scenes" => p[&k] = result,
                 _ => {}
             }
         }

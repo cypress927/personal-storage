@@ -260,7 +260,7 @@
           <strong v-if="recipients">接收者可下载 {{recipients.count}} 份文件 · {{d.bytes(recipients.bytes)}}</strong>
           <p v-else class="error">所选版本已不可用，请重新选择。</p>
           <p>仅限本机 · {{x.code?'持有链接和访问码':'持有链接'}}即可下载。改名或更新不会改变分享内容。</p>
-          <p v-if="x.items.some(n=>d.map[n.id]?.photo)" class="notice">分享原件可能公开照片中的 GPS 坐标和其他拍摄信息。实况照片会同时分享配套视频。人物标记与相册信息保持私有。</p>
+          <p v-if="x.items.some(n=>d.map[n.id]?.photo||d.map[n.id]?.media)" class="notice">分享原件可能公开照片或视频中的 GPS 坐标和其他拍摄信息。实况照片会同时分享配套视频。人物标记与相册信息保持私有。</p>
           <div class="collection-list">
             <label v-for="n in x.items" :key="n.id">
               <strong>{{n.name}}<small v-if="d.map[n.id]?.live"> · 同时分享 {{d.map[n.id].live.name}}（{{d.bytes(d.map[n.id].live.size)}}）</small></strong>

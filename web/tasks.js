@@ -74,8 +74,8 @@ const TaskCenter = {
     </template>
     <template v-else-if="d.section==='index'">
      <section class="panel card stack">
-      <div class="line-between"><h2>文字索引</h2><small>已完成 {{d.indexedCount}} · 待处理 {{d.toIndex.length}} · 失败 {{d.indexFailed.length}}</small></div>
-      <p class="muted">由本机服务提取文档正文、图片文字和位置。暂停、继续与重试请使用下方的后台索引。</p>
+      <div class="line-between"><h2>文字索引</h2><small>已完成 {{d.textSummary.ready}} · 待处理 {{d.textSummary.pending}} · 失败 {{d.textSummary.failed}}</small></div>
+      <p class="muted">主机提取文档正文、图片与视频中的文字。同一内容按提取格式计一次，可在下方暂停或重试。</p>
       <div class="actions" v-if="d.user.admin"><button @click="d.openSetting({section:'系统设置'})">系统设置</button><button @click="d.openSetting({section:'存储维护'})">存储维护</button></div>
      </section>
      <photo-tasks :drive="d"></photo-tasks>

@@ -95,7 +95,7 @@
         <h2>后台索引</h2>
         <button :disabled="busy" @click="set('all')">{{controls.all?'继续全部索引':'暂停全部索引'}}</button>
       </div>
-      <p class="muted">{{site?'管理所有账号。个人暂停仍由本人解除。':'仅管理我的任务。全站暂停由管理员解除。'}}关闭网页后主机继续处理。暂停后完成当前项，已有结果仍可搜索。</p>
+      <p class="muted">{{site?'管理所有账号。个人暂停仍由本人解除。':'仅管理我的任务。全站暂停由管理员解除。'}}关闭网页后主机继续处理。同一账号的相同内容按索引类别合计一次。暂停后停止接新任务，未发布的结果会在继续时重新处理，已有结果仍可搜索。</p>
       <div class="index-summary" :class="{paused:controls.all||(!site&&info.site.all)}">
         <strong>{{site?'全站':'我的任务'}} · {{controls.all?'已全部暂停':'按各项设置处理'}}</strong>
         <span v-if="!site&&info.site.all">管理员已暂停全部索引</span>
@@ -143,6 +143,7 @@
         <div class="line-between index-kind" v-for="p in info.problems" :key="p.id+'-'+p.kind">
           <div>
             <strong>{{state.nodes.find(n=>n.id===p.id)?.name}} · {{titles[p.kind]}}</strong>
+            <small v-if="p.ids.length>1">包含相同内容的 {{p.ids.length}} 个项目，重试一次即可。</small>
             <small v-if="p.rebuild">重建失败，保留旧结果。</small>
             <p class="error">{{p.error}}</p>
           </div>

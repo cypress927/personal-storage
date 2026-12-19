@@ -581,7 +581,7 @@
       <template v-else-if="mode==='export'">
         <template v-if="!archive">
           <fieldset class="portable-stack" :disabled="busy">
-            <strong>{{personal?'本账号的文件、照片与个人资料':'已选 '+items.length+' 项，包含文件夹中的内容'}}</strong>
+            <strong>{{personal?'本账号的文件、媒体与个人资料':'已选 '+items.length+' 项，包含文件夹中的内容'}}</strong>
             <details v-if="!personal">
               <summary>核对所选项目</summary>
               <div class="portable-list">
@@ -635,7 +635,7 @@
         <div class="actions">
           <input type="file" ref="picker" hidden multiple @change="readPackage">
           <button :disabled="busy" class="btn soft" @click="$refs.picker.click()">选择导出包或全部分卷</button>
-          <small>在本机读取，确认前不写入网盘。导入的照片保存在文件空间。</small>
+          <small>在本机读取，确认前不写入网盘。导入的媒体保存在文件空间。</small>
         </div>
         <template v-if="digest">
           <details><summary>清单 SHA-256</summary><code>{{digest}}</code></details>

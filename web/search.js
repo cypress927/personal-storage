@@ -26,7 +26,7 @@
   };
   // Keep the expression in the browser. Only its content predicates require
   // the server. Unknown text (pending or failed) cannot satisfy a negation.
-  function compile(q,filter,drive,embeddings) {
+  function compile(q,filter,drive,semantic) {
     const terms=[], words=new Set();
     function rule(r,inverted=false){
       const negative=!!r.not!==inverted;
@@ -47,16 +47,12 @@
           return date?(match==='gte'?date>=value:date<=value):null;
         };
         else if(field==='semantic')test=(f,c,out)=>{
-          const p=media(f),vector=embeddings.get(value);
-          if(!p||!drive.s.photoSettings.semantic)return null;
-          const frames=p.video?p.semanticFrames:p.semantic?.length?[{value:p.semantic}]:[];
-          if(!frames?.length)return null;
-          const scores=frames.map(frame=>({time:frame.time,score:DriveVision.score(frame.value,vector)}));
-          const score=Math.max(...scores.map(f=>f.score));
-          if(score<DriveVision.threshold)return false;
+          const p=media(f),result=semantic.get(value)?.[p?.source];
+          if(!p||!drive.s.photoSettings.semantic||!result)return null;
+          if(!result.matched)return false;
           if(!negative){
-            out.semantic='相似度 '+score.toFixed(3);
-            if(p.video)recordTimes(out,scores,f=>f.score>=DriveVision.threshold);
+            out.semantic='相似度 '+result.score.toFixed(3);
+            if(p.video)(out.times??=[]).push(...result.times);
           }
           return true;
         };
@@ -298,9 +294,16 @@
       searching(){return !!this.query.trim()||!!this.filter||this.explicitSearch},
       criteria(){return this.searching?JSON.stringify([this.query.trim(),this.filter,this.scopeId,this.spaceScope,this.albumScope,this.lifeScope]):''},
       summary(){return this.filter?window.describeFilters(this.filter):''},
-      toIndex(){return (this.s.nodes||[]).filter(f=>!f.trash&&f.index==='pending')},
       indexFailed(){return (this.s.nodes||[]).filter(f=>f.index==='failed')},
-      indexedCount(){return (this.s.nodes||[]).filter(f=>f.index==='ready').length}
+      textSummary(){
+        const counts={ready:0,pending:0,failed:0},seen=new Set();
+        for(const f of this.s.nodes||[]){
+          if(!f.indexKey||seen.has(f.indexKey))continue;
+          seen.add(f.indexKey);
+          counts[f.index]++;
+        }
+        return counts
+      }
     },
     watch:{
       criteria(){
@@ -335,13 +338,13 @@
       },
       async findMatches(seq){
         try{
-          const embeddings=new Map();
+          const semantic=new Map();
           for(const text of this.semanticTerms){
             if(!this.s.photoSettings.semantic)throw Error('语义索引已关闭，可在管理员 → 媒体索引开启');
-            embeddings.set(text,await DriveVision.text(text));
+            semantic.set(text,await DriveVision.semantic(text,this.lifeScope!=='active'));
             if(seq!==this.searchSeq)return;
           }
-          const {terms,words,matches}=compile(this.query.trim(),this.filter,this,embeddings);
+          const {terms,words,matches}=compile(this.query.trim(),this.filter,this,semantic);
           const data=terms.length&&(this.s.settings.documents||this.s.settings.ocr||this.s.photoSettings.speech)?await request('/api/search',{terms,trash:this.lifeScope!=='active'}):[];
           if(seq!==this.searchSeq)return;
           const content=new Map(data.map(x=>[x.id,x])),result={},locations={};

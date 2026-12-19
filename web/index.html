@@ -80,7 +80,7 @@
       <button v-if="filter" class="link filter-label" @click="startFilter" :title="summary">{{summary}}</button>
       <span v-else>名称、描述、标签、正文、画面、语音和人物</span>
       <button v-if="indexChanged" class="link" @click="refreshNow" :disabled="refreshing" :aria-busy="refreshing">索引状态有更新，刷新结果</button>
-      <button v-else class="link" @click="goSection('tasks','index')">{{indexPaused?'索引已暂停':toIndex.length?'待索引 '+toIndex.length+' 项':indexFailed.length?'提取失败 '+indexFailed.length+' 项':'已索引 '+indexedCount+' 项'}}</button>
+      <button v-else class="link" @click="goSection('tasks','index')">{{indexPaused?'索引已暂停':textSummary.pending?'待索引 '+textSummary.pending+' 项':textSummary.failed?'提取失败 '+textSummary.failed+' 项':'已索引 '+textSummary.ready+' 项'}}</button>
       <small v-if="!s.settings.ocr||!s.settings.documents">{{!s.settings.ocr?'图片与视频文字搜索已关闭 ':''}}{{!s.settings.documents?'文档内容搜索已关闭':''}}</small>
      </div>
      <div v-else-if="page==='trash'" class="scope trash-scope">
