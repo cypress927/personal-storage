@@ -36,7 +36,7 @@ fn valid_limits(config: &Value) -> bool {
             .into_iter()
             .all(|(key, choices)| config[key].as_i64().is_some_and(|n| choices.contains(&n)))
 }
-fn limits(c: &Connection) -> Result<Value> {
+pub(crate) fn limits(c: &Connection) -> Result<Value> {
     let raw = setting(c, "indexLimits", &default_limits().to_string())?;
     match serde_json::from_str(&raw) {
         Ok(config) if valid_limits(&config) => Ok(config),
@@ -102,8 +102,19 @@ pub fn command(c: &Connection, uid: i64, action: &str, v: &Value) -> Result<Valu
                     _ => return err("请选择需要重试的项目"),
                 },
             };
-            let count=c.execute("UPDATE index_tasks SET issue='',attempts=0,again=0,ticket=lower(hex(randomblob(16))) WHERE issue<>'' AND (?1='all' OR category=?1)
-      AND version IN (SELECT current FROM nodes WHERE (?2=0 OR uid=?2) AND trash IS NULL AND (?3=0 OR id=?3))",params![cat,owner,id])?;
+            // A disabled category retains its tickets, including the original
+            // failure. "Retry all" must target only the visible categories.
+            let cfg = enabled(c)?;
+            if cat != "all" && cfg[cat] != true {
+                return err("该索引已关闭，请先开启再重试");
+            }
+            let count=c.execute(
+                "UPDATE index_tasks SET issue='',attempts=0,again=0,ticket=lower(hex(randomblob(16)))
+                 WHERE again<0 AND (?1='all' OR category=?1)
+                   AND category IN (SELECT key FROM json_each(?4) WHERE type='true')
+                   AND version IN (SELECT current FROM nodes
+                     WHERE (?2=0 OR uid=?2) AND trash IS NULL AND (?3=0 OR id=?3))",
+                params![cat,owner,id,cfg.to_string()])?;
             if count == 0 {
                 return err("没有可重试的失败项，请刷新任务状态");
             }
@@ -229,10 +240,15 @@ struct Work {
     fmt: String,
     ticket: String,
     epoch: Value,
+    visual_step: Option<u64>,
     attempts: i64,
     rebuild: bool,
 }
-fn epoch(cfg: &Value, cat: &str) -> Value {
+fn epoch(cfg: &Value, cat: &str, name: &str) -> Value {
+    // Video OCR depends on both the text switch and the sampling plan.
+    if cat == "ocr" && video::is_video(name) {
+        return json!([cfg["textEpoch"], cfg["epoch"]]);
+    }
     cfg[if text(cat) { "textEpoch" } else { "epoch" }].clone()
 }
 fn next(c: &Connection, cfg: &Value, categories: &[&str]) -> Result<Option<Work>> {
@@ -241,38 +257,49 @@ fn next(c: &Connection, cfg: &Value, categories: &[&str]) -> Result<Option<Work>
  WHERE t.category=?1 AND t.again>=0 AND t.again<=?2 AND n.trash IS NULL AND NOT u.disabled
  AND NOT EXISTS (SELECT 1 FROM index_dirty d WHERE d.node=n.id)
  AND NOT EXISTS (SELECT 1 FROM index_control WHERE paused AND owner IN(0,n.uid) AND category IN ('all',?1)) ORDER BY t.again,t.version LIMIT 1")?;
+    // One candidate per enabled category. Prioritize older versions, then the
+    // caller's order for the same version. This lets a video's dependents
+    // run before scanning the next long video in a large import.
+    let mut earliest: Option<Work> = None;
     for &kind in categories {
         if cfg[kind] != true {
             continue;
         }
         if let Some(item) = stmt
             .query_row(params![kind, now()], |r| {
+                let name = r.get::<_, String>(3)?;
                 Ok(Work {
                     uid: r.get(0)?,
                     id: r.get(1)?,
                     version: r.get(2)?,
-                    name: r.get(3)?,
+                    epoch: epoch(cfg, kind, &name),
+                    name,
                     object: r.get(4)?,
                     kind: kind.into(),
                     fmt: r.get(5)?,
                     ticket: r.get(6)?,
                     attempts: r.get(7)?,
                     rebuild: r.get(8)?,
-                    epoch: epoch(cfg, kind),
+                    visual_step: cfg["visualStep"].as_u64().filter(|_| cfg["visual"] == true),
                 })
             })
             .optional()?
         {
-            return Ok(Some(item));
+            if earliest
+                .as_ref()
+                .is_none_or(|prior| item.version < prior.version)
+            {
+                earliest = Some(item);
+            }
         }
     }
-    Ok(None)
+    Ok(earliest)
 }
 impl Work {
     fn current(&self, c: &Connection) -> Result<bool> {
         let cfg = enabled(c)?;
         if cfg[&self.kind] != true
-            || epoch(&cfg, &self.kind) != self.epoch
+            || epoch(&cfg, &self.kind, &self.name) != self.epoch
             || paused(c, self.uid, &self.kind)?
         {
             return Ok(false);
@@ -280,9 +307,49 @@ impl Work {
         Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM index_tasks t JOIN versions v ON t.version=v.id JOIN nodes n ON v.node=n.id AND n.current=v.id JOIN users u ON n.uid=u.id
     WHERE t.ticket=? AND t.version=? AND n.id=? AND n.uid=? AND v.object=? AND n.name=? AND n.trash IS NULL AND NOT u.disabled)",params![self.ticket,self.version,self.id,self.uid,self.object,self.name],|r|r.get(0))?)
     }
+    fn keyframes(&self, app: &App) -> Result<Option<Vec<f64>>> {
+        if self.visual_step.is_none() {
+            return Ok(None);
+        }
+        let index = app
+            .db
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT a.result FROM photo_analysis a JOIN media_sources s ON s.id=a.source
+             WHERE s.uid=? AND s.object=? AND a.kind='visual' AND a.error=''",
+                params![self.uid, self.object],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?;
+        // A paused, missing or failed scan must not prevent independent
+        // recognition. Keep any previously published plan during rebuilds.
+        index.as_deref().map(crate::visual::keyframes).transpose()
+    }
+
     fn compute(&self, app: &App, memory: i64) -> Result<Value> {
         let root = &app.root;
         let kind = self.kind.as_str();
+        // Shutdown must be able to stop a long decode while leaving its
+        // original ticket pending for the next startup.
+        let current = || {
+            if *app.stop.borrow() {
+                return Ok(false);
+            }
+            self.current(&app.db.lock().unwrap())
+        };
+        if kind == "visual" {
+            let Some(step) = self.visual_step else {
+                return err("以图搜图已关闭或视频采样间隔无效");
+            };
+            return crate::visual::build(
+                root,
+                &upload::object_path(root, &self.object)?,
+                video::is_video(&self.name),
+                step,
+                current,
+            );
+        }
         if video::is_video(&self.name) {
             let path = upload::object_path(root, &self.object)?;
             return match kind {
@@ -295,19 +362,22 @@ impl Work {
                         Value::Null
                     })
                 }
-                "speech" => {
-                    video::transcribe(root, &path, || self.current(&app.db.lock().unwrap()))
-                }
+                "speech" => video::transcribe(root, &path, current),
                 _ => {
                     let mut samples = Vec::new();
-                    video::frames(root, &path, |time, image| {
-                        if !self.current(&app.db.lock().unwrap())? {
+                    let recognize = |time: f64, image: &std::path::Path| {
+                        if !current()? {
                             return err("索引任务已变更");
                         }
                         let result = inference::frame(root, kind, image, memory)?;
                         samples.push(json!({"time":time,"result":result}));
                         Ok(())
-                    })?;
+                    };
+                    if let Some(times) = self.keyframes(app)? {
+                        video::keyframes(root, &path, &times, recognize)?;
+                    } else {
+                        video::frames(root, &path, recognize)?;
+                    }
                     if kind == "ocr" {
                         search::video_text(samples)
                     } else {
@@ -366,7 +436,7 @@ impl Work {
     fn run(&self, app: &App, limits: &Value) -> Result<()> {
         let result = self.compute(app, num(limits, "memory"));
         let mut c = app.db.lock().unwrap();
-        if !self.current(&c)? {
+        if *app.stop.borrow() || !self.current(&c)? {
             return Ok(());
         }
         let outcome = result.and_then(|value| {
@@ -405,7 +475,7 @@ fn plan(app: &App) -> Result<(Vec<Work>, Value, bool)> {
         tx.commit()?;
         (cfg, limits, more)
     };
-    let mut kinds = vec!["ocr"];
+    let mut kinds = vec!["visual", "ocr"];
     if cfg["faces"] == true && models::model_dir(&app.root, "faces").is_ok() {
         kinds.push("faces")
     }
@@ -461,8 +531,13 @@ pub async fn serve(app: App) {
 
 pub fn summary(c: &Connection, uid: i64) -> Result<Value> {
     let admin = is_admin(c, uid)?;
-    let mut result = json!({"owner":uid,"limits":limits(c)?,"defaults":default_limits(),"mine":{},"site":{},"pending":{},"failed":{},"problems":[],
- "personal":{},"textEpoch":setting(c,"indexEpoch","initial")?,"photoEpoch":photos::settings(c)?["epoch"],"rev":c.query_row("SELECT coalesce((SELECT rev FROM index_revision WHERE uid=?),0)",[uid],|r|r.get::<_,i64>(0))?});
+    let cfg = enabled(c)?;
+    let mut result = json!({
+        "owner":uid,"limits":limits(c)?,"defaults":default_limits(),"mine":{},"site":{},
+        "pending":{},"failed":{},"problems":[],"personal":{},
+        "textEpoch":cfg["textEpoch"],"photoEpoch":cfg["epoch"],
+        "rev":c.query_row("SELECT coalesce((SELECT rev FROM index_revision WHERE uid=?),0)",[uid],|r|r.get::<_,i64>(0))?
+    });
     let mut controls =
         c.prepare("SELECT owner,category FROM index_control WHERE paused AND owner IN (0,?)")?;
     let mut rows = controls.query([uid])?;
@@ -482,9 +557,10 @@ pub fn summary(c: &Connection, uid: i64) -> Result<Value> {
             CASE WHEN m.uid=?1 AND max(t.again)<0 THEN json_group_array(m.node) END
         FROM index_tasks t JOIN media_current m ON m.version=t.version
         JOIN nodes n ON n.id=m.node WHERE n.trash IS NULL AND (m.uid=?1 OR ?2)
+          AND t.category IN (SELECT key FROM json_each(?3) WHERE type='true')
         GROUP BY m.source,t.category,t.format ORDER BY min(m.node),t.category",
     )?;
-    let mut rows = q.query(params![uid, admin])?;
+    let mut rows = q.query(params![uid, admin, cfg.to_string()])?;
     while let Some(row) = rows.next()? {
         let kind = row.get::<_, String>(0)?;
         let mine = row.get::<_, i64>(1)? == uid;
@@ -604,6 +680,81 @@ mod tests {
         let cfg = enabled(c)?;
         discover(c, &cfg)?;
         Ok(next(c, &cfg, &["ocr"])?.expect("missing OCR task"))
+    }
+
+    #[test]
+    fn disabled_failures_survive_personal_and_site_retries() -> Result<()> {
+        let c = fixture()?;
+        let cfg = enabled(&c)?;
+        discover(&c, &cfg)?;
+        c.execute_batch(
+            "UPDATE users SET admin=1;
+             UPDATE index_tasks SET issue='missing',again=-1 WHERE category IN ('visual','ocr');
+             UPDATE photo_settings SET visual=0,geo=0,epoch=epoch+1;",
+        )?;
+        let status = summary(&c, 1)?;
+        assert_eq!(status["failed"], json!({"ocr":1}));
+        assert!(status["pending"]["geo"].is_null() && status["personal"]["geo"].is_null());
+        assert_eq!(status["problems"].as_array().unwrap().len(), 1);
+        for site in [false, true] {
+            let retry = |category| {
+                command(
+                    &c,
+                    1,
+                    "indexRetry",
+                    &json!({"category":category,"global":site}),
+                )
+            };
+            assert!(retry("visual").is_err());
+            retry("all")?;
+            assert_eq!(summary(&c, 1)?["failed"], json!({}));
+            c.execute(
+                "UPDATE index_tasks SET issue='missing',again=-1 WHERE category='ocr'",
+                [],
+            )?;
+        }
+        c.execute("UPDATE photo_settings SET visual=1,geo=1,epoch=epoch+1", [])?;
+        let status = summary(&c, 1)?;
+        assert_eq!(status["failed"]["visual"], 1);
+        assert_eq!(status["pending"]["geo"], 1);
+        command(&c, 1, "indexRetry", &json!({"category":"visual","id":1}))?;
+        assert_eq!(summary(&c, 1)?["personal"]["visual"], 1);
+        Ok(())
+    }
+
+    #[test]
+    fn video_uses_visual_pass_first_without_blocking_fallback_or_other_sources() -> Result<()> {
+        let c = fixture()?;
+        c.execute_batch(
+            "UPDATE nodes SET name='first.mp4';
+             INSERT INTO nodes(id,uid,name,current,modified) VALUES(2,1,'later.mp4',3,0);
+             INSERT INTO versions VALUES(3,2,'b',1,0);",
+        )?;
+        let cfg = enabled(&c)?;
+        discover(&c, &cfg)?;
+        let take = || next(&c, &cfg, &["visual", "ocr"]);
+        let first = take()?.unwrap();
+        assert_eq!(first.kind, "visual");
+        assert_eq!(first.id, 1);
+        assert!(first.current(&c)?);
+        c.execute("INSERT INTO index_control VALUES(1,'visual',1)", [])?;
+        assert!(!first.current(&c)?);
+        assert_eq!(take()?.unwrap().kind, "ocr");
+        c.execute("DELETE FROM index_control", [])?;
+        c.execute(
+            "UPDATE index_tasks SET again=-1 WHERE ticket=?",
+            [&first.ticket],
+        )?;
+        let fallback = take()?.unwrap();
+        assert_eq!(fallback.kind, "ocr");
+        assert_eq!(fallback.id, 1);
+        c.execute("UPDATE photo_settings SET visual=0,epoch=epoch+1", [])?;
+        assert!(!fallback.current(&c)?);
+        assert_eq!(
+            next(&c, &enabled(&c)?, &["visual", "ocr"])?.unwrap().kind,
+            "ocr"
+        );
+        Ok(())
     }
 
     #[test]

@@ -2,6 +2,7 @@
 //! owns scheduling, eligibility and publication. A failed sample fails the
 //! whole attempt so it cannot replace a previous complete index.
 mod process;
+mod scan;
 mod speech;
 #[cfg(test)]
 mod tests;
@@ -9,13 +10,17 @@ mod tests;
 use crate::core::{err, room, txt, Result};
 pub(crate) use process::{available, cleanup};
 use process::{run, Work};
+pub(crate) use scan::{near, scan, MAX_SAMPLES};
 use serde_json::{json, Value};
 pub(crate) use speech::{transcribe, MAX_SEGMENTS, MAX_SEGMENT_BYTES, MAX_TRANSCRIPT_BYTES};
 use std::fs;
 use std::path::Path;
 use std::sync::Mutex;
 
-pub(crate) const MAX_FRAMES: usize = 8;
+pub(crate) const MAX_FRAMES: usize = 64;
+const FALLBACK_FRAMES: usize = 8;
+const MAX_SECONDS: u64 = 7 * 24 * 3600;
+pub(crate) const MAX_INTERVAL: u64 = MAX_SECONDS.div_ceil(MAX_SAMPLES as u64);
 
 pub(crate) fn is_video(name: &str) -> bool {
     name.rsplit_once('.').is_some_and(|(_, ext)| {
@@ -29,6 +34,7 @@ pub(crate) fn is_video(name: &str) -> bool {
 struct Info {
     metadata: Value,
     duration: f64,
+    has_video_duration: bool,
     audio: bool,
 }
 
@@ -54,10 +60,23 @@ fn properties(probe: &Value) -> Result<Info> {
         return err("原件没有可读取的视频轨道，请检查格式");
     };
     let format = &probe["format"];
-    let Some(duration) = [video, format]
-        .into_iter()
-        .filter_map(|v| txt(v, "duration").parse::<f64>().ok())
-        .find(|s| *s > 0. && *s <= 7. * 86400.)
+    // Seek times are relative to the container start. If the audio starts
+    // first, the last frame can be later than the video track's own length.
+    let seconds = |source: &Value, key: &str| {
+        txt(source, key)
+            .parse::<f64>()
+            .ok()
+            .filter(|s| s.is_finite())
+    };
+    let offset = seconds(video, "start_time")
+        .zip(seconds(format, "start_time"))
+        .map_or(0., |(v, f)| (v - f).max(0.));
+    let video_end = seconds(video, "duration")
+        .filter(|d| *d > 0.)
+        .map(|d| d + offset);
+    let Some(duration) = video_end
+        .or_else(|| seconds(format, "duration"))
+        .filter(|s| *s > 0. && *s <= MAX_SECONDS as f64)
     else {
         return err("无法确定视频时长，或视频超过七天");
     };
@@ -109,19 +128,24 @@ fn properties(probe: &Value) -> Result<Info> {
     Ok(Info {
         metadata,
         duration,
+        has_video_duration: video_end.is_some(),
         audio: streams.iter().any(|s| s["codec_type"] == "audio"),
     })
 }
 
 fn probe(work: &Work<'_>) -> Result<Info> {
+    probe_while(work, || Ok(true))
+}
+
+fn probe_while(work: &Work<'_>, check: impl Fn() -> Result<bool>) -> Result<Info> {
     let mut cmd = work.decoder(true)?;
     cmd.args([
         "-show_entries",
         concat!(
-            "format=duration:format_tags=creation_time,location,make,model,",
+            "format=duration,start_time:format_tags=creation_time,location,make,model,",
             "com.apple.quicktime.location.ISO6709,com.apple.quicktime.creationdate,",
             "com.apple.quicktime.make,com.apple.quicktime.model:",
-            "stream=codec_type,width,height,duration:stream_disposition=attached_pic:",
+            "stream=codec_type,width,height,duration,start_time:stream_disposition=attached_pic:",
             "stream_side_data=rotation"
         ),
         "-of",
@@ -129,11 +153,12 @@ fn probe(work: &Work<'_>) -> Result<Info> {
         "-i",
         "fd:",
     ]);
-    let bytes = run(
+    let bytes = process::run_while(
         &mut cmd,
         20,
         256 * 1024,
         "无法解析视频，请检查原件和 FFprobe 版本后重试",
+        check,
     )?;
     let Ok(v) = serde_json::from_slice(&bytes) else {
         return err("无法读取 FFprobe 结果，请检查工具版本");
@@ -147,11 +172,15 @@ pub(crate) fn metadata(root: &Path, path: &Path) -> Result<Value> {
 
 fn jpeg(work: &Work<'_>, time: f64, edge: usize, limit: u64) -> Result<Vec<u8>> {
     let mut cmd = work.decoder(false)?;
-    let scale =
-        format!("scale=w='min({edge},iw)':h='min({edge},ih)':force_original_aspect_ratio=decrease");
+    let scale = format!(
+        "fps=1:start_time=0:round=up:eof_action=pass,scale=w='min({edge},iw)':h='min({edge},ih)':force_original_aspect_ratio=decrease"
+    );
+    // Retain pre-roll for the fps filter. Seeking with automatic trimming
+    // would discard the displayed frame just before a low-rate scene cut.
     cmd.args([
         "-ss",
         &format!("{time:.6}"),
+        "-noaccurate_seek",
         "-i",
         "fd:",
         "-map",
@@ -196,20 +225,45 @@ pub(crate) fn poster(root: &Path, path: &Path) -> Result<Vec<u8>> {
 }
 
 fn samples(duration: f64) -> impl Iterator<Item = f64> {
-    let count = (duration.ceil() as usize).clamp(1, MAX_FRAMES);
+    let count = (duration.ceil() as usize).clamp(1, FALLBACK_FRAMES);
     (0..count).map(move |i| duration * i as f64 / count as f64)
 }
 
 pub(crate) fn frames(
     root: &Path,
     path: &Path,
-    mut callback: impl FnMut(f64, &Path) -> Result<()>,
+    callback: impl FnMut(f64, &Path) -> Result<()>,
 ) -> Result<()> {
     let work = Work::new(root, path)?;
+    extract(root, &work, samples(probe(&work)?.duration), callback)
+}
+
+pub(crate) fn keyframes(
+    root: &Path,
+    path: &Path,
+    times: &[f64],
+    callback: impl FnMut(f64, &Path) -> Result<()>,
+) -> Result<()> {
+    if !(1..=MAX_FRAMES).contains(&times.len())
+        || times.iter().any(|t| !(0.0..MAX_SECONDS as f64).contains(t))
+        || times.windows(2).any(|p| p[0] >= p[1])
+    {
+        return err("视频关键帧时间无效，请重建视觉索引");
+    }
+    let work = Work::new(root, path)?;
+    extract(root, &work, times.iter().copied(), callback)
+}
+
+fn extract(
+    root: &Path,
+    work: &Work<'_>,
+    times: impl Iterator<Item = f64>,
+    mut callback: impl FnMut(f64, &Path) -> Result<()>,
+) -> Result<()> {
     let frame = work.dir.join("frame.jpg");
     room(root, 8 * 1024 * 1024)?;
-    for time in samples(probe(&work)?.duration) {
-        let bytes = jpeg(&work, time, 1600, 8 * 1024 * 1024)?;
+    for time in times {
+        let bytes = jpeg(work, time, 1600, 8 * 1024 * 1024)?;
         fs::write(&frame, bytes)?;
         callback(time, &frame)?;
     }

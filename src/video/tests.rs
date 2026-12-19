@@ -60,10 +60,192 @@ fn samples_are_ordered_bounded_and_do_not_seek_past_the_end() {
     for duration in [0.01, 1., 1.1, 8., 1800., 36000.] {
         let times = samples(duration).collect::<Vec<_>>();
         assert_eq!(times.first(), Some(&0.));
-        assert!(times.len() <= MAX_FRAMES);
+        assert!(times.len() <= 8);
         assert!(times.windows(2).all(|v| v[0] < v[1]));
         assert!(times.last().unwrap() < &duration);
     }
+}
+
+#[test]
+fn dense_sampling_bounds_cost_without_truncating_long_clips() {
+    for step in [1, 2, 5] {
+        for duration in [0.04, 1., 1.001, 3.5, 7200., 43200., 43200.01, 604800.] {
+            let (interval, count) = scan::plan(duration, step).unwrap();
+            assert!((1..=MAX_SAMPLES).contains(&count));
+            assert!(interval >= step);
+            assert!((count as u64 - 1) as f64 * (interval as f64) < duration);
+            assert!(count as f64 * (interval as f64) >= duration);
+        }
+    }
+    assert_eq!(scan::plan(7200., 1).unwrap(), (1, 7200));
+    assert_eq!(scan::plan(604800., 1).unwrap(), (14, 43200));
+    assert!(scan::plan(5., 0).is_err());
+    assert!(scan::plan(5., 3).is_err());
+}
+
+#[test]
+fn delayed_video_track_uses_playback_timestamps_not_just_the_duration() {
+    let mut raw = json!({
+        "format":{"start_time":"1.0","duration":"8.0"},
+        "streams":[{"codec_type":"video","width":64,"height":36,
+            "start_time":"3.0","duration":"5.0"}]
+    });
+    let info = properties(&raw).unwrap();
+    assert_eq!(info.duration, 7.);
+    assert!(info.has_video_duration);
+    // In some containers only the total duration is provided. An audio
+    // track can continue after the last frame, without a damaged video.
+    raw["streams"][0]["duration"] = json!("N/A");
+    let info = properties(&raw).unwrap();
+    assert_eq!(info.duration, 8.);
+    assert!(!info.has_video_duration);
+}
+
+#[test]
+#[ignore = "Requires python3 -B repo.py media --install --directory .work/media"]
+fn real_visual_scan_matches_displayed_frame_at_boundaries_and_drops_all_temps() -> Result<()> {
+    let app = Instance::new(".work/media");
+    let root = &app.0;
+    let path = root.join("objects/movie");
+    // 1 fps. Red at 0 and 1, green from 2, blue from 3 until the end.
+    let movie = concat!(
+        "color=c=red:size=64x36:rate=1:duration=4,",
+        "drawbox=color=lime:t=fill:enable='eq(t,2)',",
+        "drawbox=color=blue:t=fill:enable='eq(t,3)'"
+    );
+    let generate = |path: &Path, source: &str| -> Result<()> {
+        assert!(app
+            .ffmpeg()
+            .args([
+                "-v", "error", "-f", "lavfi", "-i", source, "-c:v", "mpeg4", "-q:v", "1", "-f",
+                "mp4"
+            ])
+            .arg(path)
+            .status()?
+            .success());
+        Ok(())
+    };
+    generate(&path, movie)?;
+    let color = |t: f64, rgb: &[u8]| {
+        let channel = if t < 2. {
+            0
+        } else if t < 3. {
+            1
+        } else {
+            2
+        };
+        assert!(rgb[channel] > 220, "wrong color at {t}: {:?}", &rgb[..3]);
+    };
+    for step in [1, 2, 5] {
+        let mut times = Vec::new();
+        scan(
+            root,
+            &path,
+            step,
+            || Ok(true),
+            |t, rgb| {
+                assert_eq!(rgb.len(), 32 * 32 * 3);
+                color(t, rgb);
+                times.push(t);
+                Ok(())
+            },
+        )?;
+        assert_eq!(
+            times,
+            (0..4)
+                .step_by(step as usize)
+                .map(f64::from)
+                .collect::<Vec<_>>()
+        );
+    }
+    let mut refined = vec![];
+    near(
+        root,
+        &path,
+        2.,
+        0.8,
+        || Ok(true),
+        |t, rgb| {
+            color(t, rgb);
+            refined.push(t);
+            Ok(())
+        },
+    )?;
+    assert_eq!(refined.len(), 9);
+    assert_eq!(refined[4], 2.);
+    keyframes(root, &path, &[0., 1.8, 2., 3.8], |t, path| {
+        color(t, image::open(path).unwrap().to_rgb8().as_raw());
+        Ok(())
+    })?;
+    assert!(keyframes(root, &path, &[1., 0.], |_, _| Ok(())).is_err());
+    assert!(keyframes(root, &path, &[0.; MAX_FRAMES + 1], |_, _| Ok(())).is_err());
+    assert!(near(root, &path, 1., 1., || Ok(false), |_, _| panic!()).is_err());
+    assert!(scan(root, &path, 1, || Ok(false), |_, _| panic!()).is_err());
+    assert_eq!(
+        scan(root, &path, 1, || Ok(true), |_, _| err("已停止"))
+            .unwrap_err()
+            .1,
+        "已停止"
+    );
+    // Stop a running decoder while the reader is blocked waiting for data.
+    {
+        let work = Work::new(root, &path)?;
+        let mut cmd = work.decoder(false)?;
+        cmd.args(["-re", "-i", "fd:", "-f", "rawvideo", "pipe:1"]);
+        let active = std::cell::Cell::new(true);
+        let outcome = process::run_while(&mut cmd, 8, 65536, "解码失败", || {
+            Ok(active.replace(false))
+        });
+        assert_eq!(outcome.unwrap_err().1, "索引任务已变更");
+    }
+    let short = root.join("objects/short");
+    generate(&short, "color=c=red:size=64x36:rate=25:duration=0.04")?;
+    let mut times = Vec::new();
+    scan(
+        root,
+        &short,
+        5,
+        || Ok(true),
+        |time, rgb| {
+            color(time, rgb);
+            times.push(time);
+            Ok(())
+        },
+    )?;
+    assert_eq!(times, [0.]);
+
+    // A held frame should match throughout a gap in presentation times.
+    let sparse = root.join("objects/sparse");
+    generate(
+        &sparse,
+        concat!(
+            "color=c=red:size=64x36:rate=25:duration=0.16,",
+            "drawbox=color=lime:t=fill:enable='eq(n,1)',",
+            "drawbox=color=blue:t=fill:enable='eq(n,2)',",
+            "drawbox=color=white:t=fill:enable='eq(n,3)',",
+            "setpts='if(eq(N,0),0,if(eq(N,1),25,if(eq(N,2),250,500)))'"
+        ),
+    )?;
+    let check_gap = |time: f64, rgb: &[u8]| {
+        let channel = if time < 1. {
+            0
+        } else if time < 10. {
+            1
+        } else {
+            2
+        };
+        assert!(rgb[channel] > 220, "wrong held frame at {time}");
+        assert_eq!(rgb[0] > 220 && rgb[1] > 220, time >= 20.);
+        Ok(())
+    };
+    scan(root, &sparse, 1, || Ok(true), check_gap)?;
+    near(root, &sparse, 10., 2., || Ok(true), check_gap)?;
+    near(root, &sparse, 20., 2., || Ok(true), check_gap)?;
+    keyframes(root, &sparse, &[0.8, 9.8, 10., 19.8, 20.], |t, path| {
+        check_gap(t, image::open(path).unwrap().to_rgb8().as_raw())
+    })?;
+    assert_eq!(fs::read_dir(root.join("maintenance"))?.count(), 0);
+    Ok(())
 }
 
 #[test]

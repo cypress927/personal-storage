@@ -1,0 +1,38 @@
+.visual-current{display:flex;align-items:center;gap:6px;width:100%;flex-wrap:wrap}
+.visual-current small{flex:1 1 14em;overflow-wrap:anywhere;line-height:1.45;min-height:2.9em}
+.visual-chip{background:var(--mint);color:var(--deep);border-color:transparent;gap:8px;padding:4px 10px 4px 5px}
+.visual-chip img{width:48px;height:34px;object-fit:contain;border-radius:5px;background:white}
+.visual-chip .icon{width:16px}
+dialog.visual-picker{width:min(580px,calc(100% - 24px))}
+.visual-picker form{gap:12px}
+.visual-picker form>*{flex:none;min-width:0}
+.visual-picker .actions>button{flex:0 1 auto;white-space:normal}
+.visual-picker .line-between{flex-wrap:wrap}
+.visual-picker .line-between>.link{flex:none}
+.visual-picker .line-between small{flex:1 1 10em}
+.visual-picker .line-between h2{flex:1}
+.visual-picker .actions small{margin-left:auto}
+.visual-empty,.visual-stage{border-radius:12px;display:grid;place-items:center;padding:12px;background:var(--bg);border:1px dashed #b4ccc9}
+.visual-empty{align-content:center;min-height:170px;gap:8px;text-align:center}
+.visual-empty .icon{height:32px;width:32px;color:var(--teal)}
+.visual-stage{display:flex;justify-content:center;border:1px solid var(--line)}
+.visual-frame{position:relative;user-select:none;touch-action:none;cursor:crosshair;overflow:hidden;max-width:100%}
+.visual-frame canvas{display:block;max-width:100%;max-height:min(320px,38vh);width:auto;height:auto}
+.visual-frame .visual-region{position:absolute;pointer-events:none;border:2px solid white;outline:1px solid var(--deep);box-shadow:0 0 0 100vmax #091e2ca6}
+.visual-adjust summary{color:var(--deep);font-size:.93rem}
+.visual-adjust>div{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,104px),1fr));gap:10px;padding-top:8px}
+.visual-adjust label{min-width:0}
+.visual-existing{gap:4px;max-height:max(200px,38vh);overflow:auto;padding:5px}
+.visual-existing button{align-items:baseline;gap:3px;border:0;flex-direction:column;flex:none;text-align:left;white-space:normal}
+.visual-existing button>*{overflow-wrap:anywhere;max-width:100%}
+.visual-picker :is(small,label,button){line-height:1.5}
+.visual-picker footer{margin-top:0}
+@media(max-width:940px){
+  .topbar .open-filter span{display:none}
+  .topbar .open-filter{padding:6px;width:42px}
+  .topbar .search kbd{display:none}
+}
+@media(max-width:440px){
+  .topbar{padding-inline:8px;gap:4px}
+  .topbar .profile>.icon{display:none}
+}

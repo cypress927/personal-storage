@@ -871,6 +871,7 @@
             <strong>{{item.name}}</strong>
             <div class="actions">
               <button type="button" @click="editPhoto(item)">照片详情</button>
+              <button type="button" @click="pause();d.openVisual(item)">用此图搜索</button>
               <a class="btn" :href="d.url(item.current)" download @click="download('原图')">下载原图</a>
               <button type="button" @click="editFaces(item)">标记与纠正人物</button>
               <small v-if="downloadNotice==='原图'" role="status">已请求下载原图，请在浏览器中查看。</small>

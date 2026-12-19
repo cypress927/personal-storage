@@ -30,6 +30,7 @@ mod shares;
 mod upload;
 mod versions;
 mod video;
+mod visual;
 use crate::core::{check_name, err, now, Db, Error, Result};
 use axum::http::StatusCode;
 use rusqlite::Connection;

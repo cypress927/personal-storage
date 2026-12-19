@@ -47,7 +47,7 @@ const NavigationMixin = {
     },
     settingsMatches(){
       const q=this.query.trim().toLowerCase();
-      if(!q||this.filter||this.spaceScope!=='all'||this.lifeScope!=='active'||this.scopeId)return [];
+      if(!q||this.filter||this.visualQuery||this.spaceScope!=='all'||this.lifeScope!=='active'||this.scopeId)return [];
       const matches=[];
       const add=(section,title,part='',extra='')=>{
         if(title.toLowerCase().includes(q)||extra.includes(q))matches.push({section,title,part})
@@ -78,7 +78,7 @@ const NavigationMixin = {
     goSection(page,section){this.go(page,0,true,section)},
     go(page,folder=0,push=true,part=''){
       if(this.$refs.main)this.$refs.main.scrollTop=0;
-      this.close();this.resetRange();this.query='';this.filter=null;this.scopeId=0;
+      this.close();this.releaseVisual();this.resetRange();this.query='';this.filter=null;this.scopeId=0;
       this.problemsOnly=false;this.unselect();this.page=page;this.folder=folder;
       if(page==='library'&&['reports','smart'].includes(part))this.photoTools=part;
       this.section=this.photoTools||sectionFor(page,part);
@@ -108,7 +108,7 @@ const NavigationMixin = {
       }
     },
     rememberSearch(){
-      if(!this.searching)return;
+      if(!this.searching||this.visualQuery)return;
       const state={...this.searchRange,scopeId:this.scopeId,query:this.query,owner:this.user.id,
         filter:this.filter&&JSON.parse(JSON.stringify(this.filter)),folder:this.folder};
       history.replaceState({...history.state,driveSearch:state},'');

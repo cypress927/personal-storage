@@ -33,6 +33,16 @@ fn cosine(a: &[f64], b: &[f64]) -> Option<f64> {
     result.is_finite().then_some(result)
 }
 
+pub(crate) fn picture_scores(raw: &str, query: &[f64]) -> Option<Vec<(f64, f64)>> {
+    match serde_json::from_str::<Features>(raw).ok()? {
+        Features::Still(v) => Some(vec![(0., cosine(&v, query)?)]),
+        Features::Video(frames) => frames
+            .into_iter()
+            .map(|f| Some((f.time, cosine(&f.value, query)?)))
+            .collect(),
+    }
+}
+
 fn compare(features: Features, query: &[f64]) -> Option<Value> {
     let mut times = Vec::new();
     let score = match features {

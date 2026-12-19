@@ -362,10 +362,10 @@ def verify(args):
         ["cargo", "test", "--release", *locked],
     ]
     commands.extend([sys.executable, "-B", f"tests/{name}.py"]
-                    for name in ("smoke", "library", "collections_check", "photos", "live", "media_sources", "video", "ops",
+                    for name in ("smoke", "library", "collections_check", "photos", "live", "media_sources", "video", "visual", "ops",
                                  "jobs", "background", "models_check", "remote_files", "remote_site"))
     if args.ui:
-        commands.extend([["node", "tests/ui.cjs"], ["node", "tests/media_ui.cjs"]])
+        commands.extend([["node", "tests/ui.cjs"], ["node", "tests/media_ui.cjs"], ["node", "tests/visual_ui.cjs"]])
     for cmd in commands:
         print("→", " ".join(cmd), flush=True)
         result = subprocess.run(cmd, cwd=ROOT, env=env)

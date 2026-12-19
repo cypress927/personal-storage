@@ -9,7 +9,7 @@ use std::path::Path;
 mod analysis;
 mod metadata;
 mod people;
-mod semantic;
+pub(crate) mod semantic;
 pub(crate) use analysis::{publish, settings, KINDS};
 pub(crate) use metadata::{attach, check_rename, properties, valid_date};
 pub(crate) use people::merge_sources;
@@ -222,6 +222,11 @@ pub fn command(c: &Connection, root: &Path, uid: i64, a: &str, v: &Value) -> Res
     }
 }
 
+// Keep the expression identical to the covering index in photos.sql.
+const INDEX_STATS: &str =
+    "SELECT count(*),coalesce(sum(length(CAST(result AS BLOB))+length(CAST(error AS BLOB))),0)
+     FROM photo_analysis WHERE kind=?";
+
 pub fn annotate(c: &Connection, uid: i64, data: &mut Value) -> Result<()> {
     let opts = settings(c)?;
     data["albums"]=json!(c.prepare("SELECT id,name,cover,rev FROM photo_albums WHERE uid=? ORDER BY position,id")?
@@ -234,7 +239,9 @@ pub fn annotate(c: &Connection, uid: i64, data: &mut Value) -> Result<()> {
         FROM media_current m LEFT JOIN photo_data d ON d.node=m.node WHERE m.node=? AND m.uid=?")?;
     let mut membership=c.prepare("SELECT album FROM photo_members m JOIN photo_albums a ON m.album=a.id WHERE m.node=? AND a.uid=?")?;
     let mut face_query=c.prepare("SELECT id,person,ignored,manual,box,time FROM photo_faces WHERE source=? AND (? OR manual=1) ORDER BY time,id")?;
-    let mut analysis = c.prepare("SELECT kind,CASE WHEN kind NOT IN ('speech','semantic') THEN result ELSE 'null' END,error FROM photo_analysis WHERE source=?")?;
+    // Large per-frame indexes and transcripts stay on the server. A state
+    // snapshot needs only the fields shown in this file's media details.
+    let mut analysis = c.prepare("SELECT kind,CASE WHEN kind IN ('geo','meta','scenes') THEN result END,error FROM photo_analysis WHERE source=?")?;
     for n in data["nodes"].as_array_mut().unwrap() {
         let library = num(n, "parent") == LIBRARY;
         n["space"] = json!(if library { "photos" } else { "files" });
@@ -300,8 +307,10 @@ pub fn annotate(c: &Connection, uid: i64, data: &mut Value) -> Result<()> {
                 continue;
             }
             p["index"][&k] = json!("ready");
-            let result =
-                serde_json::from_str::<Value>(&row.get::<_, String>(1)?).unwrap_or(Value::Null);
+            let Some(raw) = row.get::<_, Option<String>>(1)? else {
+                continue;
+            };
+            let result = serde_json::from_str::<Value>(&raw).unwrap_or(Value::Null);
             match k.as_str() {
                 "geo" if p["locationManual"] == false => {
                     p["lat"] = result[0].clone();
@@ -337,9 +346,10 @@ pub fn annotate(c: &Connection, uid: i64, data: &mut Value) -> Result<()> {
     data["photoSettings"] = opts;
     if is_admin(c, uid)? {
         let mut stats = json!({});
+        let mut usage = c.prepare(INDEX_STATS)?;
         for k in KINDS {
-            let (count,mut bytes):(i64,i64)=c.query_row("SELECT count(*),coalesce(sum(length(CAST(result AS BLOB))+length(CAST(error AS BLOB))),0)
-                FROM photo_analysis WHERE kind=?",[k],|r|Ok((r.get(0)?,r.get(1)?)))?;
+            let (count, mut bytes): (i64, i64) =
+                usage.query_row([k], |r| Ok((r.get(0)?, r.get(1)?)))?;
             if k == "faces" {
                 bytes += c.query_row(
                     "SELECT coalesce(sum(length(embedding)),0) FROM photo_faces",
@@ -359,6 +369,38 @@ mod tests {
     use super::*;
     use crate::core::token;
     use crate::{database, library};
+
+    #[test]
+    fn admin_stats_count_indexed_bytes_after_replacement_and_removal() -> Result<()> {
+        let c = database::memory()?;
+        c.execute_batch(
+            "INSERT INTO users(id,name,password,admin,quota) VALUES(1,'owner','',1,10);
+             INSERT INTO objects VALUES('a','a',1);
+             INSERT INTO nodes(id,uid,name,current,modified) VALUES(1,1,'clip.mp4',1,0);
+             INSERT INTO versions VALUES(1,1,'a',1,0);
+             INSERT INTO photo_analysis VALUES(1,'visual','{}','错误'),(1,'meta','{}','');",
+        )?;
+        let plan: String = c.query_row(
+            &format!("EXPLAIN QUERY PLAN {INDEX_STATS}"),
+            ["visual"],
+            |r| r.get(3),
+        )?;
+        assert!(plan.contains("photo_analysis_sizes"), "{plan}");
+        let stats = || -> Result<Value> {
+            let mut data = json!({"nodes":[]});
+            annotate(&c, 1, &mut data)?;
+            Ok(data["photoStats"]["visual"].take())
+        };
+        assert_eq!(stats()?, json!({"count":1,"bytes":8}));
+        c.execute(
+            "UPDATE photo_analysis SET result=?,error='' WHERE kind='visual'",
+            ["a".repeat(240_000)],
+        )?;
+        assert_eq!(stats()?, json!({"count":1,"bytes":240_000}));
+        c.execute("DELETE FROM versions", [])?;
+        assert_eq!(stats()?, json!({"count":0,"bytes":0}));
+        Ok(())
+    }
 
     #[test]
     fn independent_deadlines_purge_both_streams_and_keep_other_references() -> Result<()> {

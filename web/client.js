@@ -28,9 +28,9 @@ const {request, send, ClientMixin} = (() => {
   }
   document.addEventListener('visibilitychange', finishGesture);
 
-  async function request(url, body, replay = false) {
+  async function request(url, body, replay = false, signal) {
     const headers = {'X-Drive': '1'};
-    const options = {headers, cache: 'no-store'};
+    const options = {headers, signal, cache: 'no-store'};
     if (body !== undefined) {
       if (account) headers['X-Drive-User'] = String(account);
       options.method = 'POST';
@@ -78,6 +78,8 @@ const {request, send, ClientMixin} = (() => {
   }
 
   function endSession(drive) {
+    drive.$refs.visualPicker?.close();
+    drive.releaseVisual();
     drive.resetUploads();
     location.replace('/');
     location.reload();

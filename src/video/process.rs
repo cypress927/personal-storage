@@ -5,7 +5,8 @@ use crate::upload;
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -191,58 +192,81 @@ pub(super) fn run_while(
     failure: &str,
     check: impl Fn() -> Result<bool>,
 ) -> Result<Vec<u8>> {
-    if !check()? {
-        return err("索引任务已变更");
-    }
     cmd.stdout(if limit > 0 {
         Stdio::piped()
     } else {
         Stdio::null()
     });
+    capture_while(cmd, seconds, failure, check, |stream| {
+        let mut data = Vec::new();
+        if let Some(stream) = stream {
+            stream.take(limit + 1).read_to_end(&mut data)?;
+            if data.len() as u64 > limit {
+                return err("视频工具的输出超出大小上限");
+            }
+        }
+        Ok(data)
+    })
+}
+
+// The reader may block on a slow or broken decoder. Keep the deadline and
+// task cancellation on a separate thread and reap the child before returning.
+pub(super) fn capture_while<T: Send>(
+    cmd: &mut Command,
+    seconds: u64,
+    failure: &str,
+    check: impl Fn() -> Result<bool>,
+    consume: impl FnOnce(Option<ChildStdout>) -> Result<T> + Send,
+) -> Result<T> {
+    if !check()? {
+        return err("索引任务已变更");
+    }
     let Ok(mut child) = cmd.spawn() else {
         return err("无法启动视频或语音工具，请检查工具版本和执行权限后重试");
     };
-    let reader = child.stdout.take().map(|stream| {
-        thread::spawn(move || {
-            let mut data = Vec::new();
-            stream.take(limit + 1).read_to_end(&mut data).map(|_| data)
-        })
-    });
+    let stream = child.stdout.take();
     let deadline = Instant::now() + Duration::from_secs(seconds);
-    let status = (|| -> Result<_> {
-        let mut poll = Instant::now() + Duration::from_millis(400);
-        loop {
-            if let Some(status) = child.try_wait()? {
-                return Ok(status);
-            }
-            if Instant::now() >= deadline {
-                return err("本机视频或语音处理超时，请检查系统负载后重试");
-            }
-            if Instant::now() >= poll {
-                if !check()? {
-                    return err("索引任务已变更");
+    let aborted = AtomicBool::new(false);
+    thread::scope(|scope| {
+        let reader = scope.spawn(|| {
+            let result = consume(stream);
+            aborted.store(result.is_err(), Ordering::Release);
+            result
+        });
+        let status = (|| -> Result<_> {
+            let mut poll = Instant::now() + Duration::from_millis(400);
+            loop {
+                if let Some(status) = child.try_wait()? {
+                    return Ok(status.success());
                 }
-                poll = Instant::now() + Duration::from_millis(400);
+                if aborted.load(Ordering::Acquire) {
+                    return Ok(false);
+                }
+                if Instant::now() >= deadline {
+                    return err("本机视频或语音处理超时，请检查系统负载后重试");
+                }
+                if Instant::now() >= poll {
+                    if !check()? {
+                        return err("索引任务已变更");
+                    }
+                    poll = Instant::now() + Duration::from_millis(400);
+                }
+                thread::sleep(Duration::from_millis(20));
             }
-            thread::sleep(Duration::from_millis(20));
+        })();
+        if !matches!(status, Ok(true)) {
+            let _ = child.kill();
+            let _ = child.wait();
         }
-    })();
-    if status.is_err() {
-        let _ = child.kill();
-        let _ = child.wait();
-    }
-    let mut data = Vec::new();
-    if let Some(reader) = reader {
-        let Ok(bytes) = reader.join() else {
+        let result = reader.join();
+        let success = status?;
+        let Ok(result) = result else {
             return err("视频工具的输出中断，请重试");
         };
-        data = bytes?;
-        if data.len() as u64 > limit {
-            return err("视频工具的输出超出大小上限");
+        let data = result?;
+        if !success {
+            return err(failure);
         }
-    }
-    if !status?.success() {
-        return err(failure);
-    }
-    Ok(data)
+        Ok(data)
+    })
 }

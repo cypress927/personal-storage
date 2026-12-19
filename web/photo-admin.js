@@ -3,6 +3,7 @@
   const fields = {
     meta: ['拍摄信息','读取拍摄时间、设备、画面尺寸和视频时长。媒体库优先使用手动时间。'],
     geo: ['地理位置','读取原件内的 GPS 坐标，结合离线地名估算位置。媒体库优先使用手动位置。'],
+    visual: ['以图搜图','建立图片和视频的视觉索引。相同画面和相似画面无需模型，匹配相似内容还需开启语义搜索。'],
     faces: ['人脸','在同一账号内按相似度归组。可在照片和视频详情中纠正或忽略。','faces'],
     scenes: ['场景与物体','根据画面添加候选标签，同一项可以有多个标签。','clip'],
     semantic: ['语义搜索','用中文描述画面查找照片和视频。搜索和分析都需要中文图文模型。','clip'],
@@ -11,7 +12,7 @@
   };
   const kinds=Object.keys(fields).filter(k=>k!=='thumbs');
   const packs={faces:'人脸模型',clip:'中文图文模型'};
-  window.adminDestinations['媒体索引']=[...Object.values(fields).map(([name])=>name),'视频工具','媒体分析模型',...Object.values(packs)];
+  window.adminDestinations['媒体索引']=[...Object.values(fields).map(([name])=>name),'视频采样间隔','视频工具','媒体分析模型',...Object.values(packs)];
   const assets=Vue.reactive({loaded:null,busy:false,error:''});
   let checking;
   function loadModels(action='status',pack,id) {
@@ -121,7 +122,7 @@
   window.PhotoSettings={
     props:{state:Object,run:Function,refresh:Function},
     emits:['settings'],
-    data:()=>({fields,packs,assets,available,busy:false,message:'',modelMessage:'',failed:false,prompt:null,modelTimer:null,watchModels:false}),
+    data:()=>({fields,packs,assets,available,busy:false,pendingStep:null,message:'',modelMessage:'',failed:false,prompt:null,modelTimer:null,watchModels:false}),
     computed:{
       settings(){return this.state.photoSettings},
       queue(){return this.state.background},
@@ -217,6 +218,14 @@
         this.update({action:'photoSettings',epoch:this.settings.epoch,[kind]:on},
           fields[kind][0]+(on?'已开启':'已关闭')+(kind==='thumbs'?'':on?'，将补齐缺失的索引':'，保留原有索引'));
       },
+      async setStep(select){
+        const visualStep=Number(select.value);
+        this.pendingStep=visualStep;
+        try{
+          await this.update({action:'photoSettings',epoch:this.settings.epoch,visualStep},
+            '视频采样间隔已设为 '+visualStep+' 秒，已有索引保持不变');
+        }finally{this.pendingStep=null}
+      },
       async modelAction(action,pack){
         if (this.locked) return;
         this.message='';
@@ -253,13 +262,13 @@
         <div class="photo-op" data-setting="视频工具">
           <div>
             <strong>视频工具 · {{state.mediaTools.video?'已检测到':'未就绪'}}</strong>
-            <small>{{state.mediaTools.video?'每段视频最多抽取 8 帧，可能漏掉短暂出现的人物或文字。':'缺少工具时无法新增视频分析和生成视频缩略图，仍可保存、下载和标记人物。'}}</small>
+            <small>{{state.mediaTools.video?'视频分析会跳过采样间隔内的部分画面，短暂出现的人物和文字可能漏检。':'缺少工具时无法新增视频分析和生成视频缩略图，仍可保存、下载和标记人物。'}}</small>
             <small>视频画面文字与图片共用文字识别开关。</small>
             <details>
               <summary>如何准备视频与语音工具</summary>
               <p>使用仓库工具菜单 15“校验或安装视频与语音工具”，选择正在使用的网盘程序目录。视频分析需安装视频解码工具。要搜索视频语音，还需安装语音工具和模型。</p>
               <p>手动安装时，在网盘程序旁的 helpers 目录放入 ffmpeg 和 ffprobe。语音转写还需 whisper-cli 和 ggml-base.bin。Windows 下程序文件带 .exe 后缀。</p>
-              <p>画面分析每段视频最多抽取 8 帧。语音转写仅支持 30 分钟以内的视频。</p>
+              <p>文字、人物、场景和语义分析共用视觉索引选出的关键帧。未取得视觉索引或关闭以图搜图时，均匀抽取最多 8 帧。语音转写仅支持 30 分钟以内的视频。</p>
               <p>准备后点“刷新统计”，再到“后台索引”重试失败项。</p>
             </details>
           </div>
@@ -269,6 +278,16 @@
           <div>
             <strong>{{name}} · {{settings[key]?'已开启':'已关闭'}}</strong>
             <small>{{tip}}</small>
+            <div v-if="key==='visual'">
+              <label data-setting="视频采样间隔">视频采样间隔
+                <select :value="pendingStep??settings.visualStep" :disabled="locked" :aria-busy="pendingStep!==null" @change="setStep($event.target)">
+                  <option :value="1">1 秒（默认）</option>
+                  <option :value="2">2 秒</option>
+                  <option :value="5">5 秒</option>
+                </select>
+              </label>
+              <small>间隔越短，索引占用越大，越容易找到短镜头。超长视频会自动增大间隔。只影响后续生成的视觉索引，可点“重建”更新已有结果。</small>
+            </div>
             <small v-if="state.photoStats[key]">
               {{state.photoStats[key].count}} 条记录 · {{bytes(state.photoStats[key].bytes)}} · 待处理 {{queue.pending[key]||0}} · 失败 {{queue.failed[key]||0}}
               <span v-if="queue.site.all||queue.site[key]"> · 已暂停</span>
@@ -334,6 +353,7 @@
             <p v-if="prompt.action!=='photoRebuild'">将清除所有账号两个空间（包括历史版本和回收站）的{{fields[prompt.kind][0]}}自动分析结果，共 {{state.photoStats[prompt.kind].count}} 条。原件和人工标记会保留。</p>
             <p v-if="prompt.action==='photoRebuild'">服务端对所有账号两个空间的在用内容重新分析，成功后替换对应结果。保留原件和人工修正。仅在回收站中的内容恢复后再处理。</p>
             <p v-else>无法撤销。重新开启后需要再次分析。</p>
+            <p v-if="prompt.kind==='visual'">文字、人物、场景和语义索引会保留。若要使用新关键帧更新这些结果，请在视觉索引完成后分别重建。</p>
           </template>
           <p v-if="prompt.epoch!==settings.epoch&&!locked" class="error" role="alert">设置已变化，请取消并重新检查。</p>
           <p v-else-if="prompt.error" class="error" role="alert" ref="formError" tabindex="-1">{{prompt.error}}</p>

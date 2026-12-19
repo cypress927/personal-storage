@@ -86,7 +86,7 @@
       thumb(f){return '/api/thumb?version='+f.current},
       hitTitle(k,f){
         if(k==='content'&&(f.media||f.photo)?.video)return '视频文字或语音';
-        return {path:'路径',description:'描述',tags:'标签',album:'相册',person:'人物',scene:'场景与物体',camera:'设备',place:'地点',semantic:'语义',time:'命中时间'}[k]||(f.engine==='ocr'?'图片文字':'正文')
+        return {path:'路径',description:'描述',tags:'标签',album:'相册',person:'人物',scene:'场景与物体',camera:'设备',place:'地点',semantic:'语义',picture:'以图搜图',time:'命中时间'}[k]||(f.engine==='ocr'?'图片文字':'正文')
       }
     }
   };

@@ -77,7 +77,7 @@ def check_reset_settings(binary):
         api.action("indexPause", category="geo", paused=True, **{"global": True})
         api.action("adminSettings", settingsRev=defaults["admin"]["settingsRev"],
                    **{**defaults["settings"], "history": False, "documents": False})
-        api.action("photoSettings", epoch=defaults["photoSettings"]["epoch"], geo=False, faces=True)
+        api.action("photoSettings", epoch=defaults["photoSettings"]["epoch"], geo=False, faces=True, visual=False, visualStep=5)
         limits = defaults["background"]["defaults"]
         api.action("indexLimits", previous=limits, limits={**limits, "memory": 512})
         api.action("recycleRule", enabled=True, days=7, rev=0, space="files", confirm=True, include=False)

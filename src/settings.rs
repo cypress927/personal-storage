@@ -147,10 +147,12 @@ pub fn reset_offline(db: &mut Connection) -> Result<()> {
         "INSERT INTO photo_settings(id) VALUES(1) ON CONFLICT(id) DO UPDATE SET
             faces=excluded.faces, scenes=excluded.scenes, semantic=excluded.semantic,
             geo=excluded.geo, thumbs=excluded.thumbs, meta=excluded.meta, speech=excluded.speech,
+            visual=excluded.visual, visual_step=excluded.visual_step,
             epoch=CASE WHEN typeof(epoch)='integer' AND epoch BETWEEN 1 AND 9007199254740989
                        THEN epoch+1 ELSE unixepoch() END
          WHERE faces<>excluded.faces OR scenes<>excluded.scenes OR semantic<>excluded.semantic
             OR geo<>excluded.geo OR thumbs<>excluded.thumbs OR meta<>excluded.meta OR speech<>excluded.speech
+            OR visual<>excluded.visual OR visual_step<>excluded.visual_step
             OR typeof(epoch)<>'integer' OR epoch NOT BETWEEN 1 AND 9007199254740990",
         [],
     )?;

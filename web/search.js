@@ -291,8 +291,9 @@
       filter:null,editingFilters:false,searchSeq:0,searchDelay:null,searchBusy:false,searchError:'',
       matches:{},words:[],indexChanged:false}),
     computed:{
-      searching(){return !!this.query.trim()||!!this.filter||this.explicitSearch},
-      criteria(){return this.searching?JSON.stringify([this.query.trim(),this.filter,this.scopeId,this.spaceScope,this.albumScope,this.lifeScope]):''},
+      searching(){return !!this.query.trim()||!!this.filter||!!this.visualQuery||this.explicitSearch},
+      criteria(){return this.searching?JSON.stringify([this.query.trim(),this.filter,this.scopeId,this.spaceScope,this.albumScope,this.lifeScope,
+        this.visualQuery?.id,this.visualQuery&&this.s.photoSettings.epoch]):''},
       summary(){return this.filter?window.describeFilters(this.filter):''},
       indexFailed(){return (this.s.nodes||[]).filter(f=>f.index==='failed')},
       textSummary(){
@@ -338,7 +339,9 @@
       },
       async findMatches(seq){
         try{
-          const semantic=new Map();
+          const visual=this.visualQuery?await this.visualMatches():null;
+          if(seq!==this.searchSeq)return;
+          const scores={},semantic=new Map();
           for(const text of this.semanticTerms){
             if(!this.s.photoSettings.semantic)throw Error('语义索引已关闭，可在管理员 → 媒体索引开启');
             semantic.set(text,await DriveVision.semantic(text,this.lifeScope!=='active'));
@@ -354,9 +357,19 @@
             if(this.spaceScope!=='all'&&f.space!==this.spaceScope)continue;
             if(this.albumScope&&!f.photo?.albums.includes(this.albumScope))continue;
             if(this.scopeId&&!this.ancestors(f.parent).some(p=>p.id===this.scopeId))continue;
+            const hit=visual?.matches[media(f)?.source];
+            if(visual&&!hit)continue;
             const c=content.get(f.id),out={};
             if(matches({...f,path:this.pathOf(f.parent)},c?.version===f.current?c:null,out)!==true)continue;
-            const times=[...new Set(out.times)].sort((a,b)=>a-b);
+            if(hit){
+              // In automatic mode a matching frame outranks semantic
+              // neighbours. The displayed score always stays unmodified.
+              scores[f.id]=hit.score+(hit.kind==='same'?1:0);
+              out.picture=this.visualSummary(hit)
+            }
+            // The first visual hit is the strongest one, even when another
+            // positive filter matches an earlier point in the same video.
+            const times=[...new Set([...(hit?.times||[]),...(out.times||[]).sort((a,b)=>a-b)])];
             delete out.times;
             if(times.length)out.time=times.slice(0,3).map(t=>window.mediaTime(t,true)).join(' · ')+(times.length>3?' 等 '+times.length+' 处':'');
             result[f.id]=out;
@@ -368,9 +381,10 @@
             }
           }
           this.previewHits=locations;this.hitCriteria=this.criteria;this.hitEpoch=this.s.indexEpoch;
+          this.visualInfo=visual;this.visualScores=scores;
           this.matches=result;this.words=words;
           this.keepSelection(id=>!!result[id]);
-        }catch(e){if(seq===this.searchSeq){this.searchError=e.message;this.hitCriteria='';this.matches={};this.previewHits={};this.unselect()}}
+        }catch(e){if(seq===this.searchSeq){this.searchError=e.message;this.visualInfo=null;this.hitCriteria='';this.matches={};this.previewHits={};this.unselect()}}
         finally{if(seq===this.searchSeq)this.searchBusy=false}
       },
       showLocation(f){

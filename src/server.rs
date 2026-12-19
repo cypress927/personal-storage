@@ -80,6 +80,7 @@ pub fn router(lan: Option<(std::net::SocketAddr, String)>) -> Router<App> {
         .route("/api/share-list", post(download::manifest))
         .route("/api/jobs", get(jobs::list))
         .route("/api/background", get(background::status))
+        .route("/api/visual", post(crate::visual::search_image))
         .route("/api/semantic", post(background::semantic))
         .route("/api/search", post(search::search))
         .route("/api/state", get(state))

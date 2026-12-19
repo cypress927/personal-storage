@@ -60,12 +60,18 @@ CREATE TABLE photo_analysis(
  kind TEXT NOT NULL, result TEXT NOT NULL, error TEXT NOT NULL,
  PRIMARY KEY(source,kind)
 );
+-- Matches INDEX_STATS in photos.rs. Count UTF-8 bytes on writes so each
+-- admin refresh can read the totals without loading large video indexes.
+CREATE INDEX photo_analysis_sizes ON photo_analysis(
+ kind, length(CAST(result AS BLOB))+length(CAST(error AS BLOB))
+);
 CREATE TABLE photo_settings(
  id INTEGER PRIMARY KEY CHECK(id=1), epoch INTEGER NOT NULL DEFAULT 1,
  faces INTEGER NOT NULL DEFAULT 0, scenes INTEGER NOT NULL DEFAULT 0,
  semantic INTEGER NOT NULL DEFAULT 0, geo INTEGER NOT NULL DEFAULT 1,
  thumbs INTEGER NOT NULL DEFAULT 1, meta INTEGER NOT NULL DEFAULT 1,
- speech INTEGER NOT NULL DEFAULT 0
+ speech INTEGER NOT NULL DEFAULT 0, visual INTEGER NOT NULL DEFAULT 1,
+ visual_step INTEGER NOT NULL DEFAULT 1 CHECK(visual_step IN (1,2,5))
 );
 INSERT INTO photo_settings(id) VALUES(1);
 CREATE TRIGGER forget_cover AFTER UPDATE OF current ON nodes

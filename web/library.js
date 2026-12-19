@@ -39,7 +39,8 @@
       compareRows(a,b){
         const size=f=>f.folder?(this.folderBytes[f.id]||0):f.size;
         const type=f=>f.name.includes('.')?f.name.split('.').at(-1):'';
-        const cmp=this.sortBy==='name'?byName.compare(a.name,b.name):this.sortBy==='kind'?byName.compare(type(a),type(b)):
+        const cmp=this.sortBy==='relevance'?this.visualScores[a.id]-this.visualScores[b.id]:
+          this.sortBy==='name'?byName.compare(a.name,b.name):this.sortBy==='kind'?byName.compare(type(a),type(b)):
           this.sortBy==='size'?size(a)-size(b):(a.trashed_at||a.modified)-(b.trashed_at||b.modified);
         return (cmp||a.id-b.id)*(this.ascending?1:-1)
       },
@@ -114,6 +115,7 @@
         try{
           let payload;
           if(this.mode==='view'){
+            if(this.d.visualQuery)throw Error('以图搜图仅本次有效，请移除图片后再保存。');
             const title=this.title.trim();
             if(!title)throw Error('请填写视图名称');
             const views=this.d.prefs.views||[];

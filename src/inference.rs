@@ -99,6 +99,24 @@ pub(crate) fn frame(root: &Path, kind: &str, path: &Path, memory: i64) -> Result
     run(root, kind, json!({"kind":kind,"frame":relative}), memory)
 }
 
+// A transient query passes only a 224×224 raster over the engine pipe.
+// It has no object id and never needs a path on disk.
+pub(crate) fn query_image(root: &Path, rgb: &[u8], memory: i64) -> Result<Vec<f64>> {
+    if rgb.len() != 224 * 224 * 3 {
+        return err("查询图片尺寸无效");
+    }
+    let mut result = run(
+        root,
+        "semantic",
+        json!({"kind":"semantic","queryRgb":hex::encode(rgb)}),
+        memory,
+    )?;
+    match serde_json::from_value::<Vec<f64>>(result["vector"].take()) {
+        Ok(vector) if vector.len() == 512 && vector.iter().any(|&x| x != 0.) => Ok(vector),
+        _ => err("无法分析查询图片，请检查中文图文模型"),
+    }
+}
+
 fn run(root: &Path, kind: &str, data: Value, memory: i64) -> Result<Value> {
     let pack = pack(kind);
     if pack != "ocr" {
@@ -133,6 +151,23 @@ fn pixels(root: &Path, v: &mut Value, memory: i64) -> Result<Vec<u8>> {
     let kind = txt(v, "kind");
     if kind == "text" {
         return Ok(vec![]);
+    }
+    if kind == "semantic" && v.get("queryRgb").is_some() {
+        let raw = v["queryRgb"].take();
+        let Ok(rgb) = hex::decode(raw.as_str().unwrap_or_default()) else {
+            return err("查询图片无效");
+        };
+        if rgb.len() != 224 * 224 * 3 {
+            return err("查询图片尺寸无效");
+        }
+        v["width"] = json!(224);
+        v["height"] = json!(224);
+        let mut rgba = Vec::with_capacity(224 * 224 * 4);
+        for pixel in rgb.as_chunks::<3>().0 {
+            rgba.extend_from_slice(pixel);
+            rgba.push(255);
+        }
+        return Ok(rgba);
     }
     let path = if let Some(relative) = v["frame"].as_str() {
         let path = Path::new(relative);

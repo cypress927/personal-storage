@@ -47,7 +47,7 @@ const asBytes = n => {
   return Number((n/1000**i).toFixed(2))+' '+['B','KB','MB','GB','TB','PB'][i];
 };
 const app=Vue.createApp({
-  mixins:[NavigationMixin,PreferencesMixin,ClientMixin,FeedbackMixin,SelectionMixin,UploadsMixin,window.DriveSearch,window.LibraryMixin,window.CollectionsMixin,window.PortableMixin,window.SpacesMixin,window.PhotoQueueMixin],
+  mixins:[NavigationMixin,PreferencesMixin,ClientMixin,FeedbackMixin,SelectionMixin,UploadsMixin,window.DriveSearch,window.VisualMixin,window.LibraryMixin,window.CollectionsMixin,window.PortableMixin,window.SpacesMixin,window.PhotoQueueMixin],
   data:()=>({
     labels,busy:false,sortBy:'modified',mode:'',modalError:'',target:null,form:{},category:'files',
     publicToken:location.hash.match(/^#share\/([a-zA-Z0-9_-]+)$/)?.[1]
@@ -235,7 +235,7 @@ const app=Vue.createApp({
   }
 });
 for(const [name,component] of Object.entries({
-  'photo-library':window.PhotoLibrary,'space-dialog':window.SpaceDialog,
+  'visual-picker':window.VisualPicker,'photo-library':window.PhotoLibrary,'space-dialog':window.SpaceDialog,
   'background-panel':window.BackgroundPanel,
   'photo-settings':window.PhotoSettings,'photo-tasks':window.PhotoTasks,
   'task-center':TaskCenter,'personal-options':PersonalOptions,'library-page':window.LibraryPage,'library-panel':window.LibraryPanel,'intake-panel':window.IntakePanel,

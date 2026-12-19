@@ -1,7 +1,7 @@
 // This page observes durable jobs. Pausing a queue never changes which
 // indexes can be searched, and resuming a queue never clears narrower pauses.
 (() => {
-  const titles={documents:'文档正文',ocr:'图片与视频文字',meta:'拍摄信息',speech:'视频语音',geo:'地理位置',faces:'人脸',scenes:'场景与物体',semantic:'语义搜索',similar:'相似图片'};
+  const titles={documents:'文档正文',ocr:'图片与视频文字',meta:'拍摄信息',speech:'视频语音',geo:'地理位置',visual:'以图搜图',faces:'人脸',scenes:'场景与物体',semantic:'语义搜索',similar:'相似图片'};
   const settings=[
     ['workers','并行处理',[[1,'顺序处理'],[2,'文档与媒体可同时处理']]],
     ['delay','任务间隔',[[500,'节能 · 500 毫秒'],[100,'均衡 · 100 毫秒'],[0,'连续处理']]],

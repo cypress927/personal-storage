@@ -7,12 +7,17 @@ use crate::{background, video};
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
 
-pub(crate) const KINDS: [&str; 6] = ["faces", "scenes", "semantic", "geo", "meta", "speech"];
+pub(crate) const KINDS: [&str; 7] = [
+    "visual", "faces", "scenes", "semantic", "geo", "meta", "speech",
+];
 
 pub(crate) fn settings(c: &Connection) -> Result<Value> {
     Ok(
         c.query_row("SELECT * FROM photo_settings WHERE id=1", [], |r| {
-            let mut opts = json!({"epoch":r.get::<_,i64>("epoch")?});
+            let mut opts = json!({
+                "epoch":r.get::<_,i64>("epoch")?,
+                "visualStep":r.get::<_,i64>("visual_step")?
+            });
             for kind in KINDS.into_iter().chain(["thumbs"]) {
                 opts[kind] = json!(r.get::<_, bool>(kind)?);
             }
@@ -37,14 +42,23 @@ pub(super) fn admin(c: &Connection, uid: i64, a: &str, v: &Value) -> Result<Valu
                 next[k] = raw.clone();
             }
         }
+        if let Some(step) = v.get("visualStep") {
+            if !matches!(step.as_u64(), Some(1 | 2 | 5)) {
+                return err("视频采样间隔请选择 1、2 或 5 秒");
+            }
+            next["visualStep"] = step.clone();
+        }
         if next == current {
             return Ok(json!({"unchanged":true}));
         }
-        background::rescan(c)?;
+        if KINDS.iter().any(|&k| current[k] != next[k]) {
+            background::rescan(c)?;
+        }
         c.execute(
-            "UPDATE photo_settings SET epoch=epoch+1,faces=?,scenes=?,semantic=?,geo=?,meta=?,speech=?,thumbs=? WHERE id=1",
+            "UPDATE photo_settings SET epoch=epoch+1,faces=?,scenes=?,semantic=?,geo=?,meta=?,speech=?,thumbs=?,visual=?,visual_step=? WHERE id=1",
             params![next["faces"]==true,next["scenes"]==true,next["semantic"]==true,next["geo"]==true,
-                next["meta"]==true,next["speech"]==true,next["thumbs"]==true],
+                next["meta"]==true,next["speech"]==true,next["thumbs"]==true,next["visual"]==true,
+                num(&next,"visualStep")],
         )?;
         return Ok(json!({"ok":true}));
     }
@@ -187,6 +201,10 @@ pub(crate) fn publish(
             value
         }
         "speech" => speech(value)?,
+        "visual" => {
+            crate::visual::validate(&value)?;
+            value
+        }
         "semantic" | "scenes" => visual(kind, &value)?,
         "faces" => {
             let frames = samples(&value)?;
@@ -204,4 +222,67 @@ pub(crate) fn publish(
         params![source, kind, result.to_string()],
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::database;
+
+    #[test]
+    fn sampling_settings_are_checked_and_do_not_rebuild_or_clear_existing_results() -> Result<()> {
+        let c = database::memory()?;
+        c.execute_batch(
+            "INSERT INTO users(id,name,password,admin,quota) VALUES(1,'owner','',1,10);
+             INSERT INTO objects VALUES('a','a',1);
+             INSERT INTO nodes(id,uid,name,current,modified) VALUES(1,1,'clip.mp4',1,0);
+             INSERT INTO versions VALUES(1,1,'a',1,0);
+             INSERT INTO photo_analysis VALUES(1,'visual','saved',''),(1,'semantic','[]','');",
+        )?;
+        let defaults = settings(&c)?;
+        assert_eq!(defaults["visual"], true);
+        assert_eq!(defaults["visualStep"], 1);
+        let update = |step: Value| {
+            admin(
+                &c,
+                1,
+                "photoSettings",
+                &json!({"epoch":defaults["epoch"],"visualStep":step}),
+            )
+        };
+        for bad in [json!(0), json!(1.5), json!("2"), json!(3), Value::Null] {
+            assert!(update(bad).is_err());
+        }
+        assert_eq!(defaults, settings(&c)?);
+        update(json!(5))?;
+        assert!(update(json!(2)).is_err());
+        let current = settings(&c)?;
+        assert_eq!(current["visualStep"], 5);
+        assert_eq!(
+            c.query_row("SELECT count(*) FROM index_tasks", [], |r| r
+                .get::<_, i64>(0))?,
+            0
+        );
+        admin(
+            &c,
+            1,
+            "photoSettings",
+            &json!({"epoch":current["epoch"],"visual":false}),
+        )?;
+        let count = || {
+            c.query_row("SELECT count(*) FROM photo_analysis", [], |r| {
+                r.get::<_, i64>(0)
+            })
+        };
+        assert_eq!(count()?, 2);
+        let mut clear = json!({"kind":"visual","epoch":settings(&c)?["epoch"]});
+        assert!(admin(&c, 1, "photoClear", &clear).is_err());
+        clear["confirm"] = json!(true);
+        admin(&c, 1, "photoClear", &clear)?;
+        assert_eq!(count()?, 1);
+        assert!(c
+            .prepare("SELECT 1 FROM photo_analysis WHERE kind='semantic'")?
+            .exists([])?);
+        Ok(())
+    }
 }

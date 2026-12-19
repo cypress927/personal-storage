@@ -45,7 +45,9 @@
   </div>
  </aside>
  <header class="topbar">
-  <label class="search"><ic n="Search"></ic><input type="search" aria-label="搜索" v-model="query" maxlength="256" :placeholder="page==='photos'?'搜索媒体、人物、地点或描述':page==='trash'?'搜索回收站':'搜索文件、内容、描述或设置'" ref="search" @input="searchChange"><kbd>⌘ K</kbd></label>
+  <label class="search" @paste="pasteVisual" @drop.prevent.stop="openVisual($event.dataTransfer.files)"><ic n="Search"></ic><input type="search" aria-label="搜索" v-model="query" maxlength="256" :placeholder="page==='photos'?'搜索媒体、人物、地点或描述':page==='trash'?'搜索回收站':'搜索文件、内容、描述或设置'" ref="search" @input="searchChange"><kbd>⌘ K</kbd></label>
+  <button class="btn open-filter" aria-label="以图搜图" title="以图搜图" :class="{soft:visualQuery}"
+    @click="openVisual()" @drop.prevent.stop="openVisual($event.dataTransfer.files)"><ic n="Image"></ic><span>以图搜图</span></button>
   <button class="btn open-filter" aria-label="高级搜索" title="高级搜索" :class="{soft:filter}" @click="startFilter"><ic n="SlidersHorizontal"></ic><span>高级搜索</span></button>
   <button class="profile" @click="open('profile')" aria-label="账号菜单"><span class="avatar">{{user.name.slice(0,1)}}</span><span>{{user.name}}</span><small v-if="user.admin">管理员</small><ic n="ChevronDown"></ic></button>
  </header>
@@ -65,7 +67,7 @@
       <button class="btn primary" @click="pick()"><ic n="Upload"></ic>上传</button>
     </div>
     <div v-if="searching" class="actions">
-      <button class="btn" @click="$refs.library.show('view')">{{spaceScope==='photos'?'保存智能相册':'保存视图'}}</button>
+      <button v-if="!visualQuery" class="btn" @click="$refs.library.show('view')">{{spaceScope==='photos'?'保存智能相册':'保存视图'}}</button>
       <button class="btn" @click="resetSearch"><ic n="X"></ic>退出搜索</button>
     </div>
     <button v-if="page==='trash'&&rows.length" class="btn danger" @click="open('purgeAll')">{{purgeTitle}}</button>
@@ -73,13 +75,26 @@
    <div class="workspace" :class="{wide:!showDetails}">
     <section class="panel browser">
      <div v-if="searching" class="scope">
+      <div v-if="visualQuery" class="visual-current">
+        <button ref="visualChip" class="visual-chip" aria-label="调整以图搜图" title="调整以图搜图" @click="openVisual()">
+          <img :src="visualQuery.url" alt=""> {{visualLabel}} <ic n="ChevronDown"></ic>
+        </button>
+        <button class="icon-btn" @click="removeVisual" aria-label="移除搜索图片" title="移除搜索图片"><ic n="X"></ic></button>
+        <small role="status" aria-live="polite">
+          <template v-if="visualInfo">
+            全部空间已检索 {{visualInfo.indexed}} / {{visualInfo.total}} 份不同内容<template v-if="visualInfo.indexed<visualInfo.total">，部分内容暂时无法匹配</template>。{{visualInfo.note}}
+          </template>
+          <template v-else>{{searchError?'保留搜索图片，可重试或调整条件。':'正在匹配图片和视频…'}}</template>
+        </small>
+      </div>
       <select aria-label="所属空间" v-model="spaceScope" @change="scopeId=0;albumScope=0;explicitSearch=true"><option value="all">全部空间</option><option value="files">文件空间</option><option value="photos">媒体空间</option></select>
       <select aria-label="数据状态" v-model="lifeScope" @change="explicitSearch=true"><option value="active">正常项目</option><option value="trash">回收站</option><option value="all">含回收站</option></select>
       <select v-if="spaceScope==='photos'" aria-label="相册范围" v-model.number="albumScope"><option :value="0">所有媒体</option><option v-if="albumScope&&!albumById[albumScope]" :value="albumScope">原相册已删除</option><option v-for="a in s.albums" :value="a.id">{{a.name}}</option></select>
       <select v-else aria-label="搜索范围" v-model.number="scopeId" @change="scopeId&&(spaceScope='files')"><option :value="0">不限文件夹</option><option v-for="f in folders" :value="f.id">{{pathOf(f.id)}} 及子目录</option></select>
       <button v-if="filter" class="link filter-label" @click="startFilter" :title="summary">{{summary}}</button>
-      <span v-else>名称、描述、标签、正文、画面、语音和人物</span>
+      <span v-else-if="!visualQuery">名称、描述、标签、正文、画面、语音和人物</span>
       <button v-if="indexChanged" class="link" @click="refreshNow" :disabled="refreshing" :aria-busy="refreshing">索引状态有更新，刷新结果</button>
+      <button v-else-if="visualQuery" class="link" @click="goSection('tasks','index')">查看后台索引</button>
       <button v-else class="link" @click="goSection('tasks','index')">{{indexPaused?'索引已暂停':textSummary.pending?'待索引 '+textSummary.pending+' 项':textSummary.failed?'提取失败 '+textSummary.failed+' 项':'已索引 '+textSummary.ready+' 项'}}</button>
       <small v-if="!s.settings.ocr||!s.settings.documents">{{!s.settings.ocr?'图片与视频文字搜索已关闭 ':''}}{{!s.settings.documents?'文档内容搜索已关闭':''}}</small>
      </div>
@@ -104,7 +119,7 @@
        </div>
       </template>
       <div v-else class="actions">
-       <template v-if="page!=='recent'||searching"><select class="sort-choice" v-model="sortBy" aria-label="排序方式"><option value="modified">按时间</option><option value="name">按名称</option><option value="size">按大小</option><option value="kind">按类型</option></select>
+       <template v-if="page!=='recent'||searching"><select class="sort-choice" v-model="sortBy" aria-label="排序方式"><option v-if="visualQuery" value="relevance">按匹配度</option><option value="modified">按时间</option><option value="name">按名称</option><option value="size">按大小</option><option value="kind">按类型</option></select>
        <button @click="ascending=!ascending" :aria-label="ascending?'升序，切换到降序':'降序，切换到升序'"><ic n="ArrowUpDown"></ic>{{ascending?'升序':'降序'}}</button></template>
        <template v-if="page==='files'&&!searching">
          <button v-if="folder" @click="pin(folder)">{{isPinned(folder)?'移出常用位置':'添加常用位置'}}</button>
@@ -135,6 +150,8 @@
         <td><div class="filename">
           <search-image v-if="previewHit(f)?.boxes.length" :key="f.current" :src="f.photo&&s.photoSettings.thumbs?thumb(f):url(f.current,true)"
             :alt="'图片文字匹配 '+previewHit(f).boxes.length+' 处'" :hit="previewHit(f)"></search-image>
+          <search-image v-else-if="showVisualThumb(f)"
+            :key="f.current" :src="thumb(f)" :alt="f.name+' 缩略图'"></search-image>
           <file-icon v-else :file="f"></file-icon>
           <span :title="f.name"><mark-hits :text="f.name" :words="searching?words:null"></mark-hits></span><ic v-if="f.fav" n="Star"></ic><ic v-if="f.shares" n="Link"></ic></div>
           <small v-if="searching||page==='trash'||f.photo" class="origin-tag">{{spaceNames[f.space]}}{{f.live?' · 实况':''}}{{f.trash?' · 已回收':''}}</small>
@@ -150,6 +167,8 @@
        <div v-for="f in rows" :key="f.id" class="tile" :data-node="f.id" tabindex="0" @keydown.enter.self.prevent="!$event.repeat&&enter(f)" :class="{selected:selectedIds.has(f.id)}" @click="select(f)" @dblclick="!$event.target.closest('button,input,a')&&enter(f)" @contextmenu.prevent="more(f)">
         <input type="checkbox" :value="f.id" v-model="selection" @click.stop :aria-label="'选择 '+f.name">
         <search-image v-if="previewHit(f)?.boxes.length" :key="f.current" :src="f.photo&&s.photoSettings.thumbs?thumb(f):url(f.current,true)" :alt="'图片文字匹配 '+previewHit(f).boxes.length+' 处'" :hit="previewHit(f)"></search-image>
+        <search-image v-else-if="showVisualThumb(f)"
+          :key="f.current" :src="thumb(f)" :alt="f.name+' 缩略图'"></search-image>
         <img v-else-if="!f.trash&&kind(f)==='image'" loading="lazy" :src="url(f.current,true)" alt=""><file-icon v-else :file="f"></file-icon>
         <span :title="f.name"><mark-hits :text="f.name" :words="searching?words:null"></mark-hits></span>
         <small v-if="searching||page==='trash'||f.photo">{{spaceNames[f.space]}}{{f.live?' · 实况':''}}{{f.trash?' · 已回收':''}}</small>
@@ -163,6 +182,11 @@
       <div v-else-if="!settingsMatches.length&&!(searching&&(searchBusy||searchError))" class="empty big-empty">
        <div class="illustration"><file-icon :file="{folder:true}"></file-icon></div>
        <strong>{{searching?'没有找到匹配的文件':emptyText}}</strong>
+       <template v-if="visualQuery">
+         <p v-if="visualInfo?.indexed<visualInfo?.total">部分内容尚未建立索引，请查看后台任务或稍后刷新。</p>
+         <p v-else>可尝试去掉截图黑边、改用相似画面，或放宽筛选范围。</p>
+         <button class="btn soft" @click="openVisual()">更换图片或匹配方式</button>
+       </template>
        <template v-if="page==='files'&&!searching">
         <p>拖放到这里，或从设备选择文件。照片和视频也可以单独存入媒体空间。</p>
         <div class="actions"><button @click="pick()" class="btn primary"><ic n="Upload"></ic>选择文件</button>
@@ -266,7 +290,7 @@
     </template>
     <shares-page v-else-if="page==='shares'" :drive="drive"></shares-page>
     <library-page v-else-if="page==='library'" :drive="drive"></library-page>
-    <personal-options v-else-if="page==='settings'" :drive="drive">本机版 0.8.0</personal-options>
+    <personal-options v-else-if="page==='settings'" :drive="drive">本机版 0.9.0</personal-options>
     <div v-else-if="page==='more'" class="stack">
      <section v-for="[group,items] in groups" :key="group" class="panel card nav-group">
       <h2>{{group}}</h2><button v-for="[id,icon,name] in items" :key="id" class="nav-item" @click="go(id)"><ic :n="icon"></ic>{{name}}</button>
@@ -279,6 +303,7 @@
  </main>
  <nav class="mobile-nav"><button v-for="item in mobile" :class="{active:page===item[0]}" :key="item[0]" @click="go(item[0])"><ic :n="item[1]"></ic>{{item[2]}}</button></nav>
 
+ <visual-picker ref="visualPicker" :drive="drive"></visual-picker>
  <portable-panel ref="portable" :drive="drive"></portable-panel>
  <collections-panel :drive="drive"></collections-panel>
  <space-dialog ref="spaces" :drive="drive"></space-dialog>
@@ -321,6 +346,7 @@
       <template v-if="!target.trash">
        <button type="button" @click="close();enter(target)">{{target.folder?'打开':'预览'}}</button>
        <button type="button" @click="close();mobileDetail=true">查看详情</button>
+       <button type="button" v-if="kind(target)==='image'" @click="openVisual(target)">用此图搜索</button>
        <button type="button" v-if="target.photo||target.media" @click="manageMedia(target)">媒体详情</button>
        <button type="button" v-if="target.photo||target.media" @click="manageMedia(target,true)">标记与纠正人物</button>
        <button type="button" v-if="referenceView" @click="showLocation(target)">打开所在位置</button>
