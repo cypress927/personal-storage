@@ -13,6 +13,9 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 
 pub(crate) fn format(name: &str) -> String {
+    if crate::video::is_video(name) {
+        return "ocr".into();
+    }
     let ext = name
         .rsplit_once('.')
         .map(|(_, s)| s.to_ascii_lowercase())
@@ -110,12 +113,12 @@ pub fn maintain(c: &Connection, action: &str, v: &Value) -> Result<Value> {
 }
 
 // The same bytes may still be owned by a different user. Keep only derived
-// entries for an owner's current references and their current file formats.
+// entries for an owner's references, including retained historical versions.
 pub fn prune(c: &Connection, uid: i64) -> Result<()> {
     c.execute(
         "DELETE FROM content_index AS i WHERE uid=? AND NOT EXISTS (
-        SELECT 1 FROM versions v JOIN nodes n ON n.current=v.id AND n.uid=i.uid
-        WHERE v.object=i.object AND index_format(n.name)=i.kind
+        SELECT 1 FROM versions v JOIN nodes n ON n.id=v.node AND n.uid=i.uid
+        WHERE v.object=i.object AND (n.current<>v.id OR index_format(n.name)=i.kind)
     )",
         [uid],
     )?;
@@ -225,6 +228,40 @@ fn regions(text: &str, layout: &str, mut spans: Vec<(usize, usize)>) -> Vec<[f64
     out
 }
 
+// Byte ranges refer to lowercased text (the same string used for matching).
+// Keep timestamps with the index. Never attach a whole transcript to a snapshot.
+fn timed_text(items: &[Value], frames: bool) -> Result<(String, Value)> {
+    let mut body = String::new();
+    let mut offset = 0;
+    let mut times = vec![];
+    for item in items {
+        let value = if frames { &item["result"] } else { item };
+        let Some(text) = value["text"].as_str() else {
+            return err("视频文字格式异常");
+        };
+        if text.trim().is_empty() {
+            continue;
+        }
+        if !body.is_empty() {
+            body.push('\n');
+            offset += 1;
+        }
+        let end = offset + text.to_lowercase().len();
+        times.push(json!([offset, end, item["time"]]));
+        body.push_str(text);
+        offset = end;
+    }
+    Ok((body, json!(times)))
+}
+
+pub(crate) fn video_text(samples: Vec<Value>) -> Result<Value> {
+    if samples.is_empty() {
+        return err("没有提取到视频画面");
+    }
+    let (text, times) = timed_text(&samples, true)?;
+    Ok(json!({"text":text,"times":times}))
+}
+
 fn query(app: &App, h: HeaderMap, v: Value) -> Result<Value> {
     let Some(terms) = v["terms"].as_array().filter(|arr| arr.len() <= 25) else {
         return err("最多 25 个搜索词");
@@ -239,7 +276,7 @@ fn query(app: &App, h: HeaderMap, v: Value) -> Result<Value> {
         {
             return err("搜索词或匹配方式无效，每个关键词最多 256 字");
         }
-        patterns.push((term, mode, t["highlight"] != false));
+        patterns.push((term, mode, t["highlight"] != false, txt(t, "field")));
     }
     // A read-only WAL snapshot avoids holding the writer during a scan.
     let c = Connection::open_with_flags(
@@ -249,7 +286,8 @@ fn query(app: &App, h: HeaderMap, v: Value) -> Result<Value> {
     c.execute_batch("PRAGMA temp_store=MEMORY; BEGIN;")?;
     let uid = user(&c, &h)?;
     let settings::Site { documents, ocr, .. } = settings::read(&c)?;
-    if !documents && !ocr {
+    let speech = crate::photos::settings(&c)?["speech"] == true;
+    if !documents && !ocr && !speech {
         return Ok(json!([]));
     }
     let mut stmt = c.prepare(
@@ -257,22 +295,35 @@ fn query(app: &App, h: HeaderMap, v: Value) -> Result<Value> {
        JOIN versions v ON v.id=n.current AND v.node=n.id
        JOIN content_index i ON n.uid=i.uid AND v.object=i.object
        WHERE n.uid=?1 AND (n.trash IS NULL OR ?4) AND i.error=''
-       AND ((i.kind<>'ocr' AND ?2) OR (i.kind='ocr' AND ?3))",
+       AND ((i.kind<>'ocr' AND ?2) OR (i.kind='ocr' AND ?3))
+       UNION ALL
+       SELECT n.id,n.current,n.name,'speech',a.result,m.object FROM media_current m
+       JOIN nodes n ON n.id=m.node JOIN photo_analysis a ON a.source=m.source
+       WHERE ?5 AND m.uid=?1 AND (n.trash IS NULL OR ?4) AND a.kind='speech' AND a.error=''",
     )?;
-    let mut rows = stmt.query(params![uid, documents, ocr, v["trash"] == true])?;
-    let mut matches = Vec::new();
+    let mut rows = stmt.query(params![uid, documents, ocr, v["trash"] == true, speech])?;
+    let mut matches = std::collections::BTreeMap::new();
     while let Some(row) = rows.next()? {
         let name: String = row.get(2)?;
         let kind: String = row.get(3)?;
-        if format(&name) != kind {
+        let video = crate::video::is_video(&name);
+        let raw = row.get::<_, String>(4)?;
+        let (text, mut times) = if kind == "speech" && video {
+            let items = serde_json::from_str::<Vec<Value>>(&raw).unwrap_or_default();
+            timed_text(&items, false)?
+        } else if format(&name) == kind {
+            (raw, Value::Null)
+        } else {
             continue;
-        }
-        let text = row.get::<_, String>(4)?;
+        };
         let lower = text.to_lowercase();
         let mut hits = Vec::new();
         let mut excerpts: Vec<String> = Vec::new();
         let mut spans = Vec::new();
-        for (i, (term, mode, highlight)) in patterns.iter().enumerate() {
+        for (i, (term, mode, highlight, field)) in patterns.iter().enumerate() {
+            if *field == "speech" && kind != "speech" || *field == "visual" && kind != "ocr" {
+                continue;
+            }
             let pos = match *mode {
                 "prefix" => lower.starts_with(term).then_some(0),
                 "suffix" => lower.strip_suffix(term).map(str::len),
@@ -281,7 +332,7 @@ fn query(app: &App, h: HeaderMap, v: Value) -> Result<Value> {
             };
             if let Some(pos) = pos {
                 hits.push(i);
-                if *highlight && kind == "ocr" {
+                if *highlight && (kind == "ocr" || video) {
                     if *mode == "contains" {
                         spans.extend(lower.match_indices(term).map(|(p, s)| (p, p + s.len())));
                     } else {
@@ -303,9 +354,29 @@ fn query(app: &App, h: HeaderMap, v: Value) -> Result<Value> {
                 }
             }
         }
-        let boxes = if spans.is_empty() {
-            vec![]
-        } else {
+        let id = row.get::<_, i64>(0)?;
+        let item = matches
+            .entry(id)
+            .or_insert(json!({"id":id,"version":row.get::<_,i64>(1)?,
+            "hits":[],"snippet":"","boxes":[],"times":[],"ready":[]}));
+        item["ready"].as_array_mut().unwrap().push(json!(kind));
+        item["hits"]
+            .as_array_mut()
+            .unwrap()
+            .extend(hits.into_iter().map(Value::from));
+        if !excerpts.is_empty() {
+            let snippet = txt(item, "snippet");
+            let prefix = if snippet.is_empty() {
+                String::new()
+            } else {
+                format!("{snippet} · ")
+            };
+            item["snippet"] = json!(format!("{prefix}{}", excerpts.join(" · ")));
+        }
+        if spans.is_empty() {
+            continue;
+        }
+        if kind == "ocr" {
             let layout: Option<String> = c
                 .query_row(
                     "SELECT layout FROM ocr_layout WHERE uid=? AND object=?",
@@ -313,13 +384,35 @@ fn query(app: &App, h: HeaderMap, v: Value) -> Result<Value> {
                     |r| r.get(0),
                 )
                 .optional()?;
-            layout
-                .map(|s| regions(&text, &s, spans))
-                .unwrap_or_default()
-        };
-        matches.push(json!({"id":row.get::<_,i64>(0)?,"version":row.get::<_,i64>(1)?,"hits":hits,"snippet":excerpts.join(" · "),"boxes":boxes}));
+            let Some(layout) = layout else { continue };
+            if !video {
+                item["boxes"] = json!(regions(&text, &layout, spans));
+                continue;
+            }
+            times = serde_json::from_str::<Value>(&layout).unwrap_or_default()["times"].take();
+        }
+        for time in times.as_array().into_iter().flatten() {
+            let (Some(start), Some(end)) = (time[0].as_u64(), time[1].as_u64()) else {
+                continue;
+            };
+            if spans
+                .iter()
+                .any(|&(a, b)| a < end as usize && b > start as usize)
+            {
+                item["times"].as_array_mut().unwrap().push(time[2].clone());
+            }
+        }
     }
-    Ok(Value::Array(matches))
+    for row in matches.values_mut() {
+        let times = row["times"].as_array_mut().unwrap();
+        times.sort_by(|a, b| {
+            a.as_f64()
+                .unwrap_or_default()
+                .total_cmp(&b.as_f64().unwrap_or_default())
+        });
+        times.dedup();
+    }
+    Ok(Value::Array(matches.into_values().collect()))
 }
 
 pub async fn search(

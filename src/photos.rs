@@ -3,14 +3,42 @@
 use crate::accounts::is_admin;
 use crate::core::{check_name, err, num, txt, Result};
 use crate::files;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use std::path::Path;
 mod analysis;
 mod metadata;
 mod people;
 pub(crate) use analysis::{publish, settings, KINDS};
-pub(crate) use metadata::{attach, check_rename, gps};
+pub(crate) use metadata::{attach, check_rename, properties, valid_date};
+pub(crate) use people::merge_sources;
+
+pub(crate) fn image(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(_, ext)| {
+        matches!(
+            ext.to_ascii_lowercase().as_str(),
+            "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "png" | "heic" | "heif"
+        )
+    })
+}
+pub(crate) fn supported(name: &str) -> bool {
+    image(name) || crate::video::is_video(name)
+}
+
+fn media_source(c: &Connection, uid: i64, node: i64, rev: Option<i64>) -> Result<i64> {
+    let row = c
+        .query_row(
+            "SELECT m.source,n.name FROM media_current m JOIN nodes n ON n.id=m.node
+        WHERE m.uid=?1 AND m.node=?2 AND n.trash IS NULL AND (?3 IS NULL OR n.rev=?3)",
+            params![uid, node, rev],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+        )
+        .optional()?;
+    match row {
+        Some((source, name)) if supported(&name) => Ok(source),
+        _ => err("媒体已变化或不可用，请刷新后重试"),
+    }
+}
 
 pub const LIBRARY: i64 = -1;
 
@@ -174,11 +202,10 @@ fn album(c: &Connection, uid: i64, v: &Value) -> Result<Value> {
     Ok(json!({"id":id}))
 }
 
-pub fn detach(c: &Connection, uid: i64, id: i64) -> Result<()> {
+pub fn detach(c: &Connection, id: i64) -> Result<()> {
     c.execute("UPDATE photo_albums SET rev=rev+1 WHERE id IN(SELECT album FROM photo_members WHERE node=?)",[id])?;
-    c.execute("UPDATE photo_people SET rev=rev+1 WHERE id IN(SELECT person FROM photo_faces WHERE node=?)",[id])?;
     c.execute("DELETE FROM photo_data WHERE node=?", [id])?;
-    people::clean_empty(c, uid)
+    Ok(())
 }
 
 pub fn command(c: &Connection, root: &Path, uid: i64, a: &str, v: &Value) -> Result<Value> {
@@ -201,31 +228,45 @@ pub fn annotate(c: &Connection, uid: i64, data: &mut Value) -> Result<()> {
     data["people"]=json!(c.prepare("SELECT id,name,cover,rev,hidden FROM photo_people WHERE uid=? AND (? OR manual=1) ORDER BY hidden,name,id")?
         .query_map(params![uid,opts["faces"]==true],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"name":r.get::<_,String>(1)?,"cover":r.get::<_,Option<i64>>(2)?,
             "rev":r.get::<_,i64>(3)?,"hidden":r.get::<_,bool>(4)?})))?.collect::<rusqlite::Result<Vec<_>>>()?);
-    let mut lookup=c.prepare("SELECT uploaded,coalesce(edited_taken,taken),camera,width,height,edited_taken IS NOT NULL,edited_place IS NOT NULL,
-                edited_lat,edited_lng,coalesce(edited_place,''),lost_albums FROM photo_data WHERE node=?")?;
+    let mut lookup=c.prepare("SELECT m.source,d.uploaded,d.edited_taken,d.edited_lat,d.edited_lng,d.edited_place,d.lost_albums
+        FROM media_current m LEFT JOIN photo_data d ON d.node=m.node WHERE m.node=? AND m.uid=?")?;
     let mut membership=c.prepare("SELECT album FROM photo_members m JOIN photo_albums a ON m.album=a.id WHERE m.node=? AND a.uid=?")?;
-    let mut face_query=c.prepare("SELECT id,person,ignored,manual,box FROM photo_faces WHERE node=? AND (? OR manual=1) ORDER BY id")?;
-    let mut analysis = c.prepare("SELECT kind,result,error FROM photo_analysis WHERE node=?")?;
+    let mut face_query=c.prepare("SELECT id,person,ignored,manual,box,time FROM photo_faces WHERE source=? AND (? OR manual=1) ORDER BY time,id")?;
+    let mut analysis = c.prepare("SELECT kind,CASE WHEN kind<>'speech' THEN result ELSE 'null' END,error FROM photo_analysis WHERE source=?")?;
     for n in data["nodes"].as_array_mut().unwrap() {
-        if num(n, "parent") != LIBRARY {
-            n["space"] = json!("files");
+        let library = num(n, "parent") == LIBRARY;
+        n["space"] = json!(if library { "photos" } else { "files" });
+        let name = txt(n, "name");
+        if n["folder"] == true || !supported(name) {
             continue;
         }
-        n["space"] = json!("photos");
+        let video = crate::video::is_video(name);
         let id = num(n, "id");
-        let mut p=lookup.query_row([id],|r|Ok(json!({
-            "uploaded":r.get::<_,i64>(0)?,"taken":r.get::<_,String>(1)?,"camera":r.get::<_,String>(2)?,
-            "width":r.get::<_,u32>(3)?,"height":r.get::<_,u32>(4)?,
-            "takenManual":r.get::<_,bool>(5)?,"locationManual":r.get::<_,bool>(6)?,
-            "lat":r.get::<_,Option<f64>>(7)?,"lng":r.get::<_,Option<f64>>(8)?,
-            "place":r.get::<_,String>(9)?,"lostAlbums":r.get::<_,i64>(10)?,
-            "people":[],"faces":[],"scenes":[],"semantic":null,"index":{},"errors":{}
-        })))?;
-        p["albums"] = json!(membership
-            .query_map(params![id, uid], |r| r.get::<_, i64>(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?);
+        let (source, mut p) = lookup.query_row(params![id, uid], |r| {
+            let taken = r.get::<_, Option<String>>(2)?;
+            let place = r.get::<_, Option<String>>(5)?;
+            Ok((
+                r.get::<_, i64>(0)?,
+                json!({
+                    "uploaded":r.get::<_,Option<i64>>(1)?.unwrap_or_else(||num(n,"modified")),
+                    "takenManual":taken.is_some(),"locationManual":place.is_some(),
+                    "taken":taken.unwrap_or_default(),"place":place.unwrap_or_default(),
+                    "lat":r.get::<_,Option<f64>>(3)?,"lng":r.get::<_,Option<f64>>(4)?,
+                    "lostAlbums":r.get::<_,Option<i64>>(6)?.unwrap_or_default(),
+                    "width":0,"height":0,"camera":"","video":video,"duration":0,
+                    "people":[],"faces":[],"scenes":[],"semantic":null,"albums":[],
+                    "sceneFrames":[],"semanticFrames":[],"index":{},"errors":{}
+                }),
+            ))
+        })?;
+        p["source"] = json!(source);
+        if library {
+            p["albums"] = json!(membership
+                .query_map(params![id, uid], |r| r.get::<_, i64>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?);
+        }
         let mut people = Vec::new();
-        let mut rows = face_query.query(params![id, opts["faces"] == true])?;
+        let mut rows = face_query.query(params![source, opts["faces"] == true])?;
         while let Some(row) = rows.next()? {
             let person = row.get::<_, Option<i64>>(1)?;
             let ignored = row.get::<_, bool>(2)?;
@@ -234,17 +275,17 @@ pub fn annotate(c: &Connection, uid: i64, data: &mut Value) -> Result<()> {
             }
             let coords =
                 serde_json::from_str::<Value>(&row.get::<_, String>(4)?).unwrap_or(json!([]));
-            p["faces"].as_array_mut().unwrap().push(json!({"id":row.get::<_,i64>(0)?,"person":person,"ignored":ignored,"manual":row.get::<_,bool>(3)?,"box":coords}));
+            p["faces"].as_array_mut().unwrap().push(json!({"id":row.get::<_,i64>(0)?,"person":person,"ignored":ignored,"manual":row.get::<_,bool>(3)?,"box":coords,"time":row.get::<_,f64>(5)?}));
         }
         p["people"] = json!(people);
         for k in KINDS {
-            p["index"][k] = if opts[k] == true {
+            p["index"][k] = if opts[k] == true && (k != "speech" || video) {
                 json!("pending")
             } else {
                 json!("off")
             };
         }
-        let mut rows = analysis.query([id])?;
+        let mut rows = analysis.query([source])?;
         while let Some(row) = rows.next()? {
             let k = row.get::<_, String>(0)?;
             if opts[&k] != true {
@@ -264,11 +305,33 @@ pub fn annotate(c: &Connection, uid: i64, data: &mut Value) -> Result<()> {
                     p["lat"] = result[0].clone();
                     p["lng"] = result[1].clone();
                 }
+                "meta" => {
+                    for key in ["width", "height", "camera", "duration", "taken"] {
+                        if !result[key].is_null() && (key != "taken" || p["takenManual"] != true) {
+                            p[key] = result[key].clone();
+                        }
+                    }
+                }
+                "scenes" if video => {
+                    let mut tags = std::collections::BTreeSet::new();
+                    for frame in result.as_array().into_iter().flatten() {
+                        tags.extend(
+                            frame["value"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .filter_map(Value::as_str),
+                        );
+                    }
+                    p["scenes"] = json!(tags);
+                    p["sceneFrames"] = result;
+                }
+                "semantic" if video => p["semanticFrames"] = result,
                 "semantic" | "scenes" => p[&k] = result,
                 _ => {}
             }
         }
-        n["photo"] = p;
+        n[if library { "photo" } else { "media" }] = p;
     }
     data["photoSettings"] = opts;
     if is_admin(c, uid)? {
@@ -306,11 +369,10 @@ mod tests {
               (1,1,-1,'photo.png',0,1,1,unixepoch()-2*86400),
               (2,1,0,'shared.png',0,3,2,unixepoch()-2*86400),
               (3,1,-1,'recent.png',0,4,3,unixepoch());
-            INSERT INTO photo_data(node,uploaded,taken,camera,width,height)
-              VALUES(1,0,'','',1,1),(3,0,'','',1,1);
-            INSERT INTO photo_analysis VALUES(1,'scenes','[]','');
+            INSERT INTO photo_data(node,uploaded) VALUES(1,0),(3,0);
             INSERT INTO objects VALUES('still','hash',1),('movie','hash2',2);
             INSERT INTO versions VALUES(1,1,'still',1,0),(2,1,'movie',2,0),(3,2,'still',1,0),(4,3,'still',1,0);
+            INSERT INTO photo_analysis VALUES(1,'scenes','[]','');
             INSERT INTO live_pairs VALUES(1,2,'movie.mov');
             INSERT INTO recycle_items VALUES(1),(2),(3);")?;
         // No backing files are needed. GC sees an isolated, empty directory.
@@ -327,7 +389,8 @@ mod tests {
         assert_eq!(count("objects")?, 1);
         assert_eq!(count("live_pairs")?, 0);
         assert_eq!(count("photo_data")?, 1);
-        assert_eq!(count("photo_analysis")?, 0);
+        assert_eq!(count("photo_analysis")?, 1);
+        assert_eq!(count("media_sources")?, 1);
         assert_eq!(count("recycle_items")?, 2);
         c.execute_batch(
             "UPDATE nodes SET trashed_at=0;

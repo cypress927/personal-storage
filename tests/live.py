@@ -37,7 +37,7 @@ def check_streams(api, photo):
 
 def check_exports(api, photo):
     items = api.selection(photo)
-    expected = {f"照片空间/{photo}/旅行.png": IMAGE, f"照片空间/{photo}/旅行.MOV": MOVIE}
+    expected = {f"媒体空间/{photo}/旅行.png": IMAGE, f"媒体空间/{photo}/旅行.MOV": MOVIE}
     with zipfile.ZipFile(io.BytesIO(api.request("/api/export", items))) as archive:
         assert len(archive.namelist()) == 2
         for path, content in expected.items():

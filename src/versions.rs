@@ -40,7 +40,7 @@ fn preview(c: &Connection, uid: i64, v: &Value) -> Result<Value> {
         [num(v, "id")],
         |r| r.get::<_, bool>(0),
     )? {
-        return err("照片空间没有可清理的历史版本");
+        return err("媒体空间没有可清理的历史版本");
     }
     let Some(amount) = v["amount"].as_i64() else {
         return err("请填写整数");
@@ -85,7 +85,7 @@ pub fn command(c: &Connection, uid: i64, a: &str, v: &Value) -> Result<Value> {
             if c.query_row("SELECT parent=-1 FROM nodes WHERE id=?", [node], |r| {
                 r.get::<_, bool>(0)
             })? {
-                return err("照片空间不支持替换或删除版本");
+                return err("媒体空间不支持替换或删除版本");
             }
             if !c.query_row(
                 "SELECT EXISTS(SELECT 1 FROM versions WHERE node=? AND id=?)",

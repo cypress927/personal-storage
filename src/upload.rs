@@ -152,7 +152,7 @@ fn delegate(c: &Connection, id: i64) -> Result<()> {
 
 fn directory(c: &Connection, uid: i64, mut parent: i64) -> Result<(String, i64)> {
     if parent == photos::LIBRARY {
-        return Ok(("照片库".to_string(), 0));
+        return Ok(("媒体库".to_string(), 0));
     }
     let mut parts = Vec::new();
     let mut parent_rev = 0;

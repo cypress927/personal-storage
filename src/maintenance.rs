@@ -117,6 +117,7 @@ pub fn consolidate(c: &Connection, root: &Path) -> Result<Value> {
                 if !upload::identical(source, file)? {
                     return err("发现摘要一致但字节不同的内容，已停止整理，所有引用保持不变");
                 }
+                crate::photos::merge_sources(c, id, &key)?;
                 c.execute(
                     "UPDATE versions SET object=? WHERE object=?",
                     params![&*id, key],

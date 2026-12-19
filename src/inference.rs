@@ -82,6 +82,24 @@ fn launch(pack: &str, memory: i64) -> Result<Worker> {
     })
 }
 pub fn predict(root: &Path, kind: &str, object: &str, query: &str, memory: i64) -> Result<Value> {
+    run(
+        root,
+        kind,
+        json!({"kind":kind,"object":object,"query":query}),
+        memory,
+    )
+}
+
+// Send only paths relative to the private work area. Requests from the HTTP
+// API never control this field, including for text embeddings.
+pub(crate) fn frame(root: &Path, kind: &str, path: &Path, memory: i64) -> Result<Value> {
+    let relative = path
+        .strip_prefix(root.join("maintenance"))
+        .map_err(|_| error("抽帧目录异常"))?;
+    run(root, kind, json!({"kind":kind,"frame":relative}), memory)
+}
+
+fn run(root: &Path, kind: &str, data: Value, memory: i64) -> Result<Value> {
     let pack = pack(kind);
     if pack != "ocr" {
         models::model_dir(root, pack)?;
@@ -95,7 +113,6 @@ pub fn predict(root: &Path, kind: &str, object: &str, query: &str, memory: i64) 
         *guard = Some(launch(pack, memory)?);
     }
     let w = guard.as_mut().unwrap();
-    let data = json!({"kind":kind,"object":object,"query":query});
     let reply = match writeln!(w.process.stdin.as_mut().unwrap(), "{data}") {
         Ok(()) => w.replies.recv_timeout(Duration::from_secs(120)).ok(),
         Err(_) => None,
@@ -117,7 +134,19 @@ fn pixels(root: &Path, v: &mut Value, memory: i64) -> Result<Vec<u8>> {
     if kind == "text" {
         return Ok(vec![]);
     }
-    let path = upload::object_path(root, txt(v, "object"))?;
+    let path = if let Some(relative) = v["frame"].as_str() {
+        let path = Path::new(relative);
+        if !relative.starts_with("video-")
+            || !path
+                .components()
+                .all(|c| matches!(c, std::path::Component::Normal(_)))
+        {
+            return err("视频帧路径异常");
+        }
+        root.join("maintenance").join(path)
+    } else {
+        upload::object_path(root, txt(v, "object"))?
+    };
     let info = fs::symlink_metadata(&path)?;
     if !info.is_file() || (kind == "ocr" && info.len() > 32 * 1024 * 1024) {
         return err("无法读取图片，图片文字识别上限为 32 MiB");

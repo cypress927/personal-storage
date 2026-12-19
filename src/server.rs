@@ -142,6 +142,7 @@ fn snapshot(c: &Connection, root: &Path, h: &HeaderMap) -> Result<Value> {
     search::annotate(c, uid, &mut data)?;
     library::annotate(c, uid, &mut data)?;
     access::annotate(c, h, uid, &mut data)?;
+    data["mediaTools"] = json!({"video":crate::video::available(root,false),"speech":crate::video::available(root,true)});
     photos::annotate(c, uid, &mut data)?;
     background::annotate(c, uid, &mut data)?;
     live::annotate(c, uid, &mut data)?;

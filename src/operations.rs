@@ -309,10 +309,11 @@ fn inventory(c: &Connection) -> Result<Inventory> {
         "SELECT n.uid,n.id,json_array(n.parent,n.name,n.tags,n.fav,n.trash,n.current,o.hash,d.body,
          (SELECT json_array(p.edited_taken,p.edited_lat,p.edited_lng,p.edited_place,l.name,
            (SELECT json_group_array(json_array(a.id,a.name,a.position,a.cover) ORDER BY a.id)
-            FROM photo_members m JOIN photo_albums a ON m.album=a.id WHERE m.node=n.id),
-           (SELECT json_group_array(json_array(f.id,f.box,f.ignored,t.id,t.name,t.hidden,t.cover) ORDER BY f.id)
-            FROM photo_faces f LEFT JOIN photo_people t ON t.id=f.person WHERE f.node=n.id AND f.manual=1))
+            FROM photo_members m JOIN photo_albums a ON m.album=a.id WHERE m.node=n.id))
           FROM photo_data p LEFT JOIN live_pairs l ON l.photo=p.node WHERE p.node=n.id),
+         (SELECT json_group_array(json_array(f.id,f.time,f.box,f.ignored,t.id,t.name,t.hidden,t.cover) ORDER BY f.id)
+            FROM media_current mc JOIN photo_faces f ON mc.source=f.source LEFT JOIN photo_people t ON t.id=f.person
+            WHERE mc.node=n.id AND f.manual=1),
          (SELECT json_group_array(json_array(h.id,content.hash,h.created,m.note,m.keep) ORDER BY h.id)
           FROM versions h JOIN objects content ON content.id=h.object
           LEFT JOIN version_notes m ON m.version=h.id WHERE h.node=n.id))

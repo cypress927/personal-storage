@@ -23,7 +23,7 @@ fn format_name(name: &str) -> String {
 pub fn check_rename(old: &str, new: &str) -> Result<()> {
     check_name(new)?;
     if format_name(old) != format_name(new) {
-        return err("照片改名时需保留原有图片格式");
+        return err("媒体改名时需保留原有文件格式");
     }
     Ok(())
 }
@@ -65,7 +65,7 @@ fn coordinates(exif: &exif::Exif) -> Option<(f64, f64)> {
     (lat.abs() <= 90. && lng.abs() <= 180.).then_some((lat, lng))
 }
 
-pub(super) fn valid_date(date: &str) -> bool {
+pub(crate) fn valid_date(date: &str) -> bool {
     if !date.is_ascii()
         || date.len() != 16
         || &date[4..5] != "-"
@@ -165,17 +165,19 @@ fn heif_size(data: &[u8]) -> Option<(u32, u32)> {
 
 // Parse at most the first 2 MiB of the immutable image. No pixel decode or
 // model inference runs in the writer transaction.
-fn inspect(c: &Connection, root: &Path, uid: i64, node: i64) -> Result<Metadata> {
-    let (key, name): (String, String) = c.query_row(
-        "SELECT v.object,n.name FROM nodes n JOIN versions v ON n.current=v.id AND n.id=v.node
-        WHERE n.uid=? AND n.id=? AND n.parent=-1 AND n.folder=0 AND n.trash IS NULL",
-        params![uid, node],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )?;
-    inspect_file(root, &key, &name)
+impl Metadata {
+    fn properties(&self) -> Value {
+        json!({"taken":self.taken,"camera":self.camera,"width":self.width,"height":self.height})
+    }
 }
-pub(crate) fn gps(root: &Path, key: &str, name: &str) -> Result<Value> {
-    Ok(json!(inspect_file(root, key, name)?.gps))
+
+pub(crate) fn properties(root: &Path, key: &str, name: &str, kind: &str) -> Result<Value> {
+    let m = inspect_file(root, key, name)?;
+    Ok(if kind == "geo" {
+        json!(m.gps)
+    } else {
+        m.properties()
+    })
 }
 fn inspect_file(root: &Path, key: &str, name: &str) -> Result<Metadata> {
     let path = upload::object_path(root, key)?;
@@ -234,16 +236,50 @@ fn inspect_file(root: &Path, key: &str, name: &str) -> Result<Metadata> {
 }
 
 pub fn attach(c: &Connection, root: &Path, uid: i64, node: i64) -> Result<()> {
-    let m = inspect(c, root, uid, node)?;
-    c.execute(
-        "INSERT INTO photo_data(node,uploaded,taken,camera,width,height) VALUES(?,?,?,?,?,?)",
-        params![node, now(), m.taken, m.camera, m.width, m.height],
+    let (source, key, name): (i64, String, String) = c.query_row(
+        "SELECT m.source,m.object,n.name FROM media_current m JOIN nodes n ON n.id=m.node
+        WHERE m.uid=? AND m.node=? AND n.parent=-1 AND n.folder=0 AND n.trash IS NULL",
+        params![uid, node],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
-    if super::settings(c)?["geo"] == true && !background::paused(c, uid, "geo")? {
-        c.execute(
-            "INSERT INTO photo_analysis(node,kind,result,error) VALUES(?,'geo',?,'')",
-            params![node, json!(m.gps).to_string()],
-        )?;
+    if crate::video::is_video(&name) {
+        check_movie(&upload::object_path(root, &key)?, &name)?;
+    } else {
+        // Reuse the header parsed for validation when these indexes are enabled.
+        let m = inspect_file(root, &key, &name)?;
+        let cfg = super::settings(c)?;
+        for (kind, value) in [("geo", json!(m.gps)), ("meta", m.properties())] {
+            if cfg[kind] == true && !background::paused(c, uid, kind)? {
+                c.execute("INSERT OR IGNORE INTO photo_analysis(source,kind,result,error) VALUES(?,?,?,'')",
+                 params![source,kind,value.to_string()])?;
+            }
+        }
+    }
+    c.execute(
+        "INSERT INTO photo_data(node,uploaded) VALUES(?,?)",
+        params![node, now()],
+    )?;
+    Ok(())
+}
+
+// Check the container without running an external process in the save transaction.
+fn check_movie(path: &Path, name: &str) -> Result<()> {
+    if !fs::symlink_metadata(path)?.is_file() {
+        return err("视频原件不可用");
+    }
+    let mut header = Vec::new();
+    fs::File::open(path)?.take(4096).read_to_end(&mut header)?;
+    let valid = match format_name(name).as_str() {
+        "avi" => header.starts_with(b"RIFF") && header.get(8..12) == Some(b"AVI "),
+        "mkv" | "webm" => {
+            header.starts_with(b"\x1a\x45\xdf\xa3")
+                && (header.windows(4).any(|b| b == b"webm")
+                    || header.windows(8).any(|b| b == b"matroska"))
+        }
+        _ => crate::live::movie(path)?,
+    };
+    if !valid {
+        return err("视频容器不可读或与扩展名不符，请核对原件或改存到文件空间");
     }
     Ok(())
 }

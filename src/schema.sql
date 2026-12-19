@@ -174,9 +174,6 @@ END;
 CREATE TRIGGER expire_old_task AFTER UPDATE OF current ON nodes
  WHEN OLD.current IS NOT NEW.current
  BEGIN DELETE FROM index_tasks WHERE version=OLD.current; END;
-CREATE TRIGGER expire_photo_task AFTER UPDATE OF parent ON nodes
- WHEN OLD.parent=-1 AND NEW.parent<>-1
- BEGIN DELETE FROM index_tasks WHERE version=OLD.current AND category NOT IN ('documents','ocr'); END;
 
 -- A small transactional outbox. No mutation path, including scheduled work,
 -- needs to know whether an indexer or a browser happens to be running.

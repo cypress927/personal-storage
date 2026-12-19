@@ -94,7 +94,7 @@ class Client:
         end = time.monotonic() + 25
         while time.monotonic() < end:
             node = self.node(nid)
-            state = node["photo"]["index"][photo] if photo else node["index"]
+            state = (node.get("photo") or node["media"])["index"][photo] if photo else node["index"]
             if state == "ready":
                 return node
             assert state == "pending", node

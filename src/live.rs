@@ -22,12 +22,12 @@ struct PartInfo {
 fn task(c: &Connection, uid: i64, v: &Value) -> Result<PartInfo> {
     c.query_row("SELECT id,name,object,size FROM uploads WHERE uid=? AND id=? AND rev=? AND status='ready' AND parent=-1 AND coalesce(target,0)=0",
         params![uid,num(v,"id"),num(v,"rev")], |r|Ok(PartInfo{id:r.get(0)?,name:r.get(1)?,object:r.get(2)?,size:r.get(3)?}))
-        .optional()?.ok_or_else(||Error(StatusCode::CONFLICT,"请选择两份已校验且尚未保存的照片空间任务".into()))
+        .optional()?.ok_or_else(||Error(StatusCode::CONFLICT,"请选择两份已校验且尚未保存的媒体空间任务".into()))
 }
 
 // Walk bounded ISO BMFF headers only. Large mdat payloads aren't read while
 // publishing. The video track must actually declare a video handler.
-fn movie(path: &Path) -> Result<bool> {
+pub(crate) fn movie(path: &Path) -> Result<bool> {
     if !fs::symlink_metadata(path)?.is_file() {
         return Ok(false);
     }
@@ -81,6 +81,7 @@ pub fn pair(c: &Connection, root: &Path, uid: i64, v: &Value) -> Result<Value> {
     let video = task(c, uid, &v["video"])?;
     if v["confirm"] != true
         || image.id == video.id
+        || crate::video::is_video(&image.name)
         || !matches!(
             video
                 .name
@@ -154,7 +155,9 @@ pub fn validate(c: &Connection) -> Result<()> {
         UNION ALL SELECT 1 FROM photo_people p JOIN nodes n ON p.cover=n.id WHERE p.uid<>n.uid
         UNION ALL SELECT 1 FROM nodes n LEFT JOIN photo_data d ON n.id=d.node WHERE (n.parent=-1)<>(d.node IS NOT NULL)
         UNION ALL SELECT 1 FROM photo_members m JOIN nodes n ON n.id=m.node JOIN photo_albums a ON a.id=m.album WHERE a.uid<>n.uid
-        UNION ALL SELECT 1 FROM photo_faces f JOIN nodes n ON n.id=f.node JOIN photo_people p ON p.id=f.person WHERE p.uid<>n.uid")?.exists([])?{
+        UNION ALL SELECT 1 FROM photo_faces f JOIN media_sources s ON s.id=f.source JOIN photo_people p ON p.id=f.person WHERE p.uid<>s.uid
+        UNION ALL SELECT 1 FROM versions v JOIN nodes n ON n.id=v.node LEFT JOIN media_sources s ON s.uid=n.uid AND s.object=v.object WHERE s.id IS NULL
+        UNION ALL SELECT 1 FROM media_sources s WHERE NOT EXISTS (SELECT 1 FROM versions v JOIN nodes n ON n.id=v.node WHERE v.object=s.object AND n.uid=s.uid)")?.exists([])?{
         return err("照片、相册、人物或实况视频的引用不一致");
     }
     Ok(())
@@ -172,16 +175,22 @@ pub async fn thumb(
 ) -> Result<Response> {
     let _permit = THUMBS.acquire().await.unwrap();
     blocking(app,move|app|{
-        let input={
+        let (path,video)={
             let c=app.db.lock().unwrap();
             let uid=user(&c,&h)?;
-            let key=c.query_row("SELECT v.object FROM nodes n JOIN versions v ON v.id=n.current AND v.node=n.id JOIN photo_settings s ON s.id=1 WHERE n.uid=? AND n.parent=-1 AND n.trash IS NULL AND n.current=? AND s.thumbs=1",
-                params![uid,q.version],|r|r.get::<_,String>(0)).optional()?;
-            let Some(key)=key else{return err("缩略图已关闭或照片不可用")};
+            let key=c.query_row("SELECT v.object,n.name FROM nodes n JOIN versions v ON v.id=n.current AND v.node=n.id JOIN photo_settings s ON s.id=1 WHERE n.uid=? AND n.trash IS NULL AND n.current=? AND s.thumbs=1",
+                params![uid,q.version],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).optional()?;
+            let Some((key,name))=key else{return err("缩略图已关闭或媒体不可用")};
+            if !photos::supported(&name){return err("该文件不支持缩略图")}
             let path=upload::object_path(&app.root,&key)?;
             if !fs::symlink_metadata(&path)?.is_file(){return err("原件不可用")}
-            fs::File::open(path)?
+            (path,crate::video::is_video(&name))
         };
+        if video {
+            let bytes=crate::video::poster(&app.root,&path)?;
+            return Ok(([(header::CONTENT_TYPE,"image/jpeg")],bytes).into_response())
+        }
+        let input=fs::File::open(path)?;
         let bad=|_:image::ImageError| Error(StatusCode::UNPROCESSABLE_ENTITY,"此照片无法生成缩略图，请查看原图".into());
         use image::ImageDecoder;
         let mut reader=image::ImageReader::new(std::io::BufReader::new(input)).with_guessed_format()?;

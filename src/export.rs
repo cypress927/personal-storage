@@ -161,7 +161,7 @@ fn paths(nodes: &HashMap<i64, Node>) -> Result<Vec<(String, i64)>> {
     for (&id, node) in nodes.iter().filter(|(_, n)| n.included) {
         if node.parent == -1 {
             component(&node.name)?;
-            names.push((format!("照片空间/{id}/{}", node.name), id));
+            names.push((format!("媒体空间/{id}/{}", node.name), id));
             continue;
         }
         let mut parts = Vec::new();
@@ -264,7 +264,7 @@ fn write_archive(
             write_object(
                 &mut zip,
                 root,
-                &format!("照片空间/{id}/{file}"),
+                &format!("媒体空间/{id}/{file}"),
                 movie,
                 cancel,
                 &mut buf,

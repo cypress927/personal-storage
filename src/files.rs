@@ -361,7 +361,7 @@ pub fn photo_transfer(c: &Connection, root: &Path, uid: i64, v: &Value) -> Resul
             || !seen.insert(n.id)
             || (parent == photos::LIBRARY) == (n.parent == photos::LIBRARY)
         {
-            return err("所选图片已经变化、重复或不属于源空间，请重新选择");
+            return err("所选媒体已经变化、重复或不属于源空间，请重新选择");
         }
         let name = item["name"].as_str().unwrap_or(&n.name);
         check_name(name)?;
@@ -381,11 +381,11 @@ pub fn photo_transfer(c: &Connection, root: &Path, uid: i64, v: &Value) -> Resul
                 |r| r.get::<_, bool>(0),
             )?
         {
-            return err("此文件含历史版本，不能直接移入照片库。可以复制当前版本");
+            return err("此文件含历史版本，不能直接移入媒体库。可以复制当前版本");
         }
         let id = if moving {
             if n.parent == photos::LIBRARY {
-                photos::detach(c, uid, n.id)?;
+                photos::detach(c, n.id)?;
             }
             c.execute(
                 "UPDATE nodes SET parent=?,name=?,modified=?,rev=rev+1 WHERE id=?",
@@ -428,7 +428,7 @@ fn relocate(c: &Connection, uid: i64, a: &str, v: &Value, n: &Node) -> Result<Va
     };
     if n.parent == photos::LIBRARY {
         if !matches!(a, "rename" | "restore") || parent != photos::LIBRARY {
-            return err("照片只能在照片库内恢复或重命名。跨空间请使用复制或移动到文件空间");
+            return err("媒体只能在媒体库内恢复或重命名。跨空间请使用复制或移动到文件空间");
         }
         photos::check_rename(&n.name, name)?;
     } else {
@@ -600,7 +600,7 @@ pub fn command(c: &Connection, uid: i64, a: &str, v: &Value) -> Result<Value> {
             // Versions cascade. Object reclamation must still check all other
             // versions and uploads, including references from other accounts.
             if n.parent == photos::LIBRARY {
-                photos::detach(c, uid, id)?;
+                photos::detach(c, id)?;
             }
             c.execute(
                 "DELETE FROM uploads WHERE uid=?1 AND status='saved' AND node IN

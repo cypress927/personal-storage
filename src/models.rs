@@ -157,7 +157,7 @@ pub(crate) fn model_dir(root: &Path, pack: &str) -> Result<PathBuf> {
     for r in MANIFEST.iter().filter(|r| r.pack == pack) {
         if !valid(&dir, r, false)? {
             return err(&format!(
-                "模型缺少或损坏，请在管理员 → 照片索引下载或修复 {}",
+                "模型缺少或损坏，请在管理员 → 媒体索引下载或修复 {}",
                 r.name
             ));
         }

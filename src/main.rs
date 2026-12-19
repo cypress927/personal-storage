@@ -29,6 +29,7 @@ mod settings;
 mod shares;
 mod upload;
 mod versions;
+mod video;
 use crate::core::{check_name, err, now, Db, Error, Result};
 use axum::http::StatusCode;
 use rusqlite::Connection;
@@ -170,6 +171,7 @@ async fn start(args: &[String]) -> Result<()> {
     };
     let c = database::open(&root)?;
     export::cleanup(&root)?;
+    video::cleanup(&root)?;
     access::close(&c)?;
     upload::recover(&c, &root)?;
     background::rescan(&c)?;

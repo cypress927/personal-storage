@@ -5,14 +5,13 @@ use crate::accounts::{is_admin, require_admin, user};
 use crate::core::{err, now, num, txt, Error, Result};
 use crate::server::writable;
 use crate::settings::setting;
-use crate::{blocking, documents, inference, models, photos, search, settings, upload, App};
+use crate::{blocking, documents, inference, models, photos, search, settings, upload, video, App};
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use std::fs;
-use std::path::Path;
 use std::time::Duration;
 fn text(kind: &str) -> bool {
     matches!(kind, "ocr" | "documents")
@@ -128,28 +127,33 @@ fn enabled(c: &Connection) -> Result<Value> {
     Ok(cfg)
 }
 
+// A category depends on the source type, never on the containing space.
+fn format_for(name: &str, kind: &str) -> Option<String> {
+    if text(kind) {
+        let fmt = search::format(name);
+        return (!fmt.is_empty() && (kind == "ocr") == (fmt == "ocr")).then_some(fmt);
+    }
+    (if kind == "speech" {
+        video::is_video(name)
+    } else {
+        photos::supported(name)
+    })
+    .then(|| kind.to_owned())
+}
+
 // A rebuild has its own ticket. Existing values remain searchable until the
 // replacement commits. Trashed sources wait for restore, even across restarts.
 pub fn rebuild(c: &Connection, cat: &str) -> Result<i64> {
     let mut q =
-        c.prepare("SELECT current,name,parent FROM nodes WHERE folder=0 AND current IS NOT NULL")?;
+        c.prepare("SELECT current,name FROM nodes WHERE folder=0 AND current IS NOT NULL")?;
     let mut rows = q.query([])?;
     let mut insert=c.prepare("INSERT OR REPLACE INTO index_tasks(version,category,format,rebuild,ticket) VALUES(?,?,?,1,lower(hex(randomblob(16))))")?;
     let mut total = 0;
     while let Some(r) = rows.next()? {
-        let fmt = search::format(&r.get::<_, String>(1)?);
-        if if text(cat) {
-            fmt.is_empty() || (cat == "ocr") != (fmt == "ocr")
-        } else {
-            r.get::<_, i64>(2)? != -1
-        } {
+        let Some(fmt) = format_for(&r.get::<_, String>(1)?, cat) else {
             continue;
-        }
-        insert.execute(params![
-            r.get::<_, i64>(0)?,
-            cat,
-            if text(cat) { fmt.as_str() } else { cat }
-        ])?;
+        };
+        insert.execute(params![r.get::<_, i64>(0)?, cat, fmt])?;
         total += 1;
     }
     Ok(total)
@@ -165,42 +169,44 @@ pub fn reuse_after_merge(c: &Connection) -> Result<()> {
           (SELECT 1 FROM ocr_layout l WHERE l.uid=i.uid AND l.object=i.object)))",
         [],
     )?;
+    c.execute(
+        "DELETE FROM index_tasks AS t WHERE t.rebuild=0 AND EXISTS(
+        SELECT 1 FROM media_current m JOIN photo_analysis a ON m.source=a.source
+        WHERE m.version=t.version AND a.kind=t.category AND a.error='')",
+        [],
+    )?;
     Ok(())
 }
 fn discover(c: &Connection, cfg: &Value) -> Result<bool> {
-    let mut read=c.prepare("SELECT n.id,n.current,n.name,n.parent,n.uid,v.object FROM index_dirty d JOIN nodes n ON n.id=d.node JOIN versions v ON v.id=n.current LIMIT 128")?;
+    let mut read=c.prepare("SELECT n.id,n.current,n.name,m.source,n.uid,m.object FROM index_dirty d JOIN nodes n ON n.id=d.node JOIN media_current m ON m.node=n.id LIMIT 128")?;
     let mut items = read.query([])?;
     let mut create=c.prepare("INSERT OR IGNORE INTO index_tasks(version,category,format,ticket) VALUES(?,?,?,lower(hex(randomblob(16))))")?;
     let mut content=c.prepare("SELECT EXISTS(SELECT 1 FROM content_index i WHERE uid=? AND object=? AND kind=? AND error=''
         AND (kind<>'ocr' OR EXISTS(SELECT 1 FROM ocr_layout l WHERE l.uid=i.uid AND l.object=i.object)))")?;
-    let mut expire = c.prepare(
-        "DELETE FROM index_tasks WHERE version=? AND category IN ('documents','ocr')
-        AND (format<>? OR (rebuild=0 AND ?))",
-    )?;
+    let mut expire=c.prepare("DELETE FROM index_tasks WHERE version=? AND category=? AND (format IS NOT ? OR (rebuild=0 AND ?))")?;
     let mut photo = c.prepare(
-        "SELECT EXISTS(SELECT 1 FROM photo_analysis WHERE node=? AND kind=? AND error='')",
+        "SELECT EXISTS(SELECT 1 FROM photo_analysis WHERE source=? AND kind=? AND error='')",
     )?;
     let mut processed = vec![];
     while let Some(row) = items.next()? {
         let id = row.get::<_, i64>(0)?;
         let ver = row.get::<_, i64>(1)?;
-        let fmt = search::format(&row.get::<_, String>(2)?);
-        let cat = if fmt == "ocr" { "ocr" } else { "documents" };
-        let ready = !fmt.is_empty()
-            && content.query_row(
-                params![row.get::<_, i64>(4)?, row.get::<_, String>(5)?, fmt],
-                |r| r.get::<_, bool>(0),
-            )?;
-        // A rename keeps a request unless it changes the extractor.
-        expire.execute(params![ver, fmt, ready])?;
-        if !fmt.is_empty() && cfg[cat] == true && !ready {
-            create.execute(params![ver, cat, fmt])?;
-        }
-        if row.get::<_, i64>(3)? == -1 {
-            for k in photos::KINDS {
-                if cfg[k] == true && !photo.query_row(params![id, k], |r| r.get::<_, bool>(0))? {
-                    create.execute(params![ver, k, k])?;
-                }
+        let name = row.get::<_, String>(2)?;
+        let source = row.get::<_, i64>(3)?;
+        for cat in ["ocr", "documents"].into_iter().chain(photos::KINDS) {
+            let fmt = format_for(&name, cat);
+            let ready = match &fmt {
+                None => false,
+                Some(f) if text(cat) => content.query_row(
+                    params![row.get::<_, i64>(4)?, row.get::<_, String>(5)?, f],
+                    |r| r.get::<_, bool>(0),
+                )?,
+                Some(_) => photo.query_row(params![source, cat], |r| r.get::<_, bool>(0))?,
+            };
+            // A rename keeps a request unless it changes the extractor.
+            expire.execute(params![ver, cat, fmt, ready])?;
+            if fmt.is_some() && cfg[cat] == true && !ready {
+                create.execute(params![ver, cat, fmt])?;
             }
         }
         processed.push(id);
@@ -265,15 +271,53 @@ fn next(c: &Connection, cfg: &Value, categories: &[&str]) -> Result<Option<Work>
 impl Work {
     fn current(&self, c: &Connection) -> Result<bool> {
         let cfg = enabled(c)?;
-        if cfg[&self.kind] != true || epoch(&cfg, &self.kind) != self.epoch {
+        if cfg[&self.kind] != true
+            || epoch(&cfg, &self.kind) != self.epoch
+            || paused(c, self.uid, &self.kind)?
+        {
             return Ok(false);
         }
         Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM index_tasks t JOIN versions v ON t.version=v.id JOIN nodes n ON v.node=n.id AND n.current=v.id JOIN users u ON n.uid=u.id
     WHERE t.ticket=? AND t.version=? AND n.id=? AND n.uid=? AND v.object=? AND n.name=? AND n.trash IS NULL AND NOT u.disabled)",params![self.ticket,self.version,self.id,self.uid,self.object,self.name],|r|r.get(0))?)
     }
-    fn compute(&self, root: &Path, memory: i64) -> Result<Value> {
-        match self.kind.as_str() {
-            "geo" => photos::gps(root, &self.object, &self.name),
+    fn compute(&self, app: &App, memory: i64) -> Result<Value> {
+        let root = &app.root;
+        let kind = self.kind.as_str();
+        if video::is_video(&self.name) {
+            let path = upload::object_path(root, &self.object)?;
+            return match kind {
+                "meta" => video::metadata(root, &path),
+                "geo" => {
+                    let m = video::metadata(root, &path)?;
+                    Ok(if m["lat"].is_number() && m["lng"].is_number() {
+                        json!([m["lat"], m["lng"]])
+                    } else {
+                        Value::Null
+                    })
+                }
+                "speech" => {
+                    video::transcribe(root, &path, || self.current(&app.db.lock().unwrap()))
+                }
+                _ => {
+                    let mut samples = Vec::new();
+                    video::frames(root, &path, |time, image| {
+                        if !self.current(&app.db.lock().unwrap())? {
+                            return err("索引任务已变更");
+                        }
+                        let result = inference::frame(root, kind, image, memory)?;
+                        samples.push(json!({"time":time,"result":result}));
+                        Ok(())
+                    })?;
+                    if kind == "ocr" {
+                        search::video_text(samples)
+                    } else {
+                        Ok(json!({"frames":samples}))
+                    }
+                }
+            };
+        }
+        match kind {
+            "geo" | "meta" => photos::properties(root, &self.object, &self.name, kind),
             "documents" => {
                 let path = upload::object_path(root, &self.object)?;
                 if !fs::symlink_metadata(&path)?.is_file() {
@@ -303,16 +347,24 @@ impl Work {
                     params![self.uid, self.object, value.to_string()],
                 )?;
             }
-            // One immutable object can have multiple current filenames.
-            c.execute("DELETE FROM index_tasks WHERE category=? AND format=? AND version IN (SELECT v.id FROM versions v JOIN nodes n ON v.node=n.id WHERE n.uid=? AND v.object=?)",params![kind,self.fmt,self.uid,self.object])?;
         } else {
-            photos::publish(c, self.uid, self.id, kind, value, self.rebuild)?;
-            c.execute("DELETE FROM index_tasks WHERE ticket=?", [&self.ticket])?;
+            let source = c.query_row(
+                "SELECT source FROM media_current WHERE version=?",
+                [self.version],
+                |r| r.get::<_, i64>(0),
+            )?;
+            photos::publish(c, self.uid, source, kind, value, self.rebuild)?;
         }
+        // Multiple version tickets can share one successful publication.
+        c.execute(
+            "DELETE FROM index_tasks WHERE category=? AND format=? AND version IN
+            (SELECT version FROM media_current WHERE uid=? AND object=?)",
+            params![kind, self.fmt, self.uid, self.object],
+        )?;
         bump(c, self.uid)
     }
     fn run(&self, app: &App, limits: &Value) -> Result<()> {
-        let result = self.compute(&app.root, num(limits, "memory"));
+        let result = self.compute(app, num(limits, "memory"));
         let mut c = app.db.lock().unwrap();
         if !self.current(&c)? {
             return Ok(());
@@ -330,11 +382,11 @@ impl Work {
                 -1
             };
             c.execute(
-                "UPDATE index_tasks SET issue=?,attempts=attempts+1,again=? WHERE ticket=?",
+                "UPDATE index_tasks SET issue=?,attempts=attempts+1,again=? WHERE category=? AND format=? AND version IN (SELECT version FROM media_current WHERE uid=? AND object=?)",
                 params![
                     e.1.chars().take(240).collect::<String>(),
                     again,
-                    self.ticket
+                    self.kind,self.fmt,self.uid,self.object
                 ],
             )?;
             bump(&c, self.uid)?;
@@ -362,9 +414,10 @@ fn plan(app: &App) -> Result<(Vec<Work>, Value, bool)> {
     {
         kinds.extend(["scenes", "semantic"])
     }
+    kinds.push("speech");
     let c = app.db.lock().unwrap();
     let mut work = Vec::new();
-    if let Some(item) = next(&c, &cfg, &["documents", "geo"])? {
+    if let Some(item) = next(&c, &cfg, &["documents", "meta", "geo"])? {
         work.push(item)
     }
     if work.len() < num(&limits, "workers") as usize {
@@ -453,9 +506,14 @@ pub fn annotate(c: &Connection, uid: i64, data: &mut Value) -> Result<()> {
             n["index"] = "failed".into();
             n["indexError"] = issue["error"].clone()
         }
-        if !text(k) && n["photo"]["index"][k] == "pending" {
-            n["photo"]["index"][k] = "error".into();
-            n["photo"]["errors"][k] = issue["error"].clone()
+        let media = if n["photo"].is_object() {
+            "photo"
+        } else {
+            "media"
+        };
+        if !text(k) && n[media]["index"][k] == "pending" {
+            n[media]["index"][k] = "error".into();
+            n[media]["errors"][k] = issue["error"].clone()
         }
     }
     data["background"] = status;

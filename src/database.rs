@@ -25,6 +25,14 @@ fn configure(db: &Connection) -> Result<()> {
     // the worker. No schema object or trigger depends on this local function.
     use rusqlite::functions::FunctionFlags;
     db.create_scalar_function(
+        "is_image",
+        1,
+        FunctionFlags::SQLITE_UTF8
+            | FunctionFlags::SQLITE_DETERMINISTIC
+            | FunctionFlags::SQLITE_DIRECTONLY,
+        |ctx| Ok(crate::photos::image(&ctx.get::<String>(0)?)),
+    )?;
+    db.create_scalar_function(
         "index_format",
         1,
         FunctionFlags::SQLITE_UTF8

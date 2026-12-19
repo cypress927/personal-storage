@@ -110,7 +110,7 @@ def check(binary):
         api.edit("photoMeta", b, lat=21, lng=120, place="手动地点")
         api.action("photoSettings", geo=False, epoch=epoch())
         assert api.node(a)["photo"]["lat"] is None and api.node(b)["photo"]["lat"] == 21
-        assert api.state()["photoStats"]["geo"]["count"] == 3
+        assert api.state()["photoStats"]["geo"]["count"] == 2
         api.action("photoRebuild", kind="geo", confirm=True, epoch=epoch(), expected=409)
         api.action("photoClear", kind="geo", confirm=True, epoch=epoch())
         assert [r["action"] for r in api.state()["admin"]["logs"][:2]] == ["photoClear","photoSettings"]
@@ -130,12 +130,13 @@ def check(binary):
         # files are deliberately absent. Real inference is covered by vision.cjs.
         uid=api.state()["user"]["id"]
         with sqlite3.connect(binary.parent/"data/state/drive.sqlite3") as db:
-            db.execute("INSERT INTO photo_analysis VALUES(?,?,?,?)",(a,"scenes",json.dumps(["海边","天空"]),""))
-            db.execute("INSERT INTO photo_analysis VALUES(?,?,?,?)",(a,"semantic",json.dumps([1]+[0]*511),""))
+            source, = db.execute("SELECT source FROM media_current WHERE node=?", (a,)).fetchone()
+            assert (source,) == db.execute("SELECT source FROM media_current WHERE node=?", (b,)).fetchone()
+            db.execute("INSERT INTO photo_analysis VALUES(?,?,?,?)",(source,"scenes",json.dumps(["海边","天空"]),""))
+            db.execute("INSERT INTO photo_analysis VALUES(?,?,?,?)",(source,"semantic",json.dumps([1]+[0]*511),""))
             person=db.execute("INSERT INTO photo_people(uid,name) VALUES(?,?)",(uid,"未命名人物 1")).lastrowid
-            for node in [a,b]:
-                db.execute("INSERT INTO photo_analysis VALUES(?,?,?,?)",(node,"faces","null",""))
-                db.execute("INSERT INTO photo_faces(node,person,box) VALUES(?,?,?)",(node,person,"[0.1,0.2,0.4,0.4]"))
+            db.execute("INSERT INTO photo_analysis VALUES(?,?,?,?)",(source,"faces","null",""))
+            db.execute("INSERT INTO photo_faces(source,person,box) VALUES(?,?,?)",(source,person,"[0.1,0.2,0.4,0.4]"))
         db.close()
         person = api.node(a)["photo"]["people"][0]
         assert api.node(b)["photo"]["people"] == [person] and not other.state()["people"]
@@ -144,6 +145,7 @@ def check(binary):
         api.edit("photoFace", b, face=fid, ignore=True)
         assert not api.node(b)["photo"]["people"]
         split = api.edit("photoFace", b, face=fid, name="小林")["person"]
+        assert api.node(a)["photo"]["people"] == [split]
         people = {p["id"]: p["rev"] for p in api.state()["people"]}
         api.action("photoPerson", id=person, rev=people[person], merge=split, mergeRev=people[split])
         assert api.node(b)["photo"]["people"] == [person]
@@ -157,7 +159,7 @@ def check(binary):
         assert not api.state()["photoRule"]["enabled"]
         assert api.node(b)["photo"]["albums"] == [album]
         assert api.node(b)["photo"]["people"] == [person]
-        assert api.state()["photoStats"]["faces"]["count"] == 2
+        assert api.state()["photoStats"]["faces"]["count"] == 1
         api.action("photoClear", kind="faces", confirm=True, epoch=epoch())
         assert api.node(b)["photo"]["people"] == [person]
         api.action("photoSettings", faces=True, scenes=True, semantic=True, epoch=epoch())
@@ -189,14 +191,15 @@ def check(binary):
         file = api.node(a)
         assert file["space"] == "files" and "photo" not in file
         assert file["description"] == "保留的描述" and file["fav"] and file["tags"] == "假日"
-        assert not api.state()["photoStats"]["semantic"]["count"]
+        assert api.state()["photoStats"]["semantic"]["count"] == 1
+        assert file["media"]["people"] == [person] and len(file["media"]["semantic"]) == 512
         api.edit("photoMeta", a, taken=None, expected=409)
         transfer(api, -1, a, move=True)
         metadata = api.node(a)["photo"]
-        assert not metadata["people"] and not metadata["albums"] and not metadata["takenManual"]
-        assert metadata["taken"] == "2025-06-23T04:05" and metadata["semantic"] is None
+        assert metadata["people"] == [person] and not metadata["albums"] and not metadata["takenManual"]
+        assert metadata["taken"] == "2025-06-23T04:05" and len(metadata["semantic"]) == 512
         assert api.state()["user"]["used"] == before
-        print("通过：目标修订校验、转出后专属信息清除、重新转入只按原件读取、通用信息保留")
+        print("通过：目标修订校验、转出后相册和条目修改清除、人物和分析结果跨空间复用")
 
 
 if __name__ == "__main__":

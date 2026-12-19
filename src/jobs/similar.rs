@@ -45,7 +45,7 @@ pub(super) fn start(c: &Connection, uid: i64, v: &Value) -> Result<Value> {
     let total = c.execute(
         "INSERT INTO file_job_items(job,node,version)
         SELECT ?,id,current FROM nodes WHERE uid=? AND trash IS NULL AND current IS NOT NULL
-        AND (parent=-1 OR (NOT ? AND index_format(name)='ocr')) ORDER BY id",
+        AND is_image(name) AND (parent=-1 OR NOT ?) ORDER BY id",
         params![job, uid, photos],
     )?;
     if total == 0 {
@@ -66,7 +66,7 @@ const CURRENT: &str = "
     JOIN file_job_items f ON f.job=j.id
     JOIN nodes n ON n.uid=j.uid AND n.id=f.node AND n.current=f.version
     JOIN versions v ON v.id=f.version AND v.node=n.id
-    WHERE j.kind='similar' AND n.trash IS NULL AND (n.parent=-1 OR (NOT j.photos AND index_format(n.name)='ocr'))";
+    WHERE j.kind='similar' AND n.trash IS NULL AND is_image(n.name) AND (n.parent=-1 OR NOT j.photos)";
 
 pub(super) fn retry(c: &Connection, id: i64) -> Result<()> {
     let failed = c.execute(
