@@ -104,13 +104,13 @@ impl<'a> Work<'a> {
             return err("视频原件或临时目录不可用，请检查本机存储");
         }
         let dir = root.join("maintenance").join(format!("video-{}", token()));
-        let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
         {
             use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
+            fs::DirBuilder::new().mode(0o700).create(&dir)?;
         }
-        builder.create(&dir)?;
+        #[cfg(not(unix))]
+        fs::create_dir(&dir)?;
         Ok(Self { root, source, dir })
     }
 

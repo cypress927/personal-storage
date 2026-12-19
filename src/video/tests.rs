@@ -249,6 +249,29 @@ fn real_visual_scan_matches_displayed_frame_at_boundaries_and_drops_all_temps() 
 }
 
 #[test]
+fn analysis_directories_are_private_and_cleaned_independently() -> Result<()> {
+    let app = Instance::new(".work/tmp");
+    let path = app.0.join("objects/test");
+    fs::write(&path, b"video")?;
+    let first = Work::new(&app.0, &path)?;
+    let second = Work::new(&app.0, &path)?;
+    assert_ne!(first.dir, second.dir);
+    assert_eq!(
+        first.dir.parent(),
+        Some(app.0.join("maintenance").as_path())
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(first.dir.metadata()?.permissions().mode() & 0o077, 0);
+    }
+    let dir = first.dir.clone();
+    drop(first);
+    assert!(!dir.exists() && second.dir.is_dir());
+    Ok(())
+}
+
+#[test]
 fn missing_tools_non_objects_and_failed_cleanup_have_closed_boundaries() {
     let app = Instance::new(".work/tmp");
     let root = &app.0;
