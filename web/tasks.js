@@ -34,7 +34,7 @@ const TaskCenter = {
        <div class="actions">
         <template v-if="t.status==='ready'">
          <button class="btn primary" @click="d.open('saveUpload',t)">处理保存</button>
-         <button v-if="t.parent===-1" @click="d.pickLive(t)">添加实况照片</button>
+         <button v-if="d.canPairLive(t)" @click="d.pickLive(t)">添加实况照片</button>
          <a class="btn" :href="'/api/download?upload='+t.id" @click="d.feedback('已请求下载',t.name)">下载</a>
         </template>
         <button v-if="t.status==='waiting'" class="btn primary" :disabled="d.pendingAction('retryUpload',t.id)" @click="d.retryUpload(t)">重试申请空间</button>

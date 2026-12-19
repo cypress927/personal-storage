@@ -3,7 +3,7 @@
 // One list drives the sidebar, phone navigation, headings and history.
 const destinations = [
   ['内容', [
-    ['files','Folder','我的文件'], ['photos','Image','照片空间'],
+    ['files','Folder','我的文件'], ['photos','Image','媒体空间'],
     ['recent','Clock','最近使用'], ['favorites','Star','收藏']
   ]],
   ['整理', [
@@ -64,7 +64,7 @@ const NavigationMixin = {
           }
         }
       }
-      for(const [part,title] of [['rules','文件空间自动清理规则'],['rules','照片空间自动清理规则'],
+      for(const [part,title] of [['rules','文件空间自动清理规则'],['rules','媒体空间自动清理规则'],
         ['analysis','按目录分析'],['trend','记录每日用量'],['trend','清空容量趋势']])add('空间',title,part);
       for(const title of ['常用位置','保存的视图'])add('整理与查找',title,'places');
       if(this.user.admin)for(const [section,fields] of Object.entries(window.adminDestinations)){

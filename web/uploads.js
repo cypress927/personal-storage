@@ -153,7 +153,7 @@ const UploadsMixin = (() => {
         if (this.mode || document.querySelector('dialog[open]')) return;
         if (this.page === 'photos') this.addPhotos([...e.dataTransfer.files]);
         else if (this.page === 'files') this.$refs.intake.drop(e.dataTransfer);
-        else if (e.dataTransfer.files.length) this.error = '未上传。请先打开目标文件夹或照片空间，再拖入文件。';
+        else if (e.dataTransfer.files.length) this.error = '未上传。请先打开目标文件夹或媒体空间，再拖入文件。';
       },
 
       clearQueue() {

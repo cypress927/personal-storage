@@ -144,7 +144,7 @@
 
   const initial = () => ({
     mode:'',file:null,kind:'',text:'',error:'',note:'',busy:false,filter:'',
-    hit:null,matchIndex:0,matchHidden:false,page:1,pages:0,pageStarts:[],locationError:'',
+    hit:null,playedHit:false,matchIndex:0,matchHidden:false,page:1,pages:0,pageStarts:[],locationError:'',
     subtitle:'',subtitleName:'',entries:[],entryCount:0,previewIssue:null,recording:null,
     requestedParts:new Set(),originalRequested:false,
     personal:false,extras:false,versions:'current',split:0,items:[],archive:null,
@@ -321,10 +321,24 @@
         })
       },
       setPage(n){this.page=Math.max(1,Math.min(this.pages||1000000,Math.trunc(Number(n))||1))},
+      manageMedia(faces){
+        const file=this.file;
+        this.close();
+        this.drive.manageMedia(file,faces);
+      },
+      locateVideo(step=0){
+        const el=this.$refs.media,times=this.activeHit?.times;
+        if(!el||!times?.length||!el.readyState)return;
+        this.matchIndex=(this.matchIndex+step+times.length)%times.length;
+        const time=times[this.matchIndex];
+        el.currentTime=Math.min(time,el.duration);
+        this.note='已定位到 '+this.drive.mediaTime(time,true)+'。';
+      },
       mediaReady(e){
         const el=e.target;
         if(el!==this.$refs.media)return;
         this.busy=false;
+        if(this.activeHit?.times.length){this.locateVideo();return}
         const pos=this.drive.prefs.positions?.[this.file.current];
         if (this.drive.prefs.playback && Number.isFinite(pos) && pos>0 && pos<el.duration-2) {
           el.currentTime=pos;
@@ -339,6 +353,8 @@
       savePosition(){
         const el=this.$refs.media;
         if(!el||this.recording!==null||!this.drive.prefs.playback||!el.readyState||!Number.isFinite(el.duration))return;
+        // Merely inspecting a search result should not erase the resume point.
+        if(this.hit?.times.length&&!this.playedHit)return;
         const version=this.file.current;
         const position=el.currentTime>=1&&el.currentTime<el.duration-2?Math.floor(el.currentTime):0;
         this.drive.savePrefs({positions:(previous={})=>{
@@ -496,6 +512,10 @@
     </header>
     <section class="portable-content">
       <div v-if="mode==='preview'" class="portable-view">
+        <div v-if="file.media||file.photo" class="actions">
+          <button @click="manageMedia(false)">媒体详情</button>
+          <button @click="manageMedia(true)">标记与纠正人物</button>
+        </div>
         <template v-if="activeHit&&!busy&&!previewIssue&&['pdf','text'].includes(kind)">
           <match-controls v-if="offsets.length" :count="offsets.length/2" :index="matchIndex"
             :hidden="matchHidden" :locate="hitPage?'定位至第 '+hitPage+' 页':'定位正文'"
@@ -518,7 +538,13 @@
           <iframe v-else :src="src+'#page='+page" :key="page" title="PDF 预览"></iframe>
         </template>
         <template v-else-if="kind==='video'||kind==='audio'">
-          <component :is="kind" ref="media" :src="src" controls preload="metadata" @loadedmetadata="mediaReady" @error="mediaError">
+          <div class="actions" v-if="activeHit?.times.length">
+            <button v-if="activeHit.times.length>1" :disabled="busy||!!previewIssue" @click="locateVideo(-1)">上一处</button>
+            <button :disabled="busy||!!previewIssue" @click="locateVideo()">定位至 {{drive.mediaTime(activeHit.times[matchIndex],true)}}</button>
+            <span role="status">{{matchIndex+1}} / {{activeHit.times.length}}</span>
+            <button v-if="activeHit.times.length>1" :disabled="busy||!!previewIssue" @click="locateVideo(1)">下一处</button>
+          </div>
+          <component :is="kind" ref="media" @play="playedHit=true" :src="src" controls preload="metadata" @loadedmetadata="mediaReady" @error="mediaError">
             <track v-if="subtitle" :key="subtitle" kind="subtitles" srclang="zh" label="本地字幕" :src="subtitle" default @load="$event.target.track.mode='showing'" @error.stop="error='无法解析字幕，请选择其他文件。'">
           </component>
           <p v-if="busy" role="status" class="actions"><span class="wait-icon" aria-hidden="true"></span>正在读取{{kind==='video'?'视频':'音频'}}…</p>

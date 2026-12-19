@@ -1,4 +1,4 @@
-# Personal Storage · 个人网盘 0.7.0
+# Personal Storage · 个人网盘 0.8.0
 
 **简体中文** · [English](README.en.md)
 

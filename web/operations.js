@@ -8,7 +8,7 @@ window.OperationsPanel = {
   data(){
     return {
       kinds:this.$options.kinds, modes:this.$options.modes, titles:window.jobLabels,
-      metrics:{folders:'文件夹',files:'当前文件',trash:'回收站文件',versions:'全部版本',ready:'待保存上传',accounts:'账号',index:'文字索引条目',photos:'照片（含回收）',live:'实况视频',albums:'相册',photoIndex:'照片分析条目',bytes:'内容占用'},
+      metrics:{folders:'文件夹',files:'当前文件',trash:'回收站文件',versions:'全部版本',ready:'待保存上传',accounts:'账号',index:'文字索引条目',photos:'媒体（含回收）',live:'实况视频',albums:'相册',photoIndex:'媒体分析条目',bytes:'内容占用'},
       action:'',draft:{}, name:this.initialName||'', other:'', busy:false, error:'', status:'', reportKind:''
     }
   },

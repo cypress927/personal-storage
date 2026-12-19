@@ -364,7 +364,7 @@ pub fn photo_transfer(c: &Connection, root: &Path, uid: i64, v: &Value) -> Resul
             return err("所选媒体已经变化、重复或不属于源空间，请重新选择");
         }
         let name = item["name"].as_str().unwrap_or(&n.name);
-        check_name(name)?;
+        photos::check_rename(&n.name,name)?;
         if n.parent == photos::LIBRARY {
             if c.query_row(
                 "SELECT EXISTS(SELECT 1 FROM live_pairs WHERE photo=?)",

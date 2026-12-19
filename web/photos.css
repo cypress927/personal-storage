@@ -5,7 +5,7 @@
 .photo-heading h1 small{font-size:1rem;font-weight:450;margin-left:7px}
 .photo-heading .actions{max-width:100%;margin-left:auto;gap:8px}
 .photo-page{container:photo-page / inline-size}
-.photo-page button,.ph-dialog button,.photo-heading button{white-space:normal;overflow-wrap:anywhere}
+.photo-page :is(button,summary,h2),.ph-dialog button,.photo-heading button{white-space:normal;overflow-wrap:anywhere;max-width:100%}
 .photo-page .actions,.ph-dialog .actions{gap:7px}
 .ph-row,.ph-tabs{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;justify-content:space-between}
 .ph-row{margin:16px 0}
@@ -16,6 +16,7 @@
 .ph-tabs button:hover{background:var(--bg)}
 .ph-tabs [aria-pressed=true],.ph-tabs [aria-pressed=true]:hover{background:var(--mint);color:var(--deep);font-weight:650}
 .ph-controls .actions>*{padding:5px 10px;min-height:37px;font-size:.94rem}
+.ph-controls .actions,.ph-controls .actions select,.ph-row>.actions{min-width:0;max-width:100%}
 .ph-controls{margin-bottom:4px}
 .ph-time,.ph-time-options{margin-bottom:12px}
 .ph-time-options{padding:12px;background:white;border-radius:12px;border:1px solid var(--line)}
@@ -52,20 +53,31 @@
 .ph-image,.ph-cover{display:grid;place-items:center;position:relative;border-radius:10px;background:#e8eff0;color:#809296;aspect-ratio:4/3;width:100%;isolation:isolate}
 .ph-image>.icon,.ph-cover>.icon{width:36px;height:36px;stroke-width:1.5}
 :is(.ph-image,.ph-cover)>img{position:absolute;width:100%;height:100%;inset:0;object-fit:cover;border-radius:inherit}
-.ph-live{position:absolute;z-index:1;bottom:8px;left:8px;color:white;background:#162a36bc;border-radius:5px;padding:2px 7px}
+.ph-live{position:absolute;z-index:1;bottom:8px;left:8px;max-width:calc(100% - 16px);display:flex;align-items:center;gap:4px;line-height:1.4;color:white;background:#162a36d9;border-radius:5px;padding:2px 7px;font-variant-numeric:tabular-nums}
+.ph-live>.icon{width:1em;height:1em}
 .ph-people .ph-cover{border-radius:50%;width:72%;aspect-ratio:1;margin:14px auto 4px}
 .ph-people>article>button:first-child{align-items:center;text-align:center}
 .ph-people>article>.icon-btn{top:3px;right:3px}
 .ph-people>article b{max-width:100%}
+.ph-files{margin-block:12px;background:white;padding:10px 14px;border:1px solid var(--line);border-radius:12px;overflow-wrap:anywhere}
+.ph-files summary,.ph-dialog summary{font-weight:600;color:var(--deep);padding-block:6px;cursor:pointer}
+.ph-file{display:flex;gap:8px;align-items:center;flex-wrap:wrap;border-top:1px solid var(--line);padding-block:8px}
+.ph-file .ph-cover{width:min(100%,72px);padding:0}
+.ph-file .ph-cover+div{flex:1 1 12rem;min-width:0}
+.ph-file small{display:block}
+.ph-file .actions{min-width:0;max-width:100%}
 .ph-dialog{width:min(94vw,680px)}
 .ph-dialog.ph-preview{width:min(96vw,1140px)}
 .ph-dialog.ph-expanded{height:100vh;height:100dvh;width:100vw;max-height:100dvh;max-width:100%;border-radius:0;padding-bottom:var(--safe-bottom)}
 .ph-dialog form>*{flex:none;min-width:0}
 .ph-dialog .ph-body{display:flex;flex-direction:column;gap:16px;min-inline-size:0}
 .ph-dialog :is(.line-between,.actions,.ph-info) > *{min-width:0}
-.ph-dialog :is(p,strong,label,small,h3,.btn){overflow-wrap:anywhere;white-space:normal}
+.ph-dialog :is(p,strong,label,small,h3,.btn,details){overflow-wrap:anywhere;white-space:normal;min-width:0}
+.ph-dialog :is(label,select,input){min-width:0;max-width:100%}
 .ph-live-panel{--video-height:clamp(132px,45dvh,410px);display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
-.ph-live-panel video{width:100%;height:var(--video-height);border-radius:9px;background:#152930}
+.ph-review{position:relative;min-width:0}
+.ph-live-panel video{display:block;width:100%;height:var(--video-height);object-fit:contain;border-radius:9px;background:#152930}
+.ph-review svg{position:absolute;width:100%;height:100%;inset:0;pointer-events:none;fill:#00937e44;stroke:#00f8d6;stroke-width:2px}
 .ph-live-panel small{display:flex;align-items:center;gap:7px;min-height:1.6em}
 .ph-live-error{display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;min-height:calc(var(--video-height) + 32px);padding:12px;gap:12px;background:var(--bg);border-radius:9px}
 .ph-dialog :is(.ph-player,.match-zoom){justify-content:center;font-variant-numeric:tabular-nums}

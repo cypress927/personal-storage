@@ -35,7 +35,7 @@ const fileType = f => {
   const ext = f?.name.split('.').pop().toLowerCase();
   if(f?.folder)return 'folder';
   for(const [type, exts] of Object.entries({
-    image:['png','gif','webp','jpeg','jpg','bmp'], video:['mp4','webm'],audio:['mp3','wav','ogg'],
+    image:['png','gif','webp','jpeg','jpg','bmp','heic','heif'], video:['mp4','webm','mov','m4v','mkv','avi'],audio:['mp3','wav','ogg'],
     pdf:['pdf'],text:['txt','md','log','csv','json'],sheet:['xlsx','xls','ods'],
     archive:['zip','tar','rar','gz','7z']
   })) if(exts.includes(ext))return type;
@@ -63,7 +63,7 @@ const app=Vue.createApp({
       // descendant share a trash root, even when the content is deduplicated.
       const usage={
         files:{id:'files',title:'当前文件',size:0,rows:[]},
-        photos:{id:'photos',title:'照片空间',size:0,rows:[]},
+        photos:{id:'photos',title:'媒体空间',size:0,rows:[]},
         versions:{id:'versions',title:'历史版本',size:0,rows:[]},
         trash:{id:'trash',title:'回收站',size:0,rows:[]},
         uploads:{id:'uploads',title:'上传空间',size:this.user.reserved}
@@ -99,7 +99,7 @@ const app=Vue.createApp({
     enter(f){
       if(f.trash){this.selection=[f.id];this.mobileDetail=true;this.feedback('已打开回收项目详情',f.name);return}
       if(f.folder){this.rememberSearch();this.go('files',f.id);this.feedback('已打开文件夹',f.name)}
-      else if(f.photo){
+      else if(f.photo&&!f.photo.video){
         const hit=this.previewHit(f);
         if(this.$refs.photoPreview)this.$refs.photoPreview.beginView(f,false,hit);
         else{this.locate(f);this.$nextTick(()=>this.$refs.photos?.beginView(f,false,hit))}

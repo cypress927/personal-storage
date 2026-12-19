@@ -4,7 +4,7 @@ window.jobLabels={
   stop: '确认停机', deletePrevious: '删除旧实例副本', deleteUser: '删除账号',
   verifyObjects: '校验文件内容', consolidate: '整理已有重复内容', rebuildIndex:'重建文字索引', clearIndex:'清除文字索引',
   siteIndexPause:'调整全站索引暂停状态', siteIndexRetry:'重试全站索引失败项', indexLimits:'保存索引资源设置',
-  photoSettings:'更新照片索引设置', photoClear:'清除照片索引', photoRebuild:'重建照片索引',
+  photoSettings:'更新媒体索引设置', photoClear:'清除媒体索引', photoRebuild:'重建媒体索引',
   opsScheduledBackup:'计划备份',opsScheduledScan:'定期巡检',opsSchedule:'保存计划',opsRunScan:'增量校验',opsRunBackup:'执行计划备份',opsCompare:'备份差异检查',opsRehearse:'恢复演练',opsUpgradeCheck:'升级检查',opsHealth:'下载健康报告',localAccess:'更改访问范围'
 };
 // The same names identify settings in search, the editor and the review.
@@ -16,7 +16,7 @@ const siteSettingGroups = {
   ],
   '内容搜索': [
     {key:'documents', title:'文档内容搜索', tip:'提取文档正文。关闭后暂停提取和匹配，保留已有索引。'},
-    {key:'ocr', title:'图片文字搜索', tip:'在本机识别简体中文和英文。关闭后暂停识别和匹配，保留已有索引。'}
+    {key:'ocr', title:'图片与视频文字搜索', tip:'在本机识别图片及视频采样画面中的简体中文和英文。视频需要本机解码工具。关闭后暂停识别和匹配，保留已有索引。'}
   ],
   '保留期限': [
     {key:'resumeHours', title:'保留上传断点', unit:'小时', max:720, tip:'仅影响新上传，已有任务的期限不变。'},
@@ -26,7 +26,7 @@ const siteSettingGroups = {
 const siteFields = Object.values(siteSettingGroups).flat()
 const adminGroups = {
   '站点': ['概览', '系统设置', '账号与配额', '管理记录'],
-  '检索分析': ['后台索引', '照片索引'],
+  '检索分析': ['后台索引', '媒体索引'],
   '存储恢复': ['存储维护', '备份与迁移', '外部备份', '维护计划']
 }
 const transferTabs = {
@@ -433,12 +433,12 @@ window.AdminPanel = {
         <details class="panel card">
           <summary data-setting="离线重置站点设置">离线重置站点设置</summary>
           <p>如果无法在网页恢复设置，请在本机停机后，从程序目录运行 <code>./cloud-drive --reset-settings</code>，核对范围后输入 <code>RESET SETTINGS</code>。</p>
-          <p>系统设置、照片分析开关和索引资源恢复默认值，全站后台索引暂停。登录后到「后台索引」核对并继续。</p>
+          <p>系统设置、媒体分析开关和索引资源恢复默认值，全站后台索引暂停。登录后到「后台索引」核对并继续。</p>
           <p>保留账号、文件、备份、模型、已有索引、个人设置和暂停状态。自动清理规则与维护计划仍按原设置执行。</p>
         </details>
       </div>
 
-      <photo-settings v-else-if="section==='照片索引'" :state="state" :run="run" :refresh="refresh" @settings="openSetting"></photo-settings>
+      <photo-settings v-else-if="section==='媒体索引'" :state="state" :run="run" :refresh="refresh" @settings="openSetting"></photo-settings>
       <section v-else-if="section==='账号与配额'" class="panel card stack">
         <div class="line-between"><h2>账号与配额</h2><button class="btn primary" :disabled="stopping" @click="open('addUser')">添加账号</button></div>
         <div class="admin-table" data-setting="编辑账号">
@@ -525,8 +525,8 @@ window.AdminPanel = {
             <p class="muted">本机磁盘可用 {{admin.diskFree===null?'未知':bytes(admin.diskFree)}}，内容文件 {{bytes(admin.objects)}}。还需数据库副本和打包空间。</p>
             <details>
               <summary>备份范围与保留规则</summary>
-              <p>包含站点设置、账号、文件、历史版本、照片和实况视频、相册、人物、回收站及已上传待保存内容。文档正文、图片文字和照片分析索引随原件一起备份，包括关闭后保留的结果。</p>
-              <p>未传完的分片、分享链接、登录会话和操作记录不进入备份。照片分析模型需另外安装。</p>
+              <p>包含站点设置、账号、文件、历史版本、照片、视频和实况照片、相册、人物、回收站及已上传待保存内容。文档正文、图片文字和媒体分析索引随原件一起备份，包括关闭后保留的结果。</p>
+              <p>未传完的分片、分享链接、登录会话和操作记录不进入备份。媒体分析模型需另外安装。</p>
               <p>手动备份独立保留。成功执行计划备份后，按保留上限清理超出的旧计划副本。</p>
               <button class="link" @click="go('维护计划',null,'计划备份')">管理计划备份</button>
             </details>
@@ -552,7 +552,7 @@ window.AdminPanel = {
           @selected="backupName=$event" @restore="restoreSteps"></operations-panel>
         <section v-else-if="transfer==='恢复'" class="panel card stack">
           <h2>从备份恢复整站</h2>
-          <p>恢复后直接复用已有文字与照片索引，搜索开关保持备份时的状态。缺少的索引会在功能开启、后台任务继续后补建。</p>
+          <p>恢复后直接复用已有文字与媒体索引，搜索开关保持备份时的状态。缺少的索引会在功能开启、后台任务继续后补建。</p>
           <div class="notice">恢复将用备份时的内容替换当前站点，所有会话和分享链接失效。旧数据会保留在 <code>data/maintenance/</code>，请为两份数据留出空间。</div>
           <ol class="admin-steps">
             <li><h3>确认备份文件</h3><p>先备份当前站点。将可信的备份包放在 <code>data/backups/</code>，记下完整文件名。只支持当前数据库结构。</p>
@@ -576,8 +576,9 @@ window.AdminPanel = {
             <div class="admin-tree">
               <strong>运行目录</strong>
               <div class="line-between"><code>cloud-drive</code><span>单文件程序</span></div>
-              <div class="line-between"><code>data/</code><span>设置、账号、文件、照片、索引、任务及备份</span></div>
-              <div class="line-between"><code>models/</code><span>可选照片模型，需单独复制或重新安装</span></div>
+              <div class="line-between"><code>data/</code><span>设置、账号、文件、媒体、索引、任务及备份</span></div>
+              <div class="line-between"><code>helpers/</code><span>可选视频解码和语音工具，需单独复制或重新安装</span></div>
+              <div class="line-between"><code>models/</code><span>可选媒体模型，需单独复制或重新安装</span></div>
             </div>
             <h2>迁移步骤</h2>
             <ol class="admin-steps">
@@ -666,7 +667,7 @@ window.AdminPanel = {
           <p v-else-if="modal==='verifyObjects'">逐个读取已入库的内容，核对文件长度和 SHA-256 摘要。校验期间其他操作可能需要等待，文件不会改变。</p>
           <p v-else-if="modal==='consolidate'">逐字节核对重复内容，完全相同才共用一份磁盘存储。所有文件名、版本、链接和个人配额保持不变。整理期间其他操作可能需要等待。</p>
           <p v-else-if="modal==='maintenance'">将检查数据库和内容文件大小，并清理过期的未完成上传。过期分片清理后无法续传，已上传待保存内容不会被删除。</p>
-          <p v-else-if="modal==='backup'">将备份所有账号及文件，包括照片、相册、人物、文字与照片索引、历史版本、回收站及已上传待保存内容。备份期间部分操作可能需要等待。</p>
+          <p v-else-if="modal==='backup'">将备份所有账号及文件，包括照片、视频、相册、人物、文字与媒体索引、历史版本、回收站及已上传待保存内容。备份期间部分操作可能需要等待。</p>
           <template v-else-if="modal==='stop'">
             <div class="notice">所有账号将暂时无法访问云盘。请先告知其他用户，确认传输任务的状态。</div>
             <p>已保存的文件及已上传待保存内容将留在本机。服务停止后，需要在本机重新启动程序。</p>

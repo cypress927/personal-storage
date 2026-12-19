@@ -2,12 +2,12 @@
 (() => {
   'use strict';
   const fields = {
-    space:'所属空间',state:'数据状态',any:'任意文本', name:'名称', description:'描述', tags:'标签', content:'文件内容',
+    space:'所属空间',state:'数据状态',any:'任意文本', name:'名称', description:'描述', tags:'标签', content:'文件内容',visual:'画面文字',speech:'视频语音',
     type:'文件类别', size:'文件大小', modified:'修改日期', favorite:'收藏状态', path:'所在路径', shared:'分享状态',
     album:'相册名称',person:'人物',place:'地点',scene:'场景与物体',semantic:'语义搜索',camera:'拍摄设备',taken:'拍摄日期',live:'实况照片'
   };
   const choices = {
-    space:{files:'文件空间',photos:'照片空间'},
+    space:{files:'文件空间',photos:'媒体空间'},
     state:{active:'正常',trash:'回收站'},
     live:{true:'实况照片',false:'静态照片'},
     type:{folder:'文件夹', document:'文档', image:'图片', audio:'音频', video:'视频', archive:'压缩包', other:'其他'},
@@ -198,7 +198,7 @@
           <span class="badge">{{total}} / 24 条条件</span>
           <button type="button" class="icon-btn" aria-label="关闭" @click="$emit('cancel')"><ic n="X"></ic></button>
         </div>
-        <p class="muted">可按所属空间和数据状态组合筛选。人物、相册与语义仅匹配照片。添加数据状态条件会同时查询正常和回收项。</p>
+        <p class="muted">可按所属空间和数据状态组合筛选。两个空间均可查人物、画面文字和视频语音。相册仅匹配媒体库。视频条件匹配同一文件，可能出现在不同时刻。添加数据状态条件会同时查询正常和回收项。</p>
         <div class="filter-scroll">
           <filter-group :group="tree" :depth="1" :total="total" :attempted="attempted"></filter-group>
         </div>

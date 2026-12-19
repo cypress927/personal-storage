@@ -41,7 +41,7 @@ module.exports=async({page,btn,nav,dialog,url})=>{
   await page.getByLabel("全选",{exact:true}).check();
   await row(photo.id).press("Enter");
   await dialog.getByRole("img",{name,exact:true}).waitFor();
-  assert(await btn("下张",dialog).isDisabled());
+  assert(await btn("下一项",dialog).isDisabled());
   await submit("关闭");
   assert.equal(await result.count(),2);
   assert(await page.getByLabel("全选",{exact:true}).isChecked());
@@ -57,7 +57,7 @@ module.exports=async({page,btn,nav,dialog,url})=>{
   assert.equal(await scope.getByLabel("所属空间").inputValue(),"photos");
   await btn("退出搜索").click();
 
-  await nav("照片空间");
+  await nav("媒体空间");
   await search.fill("西湖");
   await result.locator(".excerpt mark",{hasText:"西湖"}).first().waitFor();
   assert.equal(await scope.getByLabel("所属空间").inputValue(),"photos");
@@ -84,23 +84,23 @@ module.exports=async({page,btn,nav,dialog,url})=>{
   assert.equal(await btn("移动",toolbar).count(),0);
   await btn("移入回收站",toolbar).click();
   await submit("移入回收站");
-  await nav("照片空间");
-  await btn("照片空间回收站").click();
+  await nav("媒体空间");
+  await btn("媒体空间回收站").click();
   await row(photo.id).waitFor();
   assert.equal(await row(file.id).count(),0);
   await search.fill(name);
   await result.filter({hasText:name}).waitFor();
   assert.equal(await scope.getByLabel("数据状态").inputValue(),"trash");
-  assert.equal(await btn("清空照片空间回收站").count(),0);
+  assert.equal(await btn("清空媒体空间回收站").count(),0);
   await btn("退出搜索").click();
-  await btn("清空照片空间回收站").click();
+  await btn("清空媒体空间回收站").click();
   assert.equal(await dialog.locator(".chosen li").count(),1);
   const late=(await state()).nodes.find(n=>n.name===first);
   const change=await page.request.post(url+"/api/action",{headers:{"X-Drive":"1"},
     data:{action:"trash",id:late.id,rev:late.rev,key:randomUUID()}});
   assert(change.ok());
   await page.setViewportSize({width:320,height:240});
-  await submit("清空照片空间回收站");
+  await submit("清空媒体空间回收站");
   await row(late.id).waitFor();
   const nodes=(await state()).nodes;
   assert(!nodes.some(n=>n.id===photo.id));

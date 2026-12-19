@@ -132,6 +132,9 @@ class RepositoryTests(unittest.TestCase):
             ("13", ["1", "1", "1"], ["test", "--all"]),
             ("13", ["2", "2", "1"], ["test", "--all", "--ui", "--offline"]),
             ("13", ["0"], []),
+            ("15", ["1", "2", "0"], []),
+            ("15", ["1", "1", "1", "1"], ["media", "--directory", str(self.repo.DIST)]),
+            ("15", ["2", "2", "2", "1"], ["media", "--directory", str(self.repo.ROOT), "--speech", "--install"]),
             ("14", ["0"], []),
             ("14", ["1", "1"], ["helper", "--directory", str(self.repo.DIST)]),
             ("14", ["2", "2"], ["helper", "--directory", str(self.repo.ROOT), "--install"]),
@@ -457,8 +460,9 @@ class RepositoryTests(unittest.TestCase):
                 self.assertEqual([cmd[-1] for cmd in commands if cmd[:2] == [sys.executable, "-B"]],
                                  [f"tests/{name}.py" for name in (
                                      "repo_check", "smoke", "library", "collections_check", "photos",
-                                     "live", "ops", "jobs", "background", "models_check", "remote_files", "remote_site")])
+                                     "live", "media_sources", "video", "ops", "jobs", "background", "models_check", "remote_files", "remote_site")])
                 self.assertEqual(["node", "tests/ui.cjs"] in commands, "--ui" in options)
+                self.assertEqual(["node", "tests/media_ui.cjs"] in commands, "--ui" in options)
 
     def test_incremental_test_rejects_profile_linked_to_dist(self):
         self.protected.append(write(self.output))
@@ -497,7 +501,7 @@ class RepositoryTests(unittest.TestCase):
                 self.assertIn("tests/ops.py", commands[-1])
                 self.assertFalse(self.output.exists())
             else:
-                self.assertIn("tests/ui.cjs", commands[-1])
+                self.assertEqual(commands[-2:], [["node", "tests/ui.cjs"], ["node", "tests/media_ui.cjs"]])
                 self.assertEqual(self.output.read_bytes(), b"release")
 
     def test_nested_data_aborts_before_any_removal(self):

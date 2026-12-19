@@ -1,4 +1,4 @@
-# Personal Storage · 0.7.0
+# Personal Storage · 0.8.0
 
 [简体中文](README.md) · **English**
 

@@ -90,9 +90,9 @@ module.exports=async({page,btn,nav,shot,dialog,url})=>{
   const requests=[];
   page.on("request",r=>{if(r.url()===url+"/api/index")requests.push(r.url())});
   const switchOCR=async enabled=>{
-    await input("图片文字搜索");
-    await page.locator(".settings-matches button",{hasText:"图片文字搜索"}).click();
-    const setting=page.locator(".admin-setting",{hasText:"图片文字搜索"}).locator("input");
+    await input("图片与视频文字搜索");
+    await page.locator(".settings-matches button",{hasText:"图片与视频文字搜索"}).click();
+    const setting=page.locator(".admin-setting",{hasText:"图片与视频文字搜索"}).locator("input");
     await setting.setChecked(enabled);
     await btn("保存系统设置").click();
     await btn("保存系统设置",dialog).click();

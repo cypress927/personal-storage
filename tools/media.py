@@ -1,0 +1,190 @@
+#!/usr/bin/env python3
+"""Install a pinned portable FFmpeg pair, or build an optional local speech helper."""
+import argparse
+import os
+from pathlib import Path
+import platform
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+from urllib.parse import urlsplit
+from urllib.request import build_opener, HTTPRedirectHandler
+from zipfile import BadZipFile, ZipFile
+
+sys.dont_write_bytecode = True
+from rclone import ROOT, digest, regular, verify
+
+
+VERSION = "8.1.3-2"
+WHISPER = "1.9.6"
+SOURCE_URL = f"https://codeload.github.com/ggml-org/whisper.cpp/tar.gz/refs/tags/v{WHISPER}"
+SOURCE_SHA = "7ab15dc88022d2425ad94dcffd8abbf1b6d7018089b4e48d6b40780738e0b445"
+MODEL_URL = ("https://huggingface.co/ggerganov/whisper.cpp/resolve/"
+             "5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base.bin")
+MODEL_SHA = "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe"
+# SHA-256 of portable archives from the published GitHub release asset digests.
+RELEASE = f"https://github.com/jellyfin/jellyfin-ffmpeg/releases/download/v{VERSION}"
+ARCHIVES = {
+    "linux64": "1df84d04c4322902dba81c290508cdf3d89524d210b9fe03154bea6c4e3bfbb6",
+    "linuxarm64": "6522585818059cc886363fb1dee86ac9b8579fec3b914337fb92974ef9eb9884",
+    "mac64": "d394180f1155f84857544a48a99869f5741ccc50c5a1f73d2797429a2b326448",
+    "macarm64": "d898cc819e7c4e9219d6410ddbdaada0838f14bec6ff89e283639915394cb43f",
+    "win64": "b65dd5011a80b5abec08bd559489cf188217238c8e38b5bf553504c974f5694d",
+    "winarm64": "e1e0373cb989440590ce2d124f40988e3165ed338971ae14a97476cd61284785",
+}
+
+
+def package():
+    system = {"Darwin": "mac", "Windows": "win", "Linux": "linux"}.get(platform.system(), "")
+    cpu = platform.machine().lower()
+    arch = {"arm64": "arm64", "aarch64": "arm64", "amd64": "64", "x86_64": "64"}.get(cpu, "")
+    if system + arch not in ARCHIVES:
+        raise ValueError("此平台请自行准备带 fd 协议的 FFmpeg 和 FFprobe")
+    suffix = "clang-gpl.zip" if system == "win" else "gpl.tar.xz"
+    filename = f"jellyfin-ffmpeg_{VERSION}_portable_{system}{arch}-{suffix}"
+    return filename, ARCHIVES[system + arch]
+
+
+class ReleaseRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        dest = urlsplit(newurl)
+        allowed = ("release-assets.githubusercontent.com", "cas-bridge.xethub.hf.co",
+                   "us.aws.cdn.hf.co", "cdn-lfs.huggingface.co", "huggingface.co")
+        if dest.scheme != "https" or dest.netloc not in allowed:
+            raise ValueError("下载地址异常，已停止安装")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def fetch(target, url, expected, local):
+    if local:
+        if not regular(local):
+            raise ValueError(f"找不到指定文件 {local}")
+        stream = local.open("rb")
+    else:
+        print(f"正在获取 {url}", flush=True)
+        stream = build_opener(ReleaseRedirect()).open(url, timeout=90)
+    with stream, target.open("xb") as dst:
+        if digest(stream, dst) != expected:
+            raise ValueError(f"{target.name} 的 SHA-256 不匹配，原工具未更改")
+
+
+def compile_speech(staged, exe, args):
+    cmake = shutil.which("cmake")
+    if not cmake:
+        raise ValueError("构建 whisper-cli 需要本机 CMake 和 C++ 编译器，详见 docs/视频分析工具.md")
+    archive = staged / "whisper.tar.gz"
+    fetch(archive, SOURCE_URL, SOURCE_SHA, args.from_archive)
+    fetch(staged / "ggml-base.bin", MODEL_URL, MODEL_SHA, args.from_model)
+    source = staged / f"whisper.cpp-{WHISPER}"
+    with tarfile.open(archive) as bundle:
+        for member in bundle:
+            if not member.isfile():
+                continue
+            path = staged / member.name
+            if source not in path.parents or ".." in path.parts:
+                raise ValueError("源码包路径异常")
+            path.parent.mkdir(exist_ok=True, parents=True)
+            with bundle.extractfile(member) as src, path.open("xb") as dst:
+                shutil.copyfileobj(src, dst)
+    # Keep generated files, compiler caches and git discovery inside staging.
+    env = os.environ.copy()
+    for key in ("GIT_CEILING_DIRECTORIES", "CLANG_MODULE_CACHE_PATH", "XDG_CACHE_HOME",
+                "HOME", "TMPDIR", "TMP", "TEMP"):
+        env[key] = str(staged)
+    build = staged / "build"
+    subprocess.run([cmake, "-S", source, "-B", build, "-DCMAKE_BUILD_TYPE=Release",
+                    "-DBUILD_SHARED_LIBS=OFF", "-DGGML_NATIVE=OFF", "-DGGML_CCACHE=OFF",
+                    "-DGGML_METAL=OFF", "-DGGML_OPENMP=OFF", "-DWHISPER_BUILD_TESTS=OFF",
+                    "-DWHISPER_BUILD_SERVER=OFF"], cwd=staged, env=env, check=True)
+    subprocess.run([cmake, "--build", build, "--config", "Release", "--parallel", "3",
+                    "--target", "whisper-cli"], cwd=staged, env=env, check=True)
+    binary = build / "bin" / "Release" / exe.name
+    if not binary.is_file():
+        binary = build / "bin" / exe.name
+    os.replace(binary, staged / exe.name)
+
+
+def extract_video(staged, pairs, args):
+    name, expected = package()
+    archive = staged / name
+    fetch(archive, f"{RELEASE}/{name}", expected, args.from_archive)
+    with (ZipFile(archive) if name.endswith(".zip") else tarfile.open(archive)) as bundle:
+        for exe, _ in pairs:
+            src = (bundle.open(exe.name) if isinstance(bundle, ZipFile)
+                   else bundle.extractfile(exe.name))
+            with src, (staged / exe.name).open("xb") as dst:
+                digest(src, dst)
+
+
+def install(base, args):
+    if ".." in base.parts:
+        raise ValueError("请指定不含上级跳转的程序目录")
+    for path in reversed([base, *base.parents]):
+        regular(path, True)
+    folder = base / "helpers"
+    regular(folder, True)
+    model = folder / "ggml-base.bin"
+    expected = SOURCE_SHA if args.speech else package()[1]
+    tools = ("whisper-cli",) if args.speech else ("ffmpeg", "ffprobe")
+    pairs = [(folder / (tool + (".exe" if os.name == "nt" else "")), folder / (tool + ".sha256"))
+             for tool in tools]
+    model_ok = not args.speech
+    if args.speech and regular(model):
+        with model.open("rb") as src:
+            model_ok = digest(src) == MODEL_SHA
+    if model_ok and all(verify(exe, record, expected) for exe, record in pairs):
+        return
+    if args.check:
+        raise ValueError("工具或模型缺失、版本不符或损坏，请去掉 --check 后重新安装")
+    if base != ROOT / "dist" and not regular(base, True):
+        raise ValueError("请指定已存在的网盘程序目录")
+    for exe, record in pairs:
+        regular(exe)
+        regular(record)
+    folder.mkdir(exist_ok=True, parents=True)
+    with tempfile.TemporaryDirectory(dir=folder, prefix=".media-") as scratch:
+        staged = Path(scratch)
+        if args.speech:
+            compile_speech(staged, pairs[0][0], args)
+        else:
+            extract_video(staged, pairs, args)
+        for exe, record in pairs:
+            (staged / exe.name).chmod(0o755)
+            with (staged / exe.name).open("rb") as src:
+                checksum = digest(src)
+            (staged / record.name).write_bytes(f"{expected} {checksum}\n".encode())
+        if args.speech:
+            os.replace(staged / model.name, model)
+        for exe, record in pairs:
+            os.replace(staged / exe.name, exe)
+            os.replace(staged / record.name, record)
+            if not verify(exe, record, expected):
+                raise ValueError("工具校验失败，请重新安装")
+
+
+def run():
+    parser = argparse.ArgumentParser(description="安装固定版本 FFmpeg、FFprobe，或单独构建语音工具并安装模型")
+    parser.add_argument("--directory", type=Path, default=ROOT / "dist", help="网盘程序所在目录，默认 dist")
+    choice = parser.add_mutually_exclusive_group()
+    choice.add_argument("--check", action="store_true", help="只校验，不下载、不修改")
+    choice.add_argument("--from-archive", type=Path, help="从已有的固定版本安装包离线安装")
+    parser.add_argument("--speech", action="store_true", help="仅处理 whisper-cli 与 ggml-base.bin，需要 CMake 与 C++ 编译器")
+    parser.add_argument("--from-model", type=Path, help="配合 --speech --from-archive 指定离线模型")
+    args = parser.parse_args()
+    if args.from_model and not args.speech:
+        parser.error("--from-model 需配合 --speech")
+    if args.speech and bool(args.from_model) != bool(args.from_archive):
+        parser.error("离线安装语音工具需要同时指定 --from-archive 和 --from-model")
+    base = args.directory.absolute()
+    install(base, args)
+    name = f"语音工具与模型 · {WHISPER}" if args.speech else f"视频工具 · {VERSION}"
+    print(f"校验通过 · {name} · {base / 'helpers'}")
+
+
+if __name__ == "__main__":
+    try:
+        run()
+    except (OSError, ValueError, KeyError, BadZipFile, tarfile.TarError, subprocess.CalledProcessError) as problem:
+        sys.exit(f"未完成，{problem}")

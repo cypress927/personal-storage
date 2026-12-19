@@ -82,7 +82,7 @@ const SelectionMixin = {
       return items.reverse();
     },
     pathOf(id) {
-      if (id === -1) return '照片空间';
+      if (id === -1) return '媒体空间';
       return ['我的文件', ...this.ancestors(id).map(f => f.name)].join(' / ');
     },
     subtree(f) {

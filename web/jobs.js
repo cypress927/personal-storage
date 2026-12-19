@@ -75,7 +75,7 @@
       },
       finished(){return ['done','stopped'].includes(this.job?.state)},
       images(){
-        return this.d.s.nodes.filter(f=>!f.folder&&!f.trash&&(f.photo||(!this.photos&&/\.(jpe?g|png|bmp|gif|webp)$/i.test(f.name))))
+        return this.d.s.nodes.filter(f=>!f.folder&&!f.trash&&(f.photo||!this.photos&&f.media)&&!(f.photo||f.media).video)
       },
       reports(){
         return this.groups.map(group=>group.map(([id,version])=>{
@@ -186,7 +186,7 @@
         <p v-if="!jobs.length&&!error" class="muted" role="status">{{loaded?'暂时没有批量操作或相似图片分析任务':'正在读取任务…'}}</p>
         <div v-for="j in jobs" :key="j.id" class="task-row">
           <div class="line-between">
-            <b>{{j.kind==='similar'?(j.photos?'照片空间':'全部空间')+' · 相似图片':d.labels[j.kind]}} · {{status(j)}}</b>
+            <b>{{j.kind==='similar'?(j.photos?'媒体空间':'全部空间')+' · 相似图片':d.labels[j.kind]}} · {{status(j)}}</b>
             <small>{{d.stamp(j.updated)}}</small>
           </div>
           <span>已完成 {{j.done}} / {{j.total}} 项 · 跳过 {{j.skipped}} 项</span>

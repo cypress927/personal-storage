@@ -30,7 +30,7 @@ const shot = async (name,source=page)=>{
   page.on("console",m=>{if(m.type()==="warning")console.log(m.text().slice(0,250))});
   const btn=(name,outer=page)=>outer.getByRole("button",{name,exact:true});
   // Pending tasks and expiring shares append a count to the accessible name.
-  // Anchor both ends so 空间 never matches 照片空间.
+  // Anchor both ends so 空间 never matches 媒体空间.
   const nav=name=>page.locator(".sidebar nav").getByRole("button",{
     name:new RegExp("^"+name+"(?:\\s*\\d+)?$")
   }).click();

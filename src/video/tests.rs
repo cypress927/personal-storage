@@ -12,6 +12,15 @@ impl Instance {
         fs::create_dir(root.join("maintenance")).unwrap();
         Self(root)
     }
+
+    fn ffmpeg(&self) -> std::process::Command {
+        let executable = if cfg!(windows) {
+            "ffmpeg.exe"
+        } else {
+            "ffmpeg"
+        };
+        std::process::Command::new(self.0.parent().unwrap().join("helpers").join(executable))
+    }
 }
 impl Drop for Instance {
     fn drop(&mut self) {
@@ -79,21 +88,12 @@ fn missing_tools_non_objects_and_failed_cleanup_have_closed_boundaries() {
 #[test]
 #[ignore = "Requires python3 -B tools/media.py --directory .work/media"]
 fn real_decoding_discards_frames_even_if_inference_fails() -> Result<()> {
-    use std::process::Command;
     let app = Instance::new(".work/media");
     let root = &app.0;
     assert!(available(root, false));
-    let exe = root
-        .parent()
-        .unwrap()
-        .join("helpers")
-        .join(if cfg!(windows) {
-            "ffmpeg.exe"
-        } else {
-            "ffmpeg"
-        });
     let path = root.join("objects/movie");
-    assert!(Command::new(exe)
+    assert!(app
+        .ffmpeg()
         .args([
             "-v",
             "error",
@@ -128,5 +128,43 @@ fn real_decoding_discards_frames_even_if_inference_fails() -> Result<()> {
     assert_eq!(fs::read_dir(root.join("maintenance"))?.count(), 0);
     fs::write(&path, "ffconcat version 1.0\nfile 'ignored.mp4'\n")?;
     assert!(metadata(root, &path).is_err());
+    Ok(())
+}
+
+#[test]
+#[ignore = "Requires video and speech tools plus the public sample in docs/视频分析工具.md"]
+fn real_speech_transcribes_and_cleans_up_after_cancellation() -> Result<()> {
+    let app = Instance::new(".work/media");
+    let root = &app.0;
+    assert!(available(root, true));
+    let path = root.join("objects/movie");
+    assert!(app
+        .ffmpeg()
+        .args([
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=d=11:s=320x180",
+            "-i"
+        ])
+        .arg(root.parent().unwrap().join("speech.wav"))
+        .args(["-c:v", "mpeg4", "-c:a", "aac", "-f", "mp4"])
+        .arg(&path)
+        .status()?
+        .success());
+    assert!(transcribe(root, &path, || Ok(false)).is_err());
+    assert_eq!(fs::read_dir(root.join("maintenance"))?.count(), 0);
+    let transcript = transcribe(root, &path, || Ok(true))?;
+    assert!(transcript.as_array().unwrap().iter().any(|v| v["time"]
+        .as_f64()
+        .is_some_and(|time| time >= 0.)
+        && v["text"]
+            .as_str()
+            .unwrap()
+            .to_lowercase()
+            .contains("country")));
+    assert_eq!(fs::read_dir(root.join("maintenance"))?.count(), 0);
     Ok(())
 }

@@ -1,9 +1,9 @@
 // This page observes durable jobs. Pausing a queue never changes which
 // indexes can be searched, and resuming a queue never clears narrower pauses.
 (() => {
-  const titles={documents:'文档正文',ocr:'图片文字',geo:'地理位置',faces:'人脸',scenes:'场景与物体',semantic:'语义搜索',similar:'相似图片'};
+  const titles={documents:'文档正文',ocr:'图片与视频文字',meta:'拍摄信息',speech:'视频语音',geo:'地理位置',faces:'人脸',scenes:'场景与物体',semantic:'语义搜索',similar:'相似图片'};
   const settings=[
-    ['workers','并行处理',[[1,'顺序处理'],[2,'文字文档与图片可同时处理']]],
+    ['workers','并行处理',[[1,'顺序处理'],[2,'文档与媒体可同时处理']]],
     ['delay','任务间隔',[[500,'节能 · 500 毫秒'],[100,'均衡 · 100 毫秒'],[0,'连续处理']]],
     ['memory','分析内存预算',[[512,'512 MiB'],[1024,'1 GiB'],[2048,'2 GiB']]],
     ['retry','失败后自动重试',[[0,'只手动重试'],[1,'1 次'],[3,'3 次']]]
@@ -117,7 +117,7 @@
       <template v-if="site">
         <div class="actions">
           <button class="link" @click="$emit('settings','系统设置','内容搜索')">管理内容搜索</button>
-          <button class="link" @click="$emit('settings','照片索引')">管理照片索引</button>
+          <button class="link" @click="$emit('settings','媒体索引')">管理媒体索引</button>
         </div>
         <hr>
         <h3>索引资源设置</h3>
@@ -129,7 +129,7 @@
             </select>
           </label>
         </div>
-        <p class="muted">图片分析始终逐项处理。内存预算限制解码尺寸和分析引擎的内存，不含模型和运行库。相似图片报告独立调度。</p>
+        <p class="muted">画面分析始终逐项处理。内存预算限制解码尺寸和分析引擎的内存，不含模型和运行库。相似图片报告独立调度。</p>
         <p v-if="stale" role="alert" class="notice">资源设置已变化。重新读取会放弃本页修改。</p>
         <div class="actions">
           <button class="btn primary" :disabled="busy||stale||!changed" @click="save({action:'indexLimits',limits:draft,previous:base},'已保存索引资源设置')">保存资源设置</button>

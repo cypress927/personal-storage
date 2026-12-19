@@ -1,15 +1,17 @@
 (() => {
   'use strict';
   const fields = {
-    faces: ['人脸','提取人脸特征，在同一账号内按相似度归组。可在照片详情中纠正或忽略。','faces'],
-    scenes: ['场景与物体','根据画面添加候选标签，同一张照片可以有多个标签。','clip'],
-    semantic: ['语义搜索','用中文描述画面查找照片。搜索和新照片分析都需要中文图文模型。','clip'],
-    geo: ['地理位置','读取原图内的 GPS 坐标，结合离线地名估算位置。优先使用手动位置。'],
-    thumbs: ['缩略图','按需生成照片预览，不保留缩略图文件。关闭后仍可打开原图。']
+    meta: ['拍摄信息','读取拍摄时间、设备、画面尺寸和视频时长。媒体库优先使用手动时间。'],
+    geo: ['地理位置','读取原件内的 GPS 坐标，结合离线地名估算位置。媒体库优先使用手动位置。'],
+    faces: ['人脸','在同一账号内按相似度归组。可在照片和视频详情中纠正或忽略。','faces'],
+    scenes: ['场景与物体','根据画面添加候选标签，同一项可以有多个标签。','clip'],
+    semantic: ['语义搜索','用中文描述画面查找照片和视频。搜索和分析都需要中文图文模型。','clip'],
+    speech: ['视频语音','在本机将视频中的语音转为可搜索的文字。仅支持 30 分钟以内的视频，转写可能有误。'],
+    thumbs: ['缩略图','按需生成预览，不保留缩略图文件。关闭后仍可打开原件。']
   };
-  const kinds=['geo','faces','scenes','semantic'];
+  const kinds=Object.keys(fields).filter(k=>k!=='thumbs');
   const packs={faces:'人脸模型',clip:'中文图文模型'};
-  window.adminDestinations['照片索引']=[...Object.values(fields).map(([name])=>name),'照片分析模型',...Object.values(packs)];
+  window.adminDestinations['媒体索引']=[...Object.values(fields).map(([name])=>name),'视频工具','媒体分析模型',...Object.values(packs)];
   const assets=Vue.reactive({loaded:null,busy:false,error:''});
   let checking;
   function loadModels(action='status',pack,id) {
@@ -28,30 +30,38 @@
     return checking;
   }
   const available=k=>!fields[k][2]||assets.loaded?.[fields[k][2]];
+  function mediaStatuses(item){
+    const info=item.photo||item.media;
+    const labels={ready:'已完成',pending:'待分析',error:'分析失败',failed:'分析失败',off:'已关闭'};
+    const rows=kinds.filter(k=>k!=='speech'||info.video).map(k=>({
+      name:fields[k][0],status:labels[info.index[k]],error:info.errors[k]
+    }));
+    if(item.engine==='ocr')rows.push({name:'画面文字',status:labels[item.index],error:item.indexError});
+    return rows
+  }
   function summarize(state) {
     const counts=Object.fromEntries(kinds.map(k=>[k,{ready:0,pending:0,error:0}]));
-    const tasks=[],failed=[];
-    let ready=0, pending=0;
+    const seen=new Set();
+    let ready=0,pending=0,failed=0;
     for (const n of state.nodes||[]) {
-      if (!n.photo||n.trash) continue;
-      const work=[];
+      const info=n.photo||n.media;
+      if (!info||n.trash||seen.has(info.source)) continue;
+      seen.add(info.source);
       for (const k of kinds) {
-        const status=n.photo.index[k];
+        const status=info.index[k];
         if (status==='off') continue;
         counts[k][status]++;
-        if (status==='pending') {
-          pending++;
-          work.push(k);
-        } else if (status==='ready') ready++;
-        else if (status==='error') failed.push({node:n,kind:k,error:n.photo.errors[k]});
+        if (status==='pending') pending++;
+        else if (status==='ready') ready++;
+        else if (status==='error') failed++;
       }
-      if (work.length) tasks.push({node:n,kinds:work});
     }
-    return {counts,tasks,failed,ready,pending};
+    return {counts,failed,ready,pending};
   }
 
   window.PhotoQueueMixin={
     data:()=>({statusTimer:null,statusError:''}),
+    methods:{mediaStatuses},
     computed:{
       photoSummary(){return summarize(this.s)},
       photoMissing(){
@@ -95,14 +105,14 @@
     computed:{summary(){return this.drive.photoSummary}},
     template:`
       <section class="panel card stack photo-ops">
-        <div class="line-between"><h2>照片分析</h2>
-          <small>已完成 {{summary.ready}} · 待处理 {{summary.pending}} · 失败 {{summary.failed.length}}</small>
+        <div class="line-between"><h2>媒体分析</h2>
+          <small>已完成 {{summary.ready}} · 待处理 {{summary.pending}} · 失败 {{summary.failed}}</small>
         </div>
-        <p class="muted">每张照片的每类索引各计一项。服务端在后台分析，回收站中的照片恢复后再处理。</p>
+        <p class="muted">文件空间和媒体空间的图片与视频由主机后台分析。相同内容按每类索引计一项，仅在回收站的内容恢复后再处理。</p>
         <div v-if="drive.statusError||assets.error" class="notice">{{drive.statusError||assets.error}}</div>
-        <p class="notice" v-if="drive.photoMissing.length">等待安装或修复{{drive.photoMissing.map(k=>packs[k]).join('、')}}。{{drive.user.admin?'请在照片索引中管理模型。':'请联系本机管理员。'}}</p>
+        <p class="notice" v-if="drive.photoMissing.length">等待安装或修复{{drive.photoMissing.map(k=>packs[k]).join('、')}}。{{drive.user.admin?'请在媒体索引中管理模型。':'请联系本机管理员。'}}</p>
         <div class="actions">
-          <button v-if="drive.user.admin" @click="drive.openSetting({section:'照片索引'})">照片索引</button>
+          <button v-if="drive.user.admin" @click="drive.openSetting({section:'媒体索引'})">媒体索引</button>
           <button :disabled="drive.refreshing" @click="drive.refreshNow()">{{drive.refreshing?'正在刷新…':'刷新分析状态'}}</button>
         </div>
       </section>`
@@ -132,7 +142,7 @@
         this.busy=true;
         try{
           this.failed=!await this.refresh();
-          this.message=this.failed?'未能读取统计，请重试。':'已更新全站照片索引统计。';
+          this.message=this.failed?'未能读取统计，请重试。':'已更新全站媒体索引统计和视频工具状态。';
         }finally{this.busy=false}
       },
       pollModels(){
@@ -230,16 +240,31 @@
     template:`
     <div class="stack photo-ops">
       <section class="panel card stack">
-        <div class="line-between"><h2>照片索引</h2><small>适用于所有账号 · 每项即时保存</small></div>
-        <p class="muted">关闭后停止生成与匹配，已有索引可在重新开启时直接复用。重建成功后才替换对应结果。只有关闭后才能单独清除。人工标记与纠正会保留。</p>
+        <div class="line-between"><h2>媒体索引</h2><small>适用于所有账号 · 每项即时保存</small></div>
+        <p class="muted">文件空间与媒体空间使用相同的分析设置。同一账号内相同内容共用结果。关闭后停止生成与匹配，保留已有索引。重建成功后才替换结果。只有关闭后才能单独清除，保留人工标记与纠正。</p>
         <div class="line-between">
-          <span class="muted">全站统计 · 已有索引包含回收站，待处理和失败只计在用照片。</span>
+          <span class="muted">全站统计 · 已有索引包含历史版本和回收站，待处理和失败只计在用项目。</span>
           <div class="actions">
             <button class="link" :disabled="locked" @click="refreshStats">刷新统计</button>
             <button class="link" @click="$emit('settings','后台索引')">管理暂停与重试</button>
           </div>
         </div>
         <p role="status" class="index-result" :class="failed?'error':'muted'">{{message}}</p>
+        <div class="photo-op" data-setting="视频工具">
+          <div>
+            <strong>视频工具 · {{state.mediaTools.video?'已检测到':'未就绪'}}</strong>
+            <small>{{state.mediaTools.video?'每段视频最多抽取 8 帧，可能漏掉短暂出现的人物或文字。':'缺少工具时无法新增视频分析和生成视频缩略图，仍可保存、下载和标记人物。'}}</small>
+            <small>视频画面文字与图片共用文字识别开关。</small>
+            <details>
+              <summary>如何准备视频与语音工具</summary>
+              <p>使用仓库工具菜单 15“校验或安装视频与语音工具”，选择正在使用的网盘程序目录。视频分析需安装视频解码工具。要搜索视频语音，还需安装语音工具和模型。</p>
+              <p>手动安装时，在网盘程序旁的 helpers 目录放入 ffmpeg 和 ffprobe。语音转写还需 whisper-cli 和 ggml-base.bin。Windows 下程序文件带 .exe 后缀。</p>
+              <p>画面分析每段视频最多抽取 8 帧。语音转写仅支持 30 分钟以内的视频。</p>
+              <p>准备后点“刷新统计”，再到“后台索引”重试失败项。</p>
+            </details>
+          </div>
+          <div class="actions"><button class="link" @click="$emit('settings','系统设置','内容搜索')">管理内容搜索</button></div>
+        </div>
         <div v-for="([name,tip,pack],key) in fields" :key="key" class="photo-op" :data-setting="name">
           <div>
             <strong>{{name}} · {{settings[key]?'已开启':'已关闭'}}</strong>
@@ -249,8 +274,9 @@
               <span v-if="queue.site.all||queue.site[key]"> · 已暂停</span>
             </small>
             <small v-if="pack">{{assets.error?'检查失败':available(key)?'已安装':assets.loaded?'待安装':'正在检查'}} ·
-              <button class="link" @click="$emit('settings','照片索引',packs[pack])">查看{{packs[pack]}}</button>
+              <button class="link" @click="$emit('settings','媒体索引',packs[pack])">查看{{packs[pack]}}</button>
             </small>
+            <small v-if="key==='speech'">{{state.mediaTools.speech?'已检测到语音工具和模型':'语音工具或模型未就绪。开启后可搜索已保存的结果，无法新增转写。'}}</small>
           </div>
           <div class="actions">
             <button :aria-label="(settings[key]?'关闭':'开启')+name" :disabled="locked||(!settings[key]&&!available(key))"
@@ -265,10 +291,10 @@
         </div>
       </section>
       <section class="panel card stack">
-        <div class="line-between"><h2>照片分析模型</h2>
+        <div class="line-between"><h2>媒体分析模型</h2>
           <button :disabled="locked" @click="modelAction('status')">{{assets.busy?'处理中…':'刷新模型状态'}}</button>
         </div>
-        <p class="muted">点击下载后，网盘主机会联网获取固定资源并校验。关闭页面后仍继续，安装不会自动开启分析。图片和查询只在网盘主机处理。</p>
+        <p class="muted">点击下载后，网盘主机会联网获取固定资源并校验。关闭页面后仍继续，安装不会自动开启分析。图片、视频和查询只在网盘主机处理。</p>
         <p class="index-result" :class="assets.error?'error':'muted'" role="status">{{assets.error||modelMessage||(state.remote?'请在网盘主机上打开本机地址管理模型。':'仅本机管理员可管理模型。')}}</p>
         <div class="photo-op" v-for="(name,pack) in packs" :key="pack" :data-setting="name">
           <div>
@@ -303,10 +329,10 @@
       <dialog ref="confirm" aria-labelledby="photo-confirm-title" @cancel.prevent="dismiss">
         <form v-if="prompt" @submit.prevent="apply" :aria-busy="locked">
           <h2 id="photo-confirm-title">{{prompt.title}}</h2>
-          <p v-if="prompt.action==='remove'">移除本机的{{packs[prompt.kind]}}，影响全部账号。保留照片、已有索引和人工标记。再次使用需要重新安装模型。</p>
+          <p v-if="prompt.action==='remove'">移除本机的{{packs[prompt.kind]}}，影响全部账号。保留原件、已有索引和人工标记。再次使用需要重新安装模型。</p>
           <template v-else>
-            <p v-if="prompt.action!=='photoRebuild'">将清除所有账号（包括回收站）的{{fields[prompt.kind][0]}}自动分析结果，共 {{state.photoStats[prompt.kind].count}} 条。原图和人工标记会保留。</p>
-            <p v-if="prompt.action==='photoRebuild'">服务端对所有账号逐张重新分析，成功后替换对应结果。保留原图和人工修正。回收站中的照片恢复后再处理。</p>
+            <p v-if="prompt.action!=='photoRebuild'">将清除所有账号两个空间（包括历史版本和回收站）的{{fields[prompt.kind][0]}}自动分析结果，共 {{state.photoStats[prompt.kind].count}} 条。原件和人工标记会保留。</p>
+            <p v-if="prompt.action==='photoRebuild'">服务端对所有账号两个空间的在用内容重新分析，成功后替换对应结果。保留原件和人工修正。仅在回收站中的内容恢复后再处理。</p>
             <p v-else>无法撤销。重新开启后需要再次分析。</p>
           </template>
           <p v-if="prompt.epoch!==settings.epoch&&!locked" class="error" role="alert">设置已变化，请取消并重新检查。</p>

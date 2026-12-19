@@ -186,7 +186,7 @@
           <input ref="folder" hidden type="file" multiple webkitdirectory @change="picked($event,'folder')">
           <input ref="files" hidden type="file" multiple @change="picked($event,'files')">
           <hr><h3>按拍摄日期归档</h3>
-          <p>按 JPEG 拍摄年月在当前文件夹创建“年 / 月”目录。缺少日期时可指定月份或跳过。照片空间不会新增照片。</p>
+          <p>按 JPEG 拍摄年月在当前文件夹创建“年 / 月”目录。缺少日期时可指定月份或跳过。媒体空间不会新增照片。</p>
           <input ref="photos" hidden type="file" multiple accept="image/*" @change="picked($event,'photos')">
           <div><button @click="$refs.photos.click()">选择照片</button></div>
         </template>

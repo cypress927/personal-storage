@@ -71,9 +71,11 @@ def check(binary):
         bad = upload(api, name="音频.mp4", content=movie(b"soun"))
         api.action("livePair", image=image, video=bad, confirm=True, expected=409)
         assert not api.state()["nodes"]
+        api.action("saveUpload", **bad, expected=409)
         api.action("cancelUpload", **bad)
         video = upload(api, name="旅行.MOV", content=MOVIE)
-        api.action("saveUpload", **video, expected=409)
+        # A valid MOV may be saved alone, but can never act as the still image.
+        api.action("livePair", image=video, video=image, confirm=True, expected=409)
         api.action("livePair", image=image, video=video, confirm=False, expected=409)
         api.action("livePair", image=image, video=image, confirm=True, expected=409)
         other.action("livePair", image=image, video=video, confirm=True, expected=409)

@@ -127,7 +127,7 @@ def clean_cache():
                     validate(Path(parent) / name, False)
     for path in paths:
         shutil.rmtree(path)
-    print("已清理 Cargo 仓库缓存和 V8 静态库缓存，保留编译产物、运行数据和照片模型。")
+    print("已清理 Cargo 仓库缓存和 V8 静态库缓存，保留编译产物、运行数据和媒体模型。")
 
 
 def build_environment(toolchain=None):
@@ -362,10 +362,10 @@ def verify(args):
         ["cargo", "test", "--release", *locked],
     ]
     commands.extend([sys.executable, "-B", f"tests/{name}.py"]
-                    for name in ("smoke", "library", "collections_check", "photos", "live", "ops",
+                    for name in ("smoke", "library", "collections_check", "photos", "live", "media_sources", "video", "ops",
                                  "jobs", "background", "models_check", "remote_files", "remote_site"))
     if args.ui:
-        commands.append(["node", "tests/ui.cjs"])
+        commands.extend([["node", "tests/ui.cjs"], ["node", "tests/media_ui.cjs"]])
     for cmd in commands:
         print("→", " ".join(cmd), flush=True)
         result = subprocess.run(cmd, cwd=ROOT, env=env)
@@ -387,7 +387,8 @@ def guide():
   2. 浏览器打开 http://127.0.0.1:7878/，首次使用先创建管理员。
      若端口占用，在启动命令后添加 --port 7879，访问地址也改为 7879。
   3. 运行数据 {DIST / 'data'}
-     可选模型 {DIST / 'models'}，管理员 → 照片索引 → 照片分析模型 可下载。
+     可选模型 {DIST / 'models'}，管理员 → 媒体索引 → 媒体分析模型 可下载。
+     可选视频工具 {DIST / 'helpers'}，用菜单 15 分别准备视频和语音。
      外部备份可直接使用本地或已挂载目录。直连 WebDAV、SFTP、SMB 时运行
      {REPO} helper --install，将可选网络助手安装到 {DIST / 'helpers'}。
   4. 在运行窗口按 Ctrl+C，等待“已安全停止”后再复制或移动。
@@ -431,7 +432,13 @@ def parse(argv):
     helper.add_argument("--install", action="store_true", help="校验后安装，默认仅离线检查")
     helper.add_argument("--directory", default=str(DIST), help="可执行文件所在目录，默认 dist")
     helper.add_argument("--from-archive", help="离线安装已下载的官方 ZIP，需搭配 --install")
-    model = actions.add_parser("models", help="安装或校验固定照片模型")
+    video = actions.add_parser("media", help="校验或安装本机视频分析工具")
+    video.add_argument("--directory", default=str(DIST), help="可执行文件所在目录，默认 dist")
+    video.add_argument("--install", action="store_true", help="安装，默认仅检查")
+    video.add_argument("--speech", action="store_true", help="改为处理本机语音转写工具及模型")
+    video.add_argument("--from-archive", help="离线安装固定发布包，需搭配 --install")
+    video.add_argument("--from-model", help="离线语音模型，配合 --speech 和 --from-archive")
+    model = actions.add_parser("models", help="安装或校验固定媒体模型")
     model.add_argument("command", choices=("install", "verify"))
     model.add_argument("pack", choices=("faces", "clip", "all"), nargs="?", default="all")
     model.add_argument("--dist", action="store_true", help="选择 dist/models 而非根目录 models")
@@ -465,11 +472,17 @@ def execute(argv):
         if args.action == "clean-cache":
             clean_cache()
             return 0
-        if args.action == "helper":
-            cmd = [sys.executable, "-B", "tools/rclone.py", "--directory", str(Path(args.directory).absolute())]
+        if args.action in ("helper", "media"):
+            script = "tools/media.py" if args.action == "media" else "tools/rclone.py"
+            cmd = [sys.executable, "-B", script, "--directory", str(Path(args.directory).absolute())]
+            if args.action == "media":
+                if args.speech:
+                    cmd.append("--speech")
+                if args.from_model:
+                    cmd.extend(["--from-model", str(Path(args.from_model).absolute())])
             if args.from_archive:
                 if not args.install:
-                    raise SystemExit("从 ZIP 安装需要指定 --install")
+                    raise SystemExit("从本地安装包安装需要指定 --install")
                 cmd.extend(["--from-archive", str(Path(args.from_archive).absolute())])
             if not args.install:
                 cmd.append("--check")
@@ -515,12 +528,13 @@ MENU = {
     "6": ("完整验证并构建发布版", ["verify"]),
     "7": ("清理编译产物", ["clean"]),
     "8": ("清理依赖缓存", ["clean-cache"]),
-    "9": ("安装或校验照片模型", ["models"]),
+    "9": ("安装或校验媒体模型", ["models"]),
     "10": ("更新或检查离线文档", ["docs"]),
     "11": ("启动、停机、升级与清理说明", ["guide"]),
     "12": ("检查编译目标", ["check"]),
     "13": ("增量构建并运行全套测试（保留 dist/）", ["test", "--all"]),
     "14": ("管理外部备份助手（WebDAV、SFTP、Samba）", ["helper"]),
+    "15": ("校验或安装视频与语音工具", ["media"]),
 }
 
 
@@ -541,6 +555,25 @@ def plan(argv):
     action = args[0]
     if action in ("doctor", "guide"):
         return args
+    if action == "media":
+        where = choose("选择正在运行的程序所在目录。工具只安装到对应的 helpers 子目录。",
+                       {"1": str(DIST), "2": str(ROOT)})
+        if where == "0":
+            return []
+        pack = choose("语音转写还需要视频解码。安装后在管理员 → 媒体索引查看状态、开启分析。",
+                      {"1": "视频解码、画面抽取和缩略图（FFmpeg、FFprobe）",
+                       "2": "语音转写和模型（whisper.cpp，需要 CMake 和 C++ 编译器）"})
+        if pack == "0":
+            return []
+        command = choose("安装会核对固定来源并补齐缺失或损坏的工具。不会自动启用索引或执行重试。",
+                         {"1": "只检查（离线）", "2": "联网下载并安装"})
+        if command == "0":
+            return []
+        args += ["--directory", str(DIST if where == "1" else ROOT)]
+        if pack == "2":
+            args.append("--speech")
+        if command == "2":
+            args.append("--install")
     if action == "helper":
         where = choose("请选择程序所在目录。仅网络协议需要 helpers/rclone，本地和已挂载目录可直接使用。",
                        {"1": str(DIST), "2": str(ROOT)})

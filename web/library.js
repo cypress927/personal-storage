@@ -190,17 +190,17 @@
       remove(v){this.d.open('removeView',v)}
     },
     template:`<div class="lib-block stack">
-      <div v-if="d.photoTools" class="line-between"><h2>照片空间 · {{d.photoTools==='smart'?'智能相册':'重复与相似'}}</h2><button @click="d.go('photos')">返回照片空间</button></div>
+      <div v-if="d.photoTools" class="line-between"><h2>媒体空间 · {{d.photoTools==='smart'?'智能相册':'重复与相似'}}</h2><button @click="d.go('photos')">返回媒体空间</button></div>
       <div class="lib-grid" v-if="d.photoTools==='smart'||(!d.photoTools&&d.section==='places')">
         <section v-if="!d.photoTools" class="panel card stack"><h2>常用位置</h2><p class="muted">打开文件夹，点击“添加常用位置”即可固定到这里。</p>
           <div class="lib-row" v-for="id in d.prefs.places" :key="id"><button class="link flex1" :disabled="!d.map[id]||!!d.map[id].trash" @click="d.go('files',id)">{{d.map[id]&&!d.map[id].trash?d.pathOf(id):'原位置不可用'}}</button><button @click="d.pin(id)">移除</button></div>
         </section>
-        <section class="panel card stack"><h2>保存的视图</h2><p class="muted">{{d.photoTools?'搜索照片后点击“保存智能相册”，每次打开按条件查找最新照片。':'搜索时点击“保存视图”或“保存智能相册”。打开后可以修改条件并另存。'}}</p>
+        <section class="panel card stack"><h2>保存的视图</h2><p class="muted">{{d.photoTools?'搜索媒体后点击“保存智能相册”，每次打开按条件查找最新媒体。':'搜索时点击“保存视图”或“保存智能相册”。打开后可以修改条件并另存。'}}</p>
           <div class="lib-row" v-for="v in views" :key="v.id">
             <div class="flex1"><button class="link" @click="restore(v)" :disabled="!!v.scope&&(!d.map[v.scope]||!!d.map[v.scope].trash)">{{v.title}}</button>
             <small>{{v.scope&&(!d.map[v.scope]||d.map[v.scope].trash)?'原位置不可用':v.scope?d.pathOf(v.scope):d.spaceNames[v.spaceScope||'all']}} · {{v.query||'高级筛选'}}</small></div>
             <button @click="remove(v)">移除视图</button></div>
-          <div><button class="link" v-if="d.photoTools" @click="d.searchPhotos()">搜索照片</button><button v-else class="link" @click="d.startFilter()">高级搜索</button></div>
+          <div><button class="link" v-if="d.photoTools" @click="d.searchPhotos()">搜索媒体</button><button v-else class="link" @click="d.startFilter()">高级搜索</button></div>
         </section>
       </div>
       <section v-if="d.photoTools==='reports'||d.section==='duplicates'" class="panel card stack"><div class="line-between"><h2>重复文件报告</h2><span class="badge">{{d.duplicates.length}} 组</span></div>

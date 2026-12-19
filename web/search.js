@@ -8,6 +8,11 @@
   };
   const extensionMap=Object.fromEntries(Object.entries(types).flatMap(([key,v])=>v.split(' ').map(e=>[e,key])));
   const category=f=>f.folder?'folder':(f.name.includes('.')&&extensionMap[f.name.split('.').pop().toLowerCase()]|| (f.engine==='documents'?'document':'other'));
+  const media=f=>f.photo||f.media;
+  const mediaFields={scene:'scenes',person:'faces',place:'geo',camera:'meta'};
+  function recordTimes(out,frames,accept){
+    for(const frame of frames||[])if(accept(frame)) (out.times??=[]).push(frame.time);
+  }
   const compare=(s,match,value)=>{
     s=(s||'').toLowerCase();
     if(match==='prefix')return s.startsWith(value);
@@ -36,16 +41,24 @@
         const field=r.field,match=r.match,value=r.value.toLowerCase();
         if(field==='space')test=f=>f.space===value;
         else if(field==='state')test=f=>(f.trash?'trash':'active')===value;
-        else if(field==='live')test=f=>f.photo?String(!!f.live)===value:null;
+        else if(field==='live')test=f=>media(f)&&!media(f).video?String(!!f.live)===value:null;
         else if(field==='taken')test=f=>{
-          const date=f.photo?.taken?.slice(0,10);
+          const date=media(f)?.taken?.slice(0,10);
           return date?(match==='gte'?date>=value:date<=value):null;
         };
         else if(field==='semantic')test=(f,c,out)=>{
-          if(!f.photo?.semantic?.length||!drive.s.photoSettings.semantic)return null;
-          const score=DriveVision.score(f.photo.semantic,embeddings.get(value));
-          if(!negative)out.semantic='相似度 '+score.toFixed(3);
-          return score>=DriveVision.threshold;
+          const p=media(f),vector=embeddings.get(value);
+          if(!p||!drive.s.photoSettings.semantic)return null;
+          const frames=p.video?p.semanticFrames:p.semantic?.length?[{value:p.semantic}]:[];
+          if(!frames?.length)return null;
+          const scores=frames.map(frame=>({time:frame.time,score:DriveVision.score(frame.value,vector)}));
+          const score=Math.max(...scores.map(f=>f.score));
+          if(score<DriveVision.threshold)return false;
+          if(!negative){
+            out.semantic='相似度 '+score.toFixed(3);
+            if(p.video)recordTimes(out,scores,f=>f.score>=DriveVision.threshold);
+          }
+          return true;
         };
         else if(field==='type')test=f=>category(f)===value;
         else if(field==='shared')test=f=>!f.folder&&String(f.shares>0)===value;
@@ -57,29 +70,37 @@
           test=f=>match==='gte'?1000*f.modified>=+start:1000*f.modified<+end;
         }else{
           if(!negative)words.add(r.value);
-          const content=field==='content'||field==='any';
-          const fields=field==='any'?['name','description','tags']:field==='content'?[]:[field];
-          const idx=content?terms.push({value,match,highlight:!negative})-1:-1;
+          const content=['content','any','visual','speech'].includes(field);
+          const fields=field==='any'?['name','description','tags']:content?[]:[field];
+          const idx=content?terms.push({value,match,field,highlight:!negative})-1:-1;
           test=(f,c,out)=>{
-            if(field==='path'&&f.photo)return null;
-            if(['album','person','scene','camera','place'].includes(field)&&!f.photo)return null;
+            const p=media(f);
+            if(field==='path'&&f.photo||field==='album'&&!f.photo||mediaFields[field]&&!p||
+               field==='speech'&&!p?.video||field==='visual'&&f.engine!=='ocr')return null;
             let found=false,unknown=false;
-            const p=f.photo;
             if(p){
+              const visibleName=id=>{
+                const person=drive.personById[id];
+                return person&&!person.hidden?person.name:'';
+              };
               const values={
                 album:p.albums.map(id=>drive.albumById[id]?.name),
-                person:p.people.map(id=>drive.personById[id]).filter(x=>x&&!x.hidden).map(x=>x.name),
-                scene:p.scenes,place:window.photoLocation(p),camera:[p.camera]
+                person:p.people.map(visibleName),scene:p.scenes,place:window.photoLocation(p),camera:[p.camera]
               };
+              const hit=x=>x&&compare(x,match,value);
               for(const key of field==='any'?Object.keys(values):[field]){
-                if(!values[key])continue;
-                const valueHit=values[key].find(x=>x&&compare(x,match,value));
+                if(!Object.hasOwn(values,key))continue;
+                const valueHit=values[key].find(hit);
                 if(valueHit){
-                  if(!negative)out[key]=excerpt(valueHit,value);
+                  if(!negative){
+                    out[key]=excerpt(valueHit,value);
+                    if(p.video&&key==='person')recordTimes(out,p.faces,f=>f.box?.length===4&&!f.ignored&&hit(visibleName(f.person)));
+                    if(p.video&&key==='scene')recordTimes(out,p.sceneFrames,f=>f.value.some(hit));
+                  }
                   found=true;
-                }else if(({scene:'scenes',person:'faces',place:'geo'})[key]&&
-                  p.index[({scene:'scenes',person:'faces',place:'geo'})[key]]!=='ready'&&!(key==='place'&&p.locationManual)){
-                  if(field!=='any'||p.index[({scene:'scenes',person:'faces',place:'geo'})[key]]!=='off')unknown=true;
+                }else if(mediaFields[key]&&!(key==='place'&&p.locationManual)){
+                  const state=p.index[mediaFields[key]];
+                  if(state!=='ready'&&!(field==='any'&&state==='off'))unknown=true;
                 }
               }
             }
@@ -91,10 +112,21 @@
               }
             }
             if(content&&c?.hits.includes(idx)){
-              if(!negative&&c.snippet)out.content=c.snippet;
+              if(!negative&&c.snippet){
+                out.content=c.snippet;
+                if(p?.video)(out.times??=[]).push(...(c.times||[]));
+              }
               found=true;
             }
-            if(!found&&(unknown||(content&&f.engine&&!c&&!(f.index==='off'&&field==='any'))))return null;
+            if(!found&&content){
+              // A pending extractor makes a negative result inconclusive, even
+              // when another extractor has already returned no matches.
+              const speech=field!=='visual'&&p?.video&&p.index.speech!=='off';
+              const body=field!=='speech'&&f.engine&&f.index!=='off';
+              if(speech&&!c?.ready.includes('speech')||body&&!c?.ready.some(k=>k!=='speech'))unknown=true;
+              if(!speech&&!body&&field!=='any')unknown=true;
+            }
+            if(!found&&unknown)return null;
             return found;
           };
         }
@@ -124,7 +156,8 @@
   // Attach a hit only to the owner, item and immutable version that matched.
   window.validPreviewHit=(drive,f,hit)=>(
     f&&!f.trash&&f.id===hit?.id&&f.current===hit.version&&drive.user?.id===hit.owner&&
-    drive.s.settings[hit.engine]&&drive.s.indexEpoch===hit.epoch&&drive.map[f.id]?.current===hit.version&&
+    (hit.times?.length?drive.s.photoSettings.epoch===hit.mediaEpoch&&drive.map[f.id]?.rev===hit.rev:drive.s.settings[hit.engine])&&
+    drive.s.indexEpoch===hit.epoch&&drive.map[f.id]?.current===hit.version&&
     !drive.map[f.id].trash&&drive.map[f.id].engine===hit.engine
   )?hit:null;
 
@@ -304,12 +337,12 @@
         try{
           const embeddings=new Map();
           for(const text of this.semanticTerms){
-            if(!this.s.photoSettings.semantic)throw Error('语义索引已关闭，可在管理员 → 照片索引开启');
+            if(!this.s.photoSettings.semantic)throw Error('语义索引已关闭，可在管理员 → 媒体索引开启');
             embeddings.set(text,await DriveVision.text(text));
             if(seq!==this.searchSeq)return;
           }
           const {terms,words,matches}=compile(this.query.trim(),this.filter,this,embeddings);
-          const data=terms.length&&(this.s.settings.documents||this.s.settings.ocr)?await request('/api/search',{terms,trash:this.lifeScope!=='active'}):[];
+          const data=terms.length&&(this.s.settings.documents||this.s.settings.ocr||this.s.photoSettings.speech)?await request('/api/search',{terms,trash:this.lifeScope!=='active'}):[];
           if(seq!==this.searchSeq)return;
           const content=new Map(data.map(x=>[x.id,x])),result={},locations={};
           for(const f of this.s.nodes){
@@ -320,11 +353,15 @@
             if(this.scopeId&&!this.ancestors(f.parent).some(p=>p.id===this.scopeId))continue;
             const c=content.get(f.id),out={};
             if(matches({...f,path:this.pathOf(f.parent)},c?.version===f.current?c:null,out)!==true)continue;
+            const times=[...new Set(out.times)].sort((a,b)=>a-b);
+            delete out.times;
+            if(times.length)out.time=times.slice(0,3).map(t=>window.mediaTime(t,true)).join(' · ')+(times.length>3?' 等 '+times.length+' 处':'');
             result[f.id]=out;
-            if(out.content&&!f.trash){
-              const matched=c.hits.map(i=>terms[i]).filter(t=>t?.highlight);
-              if(matched.length)locations[f.id]=Vue.markRaw({owner:this.user.id,id:f.id,version:f.current,
-                engine:f.engine,epoch:this.s.indexEpoch,terms:matched,boxes:c.boxes||[],snippet:c.snippet})
+            if((out.content||times.length)&&!f.trash){
+              const matched=out.content?c.hits.map(i=>terms[i]).filter(t=>t?.highlight):[];
+              if(matched.length||times.length)locations[f.id]=Vue.markRaw({owner:this.user.id,id:f.id,version:f.current,
+                engine:f.engine,epoch:this.s.indexEpoch,terms:matched,boxes:c?.boxes||[],snippet:out.content||'',
+                times,mediaEpoch:this.s.photoSettings.epoch,rev:f.rev})
             }
           }
           this.previewHits=locations;this.hitCriteria=this.criteria;this.hitEpoch=this.s.indexEpoch;

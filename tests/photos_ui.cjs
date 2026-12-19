@@ -54,7 +54,7 @@ module.exports = async ({page,btn,nav,dialog,url,shot})=>{
   await resize(1440,900);
   await page.goto(url);
   await page.reload();
-  await nav("照片空间");
+  await nav("媒体空间");
   const [first,second]=["天际-样片甲.png","天际-样片乙.png"];
   const png=async color=>Buffer.from(await page.evaluate(color=>{
     const canvas=document.createElement("canvas");
@@ -68,7 +68,7 @@ module.exports = async ({page,btn,nav,dialog,url,shot})=>{
   },color),"base64");
   for(const [name,color] of [[first,"#5894a8"],[second,"#ed6f53"]]){
     const picker=page.waitForEvent("filechooser");
-    await btn("上传照片").click();
+    await btn("上传照片和视频").click();
     await (await picker).setFiles({name,mimeType:"image/png",buffer:await png(color)});
     await btn("照片详情 "+name,wall).waitFor();
   }
@@ -82,7 +82,7 @@ module.exports = async ({page,btn,nav,dialog,url,shot})=>{
   await choose("取消收藏 "+first);
   await label("选择照片 "+first,wall).waitFor({state:"detached"});
   assert.equal(await btn("移入回收站",wall).count(),0);
-  await choose("照片库");
+  await choose("媒体库");
   for(const name of [first,second])await label("选择照片 "+name,wall).check();
   await choose("添加到相册");
   const album="山间的落日";
@@ -91,7 +91,7 @@ module.exports = async ({page,btn,nav,dialog,url,shot})=>{
   await choose("相册");
   await choose("打开相册 "+album);
   await choose("编辑相册");
-  await label("封面照片").selectOption({index:1});
+  await label("封面").selectOption({index:1});
   assert(await btn("删除相册",dialog).isDisabled());
   await submit("保存");
   // Slow originals must not disappear on the slideshow timer. A failed read
@@ -119,7 +119,7 @@ module.exports = async ({page,btn,nav,dialog,url,shot})=>{
     await btn("幻灯片",dialog).click();
     await dialog.locator(".ph-countdown").waitFor({state:"attached"});
     await btn("暂停",dialog).click();
-    await btn("下张",dialog).click();
+    await btn("下一项",dialog).click();
     await dialog.getByRole("img",{name:second,exact:true}).waitFor();
     await stale.evaluate(img=>img.dispatchEvent(new Event("error")));
     await stale.dispose();
@@ -177,15 +177,15 @@ module.exports = async ({page,btn,nav,dialog,url,shot})=>{
   await resize(320,240);
   await reachable(btn("用地图中心",wall));
   await reachable(btn("查看照片 "+first,wall));
-  await choose("照片库");
+  await choose("媒体库");
   await choose("时间与排序");
   await label("时间来源",wall).selectOption("uploaded");
   await choose("重置时间与排序");
   assert.equal(await label("时间来源",wall).inputValue(),"taken");
   await choose("时间与排序");
   await choose("查看照片 "+first);
-  await btn("下张",dialog).click();
-  await btn("上张",dialog).click();
+  await btn("下一项",dialog).click();
+  await btn("上一项",dialog).click();
   await btn("幻灯片",dialog).click();
   await btn("暂停",dialog).click();
   await btn("全屏",dialog).click();
@@ -196,7 +196,7 @@ module.exports = async ({page,btn,nav,dialog,url,shot})=>{
   await choose("更多操作");
   for(const [w,h] of [[1280,720],[960,541],[960,540],[761,360],[760,360],[640,300],[390,844],[320,240]]){
     await resize(w,h);
-    await reachable(btn("上传照片"));
+    await reachable(btn("上传照片和视频"));
     await reachable(btn("移动到文件空间",wall));
     await reachable(btn("照片详情 "+first,wall));
     await reachable(label("选择照片 "+second,wall));
@@ -207,7 +207,7 @@ module.exports = async ({page,btn,nav,dialog,url,shot})=>{
     assert(await page.evaluate(()=>["main.main",".photo-page"].every(s=>{
       const el=document.querySelector(s);
       return el.scrollWidth<=el.clientWidth+1;
-    })),"照片库横向溢出 "+w+"×"+h);
+    })),"媒体库横向溢出 "+w+"×"+h);
   }
   await resize(960,600);
   await choose("照片详情 "+first);
@@ -227,7 +227,7 @@ module.exports = async ({page,btn,nav,dialog,url,shot})=>{
   await choose("从相册移除");
   await submit("移除");
   assert.equal(await btn("查看照片 "+second,wall).count(),0);
-  await choose("照片库");
+  await choose("媒体库");
   await btn("查看照片 "+second,wall).waitFor();
   await label("选择照片 "+second,wall).check();
   await choose("更多操作");

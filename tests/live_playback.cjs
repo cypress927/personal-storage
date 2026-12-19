@@ -4,7 +4,7 @@ const assert=require("node:assert/strict");
 // permissions, codecs installed by the test or network requests off the host.
 module.exports=async ({page,btn,nav,dialog})=>{
   await page.setViewportSize({width:1440,height:900});
-  await nav("照片空间");
+  await nav("媒体空间");
   const media=await page.evaluate(async()=>{
     const probe=document.createElement("video");
     const type=["video/mp4;codecs=avc1.42E01E","video/mp4;codecs=av01.0.05M.08","video/mp4"]
