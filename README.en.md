@@ -1,4 +1,4 @@
-# Personal Storage · 0.8.0
+# Personal Storage · 0.9.0
 
 [简体中文](README.md) · **English**
 
@@ -6,7 +6,7 @@ Run a personal drive and media library on your own computer. Keep documents in f
 
 A single Rust executable includes SQLite, the web interface and offline OCR for English and Simplified Chinese. As long as the server is running, it keeps indexing, verifying complete uploads and processing submitted batches after you close the browser or sign out. You can use the drive offline without installing Node.js or running a separate database server. It’s designed for personal use, with separate accounts for family members if needed.
 
-[Quick start](#quick-start) · [Navigation](#finding-your-way-around) · [Reset and recovery](#reset-and-recovery) · [Media](#media-library) · [Search](#search) · [Background indexing](#background-indexing) · [Uploads and quota](#uploads-and-quota) · [Backup and recovery](#migration-and-recovery) · [Development](#development-and-testing)
+[Quick start](#quick-start) · [Navigation](#finding-your-way-around) · [Reset and recovery](#reset-and-recovery) · [Media](#media-library) · [Search by image](#search-by-image) · [Search](#search) · [Background indexing](#background-indexing) · [Uploads and quota](#uploads-and-quota) · [Backup and recovery](#migration-and-recovery) · [Development](#development-and-testing)
 
 ![My Files showing the selected document, available actions and details.](docs/screenshots/drive.png)
 
@@ -31,7 +31,7 @@ Run `python3 repo.py` or, on Windows, `py -3 repo.py` to open the interactive me
 
 Open [http://127.0.0.1:7878/](http://127.0.0.1:7878/) and create the administrator account. Upload a file or photo to get started. **The interface is in Simplified Chinese.** This guide includes the Chinese labels for key controls.
 
-> **The server uses `data/`, `models/` and `helpers/` beside the executable.** The commands above use `dist/data/` and `dist/models/`. For a long-term installation, copy the executable into a dedicated empty directory before starting it. Version 0.8.0 uses a new database schema. It cannot open or migrate 0.7.0 instances or backups. Keep the previous executable and its entire installation directory while trying this version in a separate empty directory.
+> **The server uses `data/`, `models/` and `helpers/` beside the executable.** The commands above use `dist/data/` and `dist/models/`. For a long-term installation, copy the executable into a dedicated empty directory before starting it. Version 0.9.0 uses a new database schema. It cannot open or migrate 0.8.0 or earlier instances or backups. Keep the previous executable and its entire installation directory while trying this version in a separate empty directory.
 
 ## Running the server
 
@@ -80,7 +80,7 @@ Preview support for images, audio, video, PDFs and text depends on your browser.
 
 Stop the server and wait for it to exit. From the directory containing the executable, run `./cloud-drive --reset-settings` on macOS or Linux, or `.\cloud-drive.exe --reset-settings` on Windows. Check the data directory displayed in the terminal. Type `RESET SETTINGS` to confirm. Any other input cancels the command.
 
-This restores defaults for general site settings, media analysis switches and indexing resources. It **pauses site-wide background indexing**. Document, image and video frame text search, location and thumbnails default to on. Face, scene and semantic analysis default to off. Existing indexes remain available to enabled searches. The command preserves accounts, personal data, originals, models, backups, Trash rules and maintenance schedules.
+This restores defaults for general site settings, media analysis switches and indexing resources. It **pauses site-wide background indexing**. Document, image and video frame text search, capture information, location, thumbnails and visual indexing default to on. The sampling interval returns to one second. Face, scene, semantic and speech analysis default to off. Existing indexes remain available to enabled searches. The command preserves accounts, personal data, originals, models, backups, Trash rules and maintenance schedules.
 
 The command works only on an existing instance and exits without starting the server. Restart it, check **Admin → System settings** and **Media indexes**, then select **Admin → Background indexing → Resume all indexing** (管理员 → 后台索引 → 继续全部索引). Individual category and account pauses remain in effect. If the database is missing or incompatible, or a restore is incomplete, preserve the directory and check the installation and backups.
 
@@ -110,7 +110,7 @@ After searching Media, choose **Save smart album** (保存智能相册). Open **
 - **Move** preserves favorites and share links without using additional quota. Moving an item out of Media removes its album memberships and manual time and location changes. People tags and analysis results stay with the content.
 - **Live Photos** can be exported as a ZIP containing both originals. Importing a personal export writes to My Files. Use a full backup to preserve photo relationships, manual corrections and indexes.
 
-**Media indexes.** In **Admin → Media indexes** (管理员 → 媒体索引), capture information, location and thumbnails are enabled by default. Face grouping, scenes, objects, semantic search and video speech are opt-in. Video frame text uses the image and video OCR switch under **System settings**. Analysis and queries run locally. See [background indexing](#background-indexing) and the [design and handoff notes in Chinese](docs/媒体空间与统一索引.md).
+**Media indexes.** In **Admin → Media indexes** (管理员 → 媒体索引), capture information, location, thumbnails and visual indexing are enabled by default. Face grouping, scenes, objects, semantic search and video speech are opt-in. Video frame text uses the image and video OCR switch under **System settings**. Analysis and queries run locally. See [background indexing](#background-indexing) and the [design and handoff notes in Chinese](docs/媒体空间与统一索引.md).
 
 ### Video analysis and search
 
@@ -123,7 +123,7 @@ python3 repo.py media --install
 python3 repo.py media --speech --install
 ```
 
-The server samples up to eight frames per standalone video, so brief appearances can be missed. Optional speech transcription supports videos up to 30 minutes long. Live Photos are indexed by their still image. Playback depends on the browser and codecs. See the [local video tools guide in Chinese](docs/视频分析工具.md).
+The visual index samples once per second by default. OCR, face grouping, scene and semantic analysis select up to 64 keyframes. If the visual index is unavailable, these analyses can use up to eight evenly spaced frames. Brief appearances can be missed. Optional speech transcription supports videos up to 30 minutes long. Live Photos are indexed by their still image. Playback depends on the browser and codecs. See the [local video tools guide in Chinese](docs/视频分析工具.md).
 
 ### Optional local models
 
@@ -163,6 +163,19 @@ For a single pack, use `faces` or `clip` in place of `all`. Omit `--dist` if the
 - Choose **Download ZIP** (打包下载) for a folder archive. For versions, a manifest or a split archive, select items and choose **More → Export files** (更多 → 导出文件). **Settings → Account and data → Export personal data** (个人设置 → 账号与数据 → 导出个人数据) can also include preferences, pinned folders, saved views, recent items, playback positions, items in Trash and verified uploads awaiting save. Choose current versions, historical versions or both. The manifest includes SHA-256 hashes for individual files and has its own checksum.
 - Split volumes are consecutive pieces of a single ZIP. Select all pieces together in **Import options → Import export package** (导入方式 → 导入导出包). To extract manually, concatenate the pieces in numerical order first. Closing the export panel or reaching the 15-minute limit removes the temporary server copy. Downloads stay with you.
 - Select files, preview conflicts and skip or number duplicates before importing. Verified files enter the regular upload flow. Historical versions become separate files. Existing originals stay intact. Import leaves out version relationships, original tags and descriptions, and account settings. To preserve the full instance, use a full backup or move the entire installation directory.
+
+## Search by image
+
+To find a video from a screenshot, use **Search by image** (以图搜图) next to the search box. Choose a local image, paste or drop a screenshot, or select an image already in the drive. You can also start from a picture preview or the current video frame.
+
+1. Drag to crop out playback controls or black borders. Enter percentages to fine-tune the selection, or restore the full image.
+2. Choose **Same frame** (相同画面) to look for the original, **Similar frame** (相似画面) for related layouts and colours, or **Similar content** (相似内容) for semantic matches. The last option requires the local CLIP model and semantic search. The default combines available methods and prioritizes close visual matches.
+3. Start the search, then narrow the results by space, keywords or advanced filters. Open a video to jump to the strongest match. Use the previous and next controls to inspect other timestamps. Scores are ranking hints.
+4. Click the thumbnail to adjust your query. Removing the picture or leaving search releases the query. Only the selected region goes to your server. The query image stays out of the upload queue, quota, history, saved views and backups.
+
+![Cropping a screenshot and choosing how to match it](docs/screenshots/visual.png)
+
+In **Admin → Media indexes → Search by image**, inspect usage or change the sampling interval to 1, 2 or 5 seconds. Changes apply to future indexing. Rebuild explicitly to update existing results. Video indexing requires the [local decoder](docs/视频分析工具.md). Very long videos use wider intervals. See the [design and verification notes in Chinese](docs/视觉索引与以图搜图.md).
 
 ## Search
 

@@ -1,8 +1,8 @@
 # 截图与照片来源 · Screenshots and photo credits
 
-## 0.8.0
+## 0.9.0
 
-[我的文件 · My Files](drive.png) · [媒体空间 · Media](photos.png) · [搜索结果 · Search results](results.png) · [记录与隐私 · Privacy](privacy.png) · [手机空间页 · Mobile quota](mobile-space.png) · [手机任务页 · Mobile tasks](mobile-tasks.png)
+[我的文件 · My Files](drive.png) · [媒体空间 · Media](photos.png) · [搜索结果 · Search results](results.png) · [以图搜图 · Search by image](visual.png) · [记录与隐私 · Privacy](privacy.png) · [手机空间页 · Mobile quota](mobile-space.png) · [手机任务页 · Mobile tasks](mobile-tasks.png)
 
 本版截图来自独立的浏览器测试实例，使用虚构账号和本地生成的测试文件。设置环境变量 `UI_SCREENSHOTS=1` 后运行 `python3 repo.py test --ui`，可在 `.work/screenshots/` 查看当次截图。
 
