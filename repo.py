@@ -15,6 +15,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import unicodedata
 from urllib.request import urlopen
 
 
@@ -290,7 +291,6 @@ def publish(profile):
     finally:
         staging.unlink(missing_ok=True)
     print(f"已构建 {DIST / PROGRAM}")
-    guide()
 
 
 def project_version():
@@ -378,8 +378,12 @@ def verify(args):
     return 0
 
 
-def guide():
+def guide(*, compact=False):
     startup = r".\dist\cloud-drive.exe" if os.name == "nt" else "./dist/cloud-drive"
+    if compact:
+        print(f"在仓库根目录运行 {startup}，然后打开 http://127.0.0.1:7878/")
+        print("数据保存在 dist/data/。输入 11 查看启动、停机、升级与清理说明。")
+        return
     print(f"""
 运行与部署
   1. 在仓库根目录运行 {startup}
@@ -461,8 +465,15 @@ def parse(argv):
     return parser.parse_args(argv)
 
 
-def execute(argv):
+def execute(argv, *, from_menu=False):
     args = parse(argv)
+    result = run_action(args)
+    if result == 0 and args.action in ("build", "verify"):
+        guide(compact=from_menu)
+    return result
+
+
+def run_action(args):
     if args.action == "guide":
         guide()
         return 0
@@ -538,16 +549,42 @@ MENU = {
 }
 
 
+def show_menu():
+    release = project_version() or "版本未知"
+    system = "macOS" if sys.platform == "darwin" else platform.system()
+    binary = DIST / PROGRAM
+    print(f"\nPersonal Storage {release} · 仓库工具 · {system} {platform.machine()}")
+    print("发布程序", binary, "（已存在）" if binary.is_file() else "（尚未构建）")
+    print("首次使用建议选 3 检查环境，再选 1 构建。选 11 查看运行说明。\n")
+
+    # These labels contain Chinese and ASCII. Align by terminal cells so a
+    # long label never wraps underneath another option in the second column.
+    def width(text):
+        return sum(2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1 for ch in text)
+
+    items = [f"  {key:>2}. {title}" for key, (title, _) in MENU.items()] + ["   0. 退出"]
+    split = (len(items) + 1) // 2
+    left, right = items[:split], items[split:]
+    offset = max(map(width, left)) + 4
+    if offset + max(map(width, right)) > shutil.get_terminal_size().columns:
+        print("\n".join(items))
+        return
+    for i, label in enumerate(left):
+        if i < len(right):
+            label += " " * (offset - width(label)) + right[i]
+        print(label)
+
+
 def choose(prompt, choices):
     print(prompt)
     for key, title in choices.items():
         print(f"  {key:>2}. {title}")
-    print("   0. 返回")
+    print("   0. 取消本次操作")
     while True:
         key = input("请选择 [0] > ").strip() or "0"
         if key in choices or key == "0":
             return key
-        print("请输入列出的编号，输入 0 返回。")
+        print("请输入列出的编号，输入 0 取消。")
 
 
 def plan(argv):
@@ -642,27 +679,30 @@ def plan(argv):
 
 
 def interactive():
-    release = project_version() or "版本未知"
+    show_menu()
+    at_menu = True
     while True:
-        print(f"\nPersonal Storage · {release} · 仓库工具 · {platform.system()} {platform.machine()}\n{ROOT}")
-        print("编译产物", DIST / PROGRAM, "（已存在）" if (DIST / PROGRAM).is_file() else "（尚未构建）")
-        print("首次使用建议选 3 检查环境，再选 1 构建。构建后选 11 可随时查看运行说明。")
-        for number, (title, _) in MENU.items():
-            print(f"  {number:>2}. {title}")
-        print("   0. 退出")
-        choice = input("请选择 [0] > ").strip()
+        # Keep command output and errors in view until the user asks for the menu.
+        prompt = "输入编号 · 回车或 0 退出 > " if at_menu else "回车看菜单  编号继续  0 退出 > "
+        choice = input(prompt).strip()
+        if not choice and not at_menu:
+            show_menu()
+            at_menu = True
+            continue
         if choice in ("", "0"):
             return 0
         if choice not in MENU:
-            print("请输入列出的编号。")
+            print("编号无效，请重新输入。")
             continue
-        print("\n" + MENU[choice][0])
-        args = plan(MENU[choice][1])
+        at_menu = False
+        title, command = MENU[choice]
+        print(f"\n{choice}. {title}")
+        args = plan(command)
         if not args:
             print("已取消，未执行操作。")
             continue
         try:
-            result = execute(args)
+            result = execute(args, from_menu=True)
             print("操作完成。" if not result else f"操作未完成，退出码 {result}。请按提示修复后重试。")
         except (OSError, ValueError) as error:
             print(f"操作未完成，{error}")

@@ -21,7 +21,7 @@ git clone https://github.com/cypress927/personal-storage.git
 cd personal-storage
 ```
 
-Run `python3 repo.py` or, on Windows, `py -3 repo.py` to open the interactive menu. Choose **3** to check your environment, then **1** to build a release. The menu explains what will be cleaned before you confirm and prints the output path and launch command when the build succeeds. Choose **11** for startup, shutdown, upgrade and cleanup instructions. You can also run the commands below directly.
+Run `python3 repo.py` or, on Windows, `py -3 repo.py` to open the interactive menu. Choose **3** to check your environment, then **1** to build a release. The menu explains what will be cleaned before you confirm and prints the output path and launch command when the build succeeds. After an operation, press Enter to show the menu, type another option number to continue, or enter **0** to exit. Choose **11** for startup, shutdown, upgrade and cleanup instructions. You can also run the commands below directly.
 
 | Platform | Native toolchain | Build | Run |
 | --- | --- | --- | --- |

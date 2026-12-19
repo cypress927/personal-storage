@@ -118,6 +118,57 @@ class RepositoryTests(unittest.TestCase):
         self.assertEqual(self.stale.read_bytes(), b"keep")
         self.assertEqual(self.output.read_bytes(), b"keep")
 
+    def test_menu_leaves_results_visible_until_requested(self):
+        output = io.StringIO()
+        keys = ["?", "7", "0", "3", "?", "3", "11", "0"]
+        with patch("builtins.input", side_effect=keys) as read, redirect_stdout(output), \
+                patch.object(self.repo, "execute", side_effect=[101, OSError("模拟错误"), 0]) as run:
+            self.assertEqual(self.repo.interactive(), 0)
+        self.assertEqual([call.args[0] for call in run.call_args_list],
+                         [["doctor"], ["doctor"], ["guide"]])
+        text = output.getvalue()
+        self.assertEqual(text.count("Personal Storage"), 1)
+        self.assertIn("已取消", text)
+        self.assertIn("退出码 101", text)
+        self.assertIn("模拟错误", text)
+        self.assertNotIn("\x1b", text)
+        self.assertIn("回车", read.call_args.args[0])
+        self.assertIn("菜单", read.call_args.args[0])
+
+    def test_menu_redraw_reads_new_width_and_build_status(self):
+        output = io.StringIO()
+
+        def keys():
+            yield from ["1", "2", "1"]
+            os.environ["COLUMNS"] = "32"
+            yield from ["", ""]
+
+        with patch.dict(os.environ, COLUMNS="80"), patch("builtins.input", side_effect=keys()), \
+                patch.object(self.repo.subprocess, "run", side_effect=self.fake_compiler()), \
+                redirect_stdout(output):
+            self.assertEqual(self.repo.interactive(), 0)
+        _, wide, narrow = output.getvalue().split("Personal Storage")
+        self.assertIn("尚未构建", wide)
+        self.assertIn(str(self.output), wide)
+        self.assertIn("http://127.0.0.1:7878/", wide)
+        self.assertNotIn("运行与部署", wide)
+        self.assertIn("已存在", narrow)
+        self.assertRegex(wide, r"1\. .+  +9\. ")
+        self.assertNotRegex(narrow, r"1\. .+  +9\. ")
+        for key, (title, _) in self.repo.MENU.items():
+            self.assertIn(f"{key}. {title}", wide)
+            self.assertIn(f"{key}. {title}", narrow)
+
+    def test_guide_and_cli_build_keep_full_instructions_without_prompt(self):
+        for args in (["guide"], ["build", "--offline"]):
+            output = io.StringIO()
+            with patch("builtins.input", side_effect=AssertionError("子命令不应等待输入")), \
+                    patch.object(self.repo.subprocess, "run", side_effect=self.fake_compiler()), \
+                    redirect_stdout(output):
+                self.assertEqual(self.repo.execute(args), 0)
+            self.assertIn("运行与部署", output.getvalue())
+            self.assertIn("http://127.0.0.1:7878/", output.getvalue())
+
     def test_interactive_build_has_same_cleanup_and_offline_flags(self):
         write(self.stale)
         write(self.output)
