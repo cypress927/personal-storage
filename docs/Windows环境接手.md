@@ -1,6 +1,6 @@
 # Windows 环境接手 · 2026-12-20
 
-> **继续开发先看[当前进度](仓库环境改造进度.md)和[任务验收条件](Windows离线环境改造任务.md)。** 新版从本机采集 MSVC 时缩小了范围。已安装的 Kits 可按版本检查，便携 SDK 仍使用固定 NuGet 原包。下面命令使用本轮实测包，上一轮的包仍可用。
+> **继续开发先读 [Windows 离线环境复核](Windows离线环境复核.md)和[当前进度](仓库环境改造进度.md)。** 请从重复导入、导出时的临时 ZIP 回收开始。新版从本机采集 MSVC 时缩小了范围。已安装的 Kits 可按版本检查，便携 SDK 仍使用固定 NuGet 原包。下面命令使用本轮实测包，上一轮的包仍可用。
 
 分支 `codex/repository-environments`，设计起点 `07fc0d5`，核心实现 `21b6bae`。`25bc359` 完成逐项选择和 Rust 提取，`6b8c0b6` 增加了 macOS 可选原生组件和独立验证脚本。Windows x64 在此基础上增加独立的 `windows-sdk` 和 `msvc` 选项。日常操作见[构建用法](构建.md#便携-msvc)，实测与限制见[进度](仓库环境改造进度.md)。复测前请读 [AGENTS.md](../AGENTS.md) 和 [设计基线](仓库环境与离线资源.md)。
 
@@ -120,9 +120,9 @@ py -3 -B repo.py doctor
 
 ### 怎么确认实际使用的文件
 
-`218ef80` 的旧审计可能拼接同名前缀日志。新版按日志和命令分段核对程序与读取文件，不跨分段补全一次链接。每次跟踪后立即执行 `py -3 -B repo.py env report`，核对原命令的 `status` 和独立的 `audit.status`。`covered`、`missing` 和 `unobserved` 分别列出已证实、必要但缺失、此次未观察到的项目。预检失败时保留本次失败，先前成功不会替代它。普通执行不附带跟踪。
+`218ef80` 的旧审计可能拼接同名前缀日志。新版按日志和命令分段核对程序与读取文件，不跨分段补全一次链接。每次跟踪后立即执行 `py -3 -B repo.py env report`，核对原命令的 `status` 和独立的 `audit.status`。`covered`、`missing` 和 `unobserved` 分别列出已证实、必要但缺失、此次未观察到的项目。`env report` 优先显示最近一次尝试，环境比较另读最近一次执行。两处可能显示不同结果，再次运行 `doctor` 也会更新查询结果。详见[报告入口复核](Windows离线环境复核.md#4-失败提示与报告入口不一致)。普通执行不附带跟踪。
 
-`test --ui` 会复用已有编译产物，未观察到新的项目链接时请另看冷构建结果。实测 Chromium 的辅助进程有时只留下 0 字节片段。审计把数量记入 `unobserved`，不从空片段推断任何文件或程序。只有同一 Node 调用下的浏览器主进程独立记录了包内可执行程序及其 `icudtl.dat`，才可确认 Chromium。缺少该记录、其他工具的零字节日志或非空无命令头的片段均不能通过。审计覆盖指定读取，不能证明所有子进程和动态库都脱离了本机。
+`test --ui` 会复用已有编译产物，未观察到新的项目链接时请另看冷构建结果。实测 Chromium 的辅助进程有时只留下 0 字节片段。审计把数量记入 `unobserved`，不从空片段推断任何文件或程序。对于这些空片段，脚本会额外核对同一 Node 调用下的浏览器主进程是否独立记录了包内程序和 `icudtl.dat`。`8eb56e0` 的[审计复核](Windows离线环境复核.md#2-浏览器审计可能误通过)发现，三组 UI 脚本与浏览器启动仍分别统计。历史记录能证明观察到了包内浏览器，尚不能据此确认每组脚本的浏览器来源。
 
 1. 在一次性副本中创建上述方案，执行 `py -3 -B repo.py env use win-portable` 后再运行审计。旧方案未声明的原生组件继续用本机，显式 `off`、缺件和架构不匹配会停止。按[微软命令行工具说明](https://learn.microsoft.com/en-us/cpp/build/building-on-the-command-line?view=msvc-170)核对 x64 环境。绑定仅作用于子进程，设置 `VCINSTALLDIR` 和 `VSCMD_ARG_TGT_ARCH=x64` 使锁定版 `find-msvc-tools` 沿用指定环境，避免从注册表重新选择系统 UCRT。
 2. 执行 `py -3 -B tests/windows_isolated.py doctor`，再用 `py -3 -B tests/windows_isolated.py build` 审计从零构建。全包时要求包内编译器读取 `vector`、`vcruntime.h`，包内链接器读取 VC 运行库。完整构建还要求最终链接记录同时出现项目对象文件、包内 Rust 标准库、SDK 和 VC 的库。普通 `doctor` 或 `env report` 无法代替文件审计。
