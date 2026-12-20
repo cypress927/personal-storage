@@ -9,7 +9,8 @@ import subprocess
 import tempfile
 import zipfile
 
-from support import Client, CONTENT, WORK, instance, server
+from scenarios import run_scenarios
+from support import Client, CONTENT, SCRATCH, server
 
 
 def reject(binary, *args):
@@ -134,7 +135,7 @@ def foreign_backup(source):
     with zipfile.ZipFile(source) as archive:
         entries = {name: archive.read(name) for name in archive.namelist()}
     key = "state/drive.sqlite3"
-    with tempfile.TemporaryDirectory(dir=WORK) as isolated:
+    with tempfile.TemporaryDirectory(dir=SCRATCH) as isolated:
         path = Path(isolated) / "copy.sqlite3"
         path.write_bytes(entries[key])
         with closing(sqlite3.connect(path)) as db:
@@ -269,9 +270,5 @@ def exercise(binary):
 
 
 if __name__ == "__main__":
-    with instance("incompatible") as binary:
-        check_incompatible_database(binary)
-    with instance("settings") as binary:
-        check_reset_settings(binary)
-    with instance("ops") as binary:
-        exercise(binary)
+    run_scenarios(database=check_incompatible_database, settings=check_reset_settings,
+                  maintenance=exercise)

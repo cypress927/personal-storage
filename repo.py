@@ -19,7 +19,7 @@ from urllib.request import urlopen
 
 sys.dont_write_bytecode = True
 from tools.repository.paths import TOOL_DIRS, ensure, project_version, script_path, validate
-from tools.repository import assets, commands, delivery, environment, profiles, reports, vcs
+from tools.repository import assets, commands, delivery, environment, profiles, real, reports, runner, suites, vcs
 
 ROOT = script_path(__file__).parent
 WORK = ROOT / ".work"
@@ -288,16 +288,21 @@ def publish(profile):
     print(f"已构建 {DIST / PROGRAM}")
 
 
-def docs(check):
-    """Regenerate the self-contained preview without touching runtime data."""
-    directory = ROOT / "docs"
-    validate(directory, True)
-    out = directory / "网盘设计方案.html"
+def checked_version():
     version = project_version(ROOT)
     if not version:
         raise ValueError("无法读取 Cargo.toml 的版本号")
     if locked_version("cloud-drive") != version:
         raise ValueError(f"请将 Cargo.lock 中 cloud-drive 的版本号同步至 {version}")
+    return version
+
+
+def docs(check):
+    """Regenerate the self-contained preview without touching runtime data."""
+    directory = ROOT / "docs"
+    validate(directory, True)
+    out = directory / "网盘设计方案.html"
+    version = checked_version()
     for path in (ROOT / "README.md", ROOT / "README.en.md", ROOT / "web/index.html", directory / "构建.md"):
         text = path.read_text(encoding="utf-8")
         target = text.partition("\n")[0] if path.suffix == ".md" else text
@@ -323,45 +328,23 @@ def docs(check):
     print(f"已更新 {out} · {version}", flush=True)
 
 
-def verify(args, env, extra):
+def verify(args, env, base):
     """Exercise the release build in .work. Only verify cleans and publishes."""
     publishing = args.action == "verify"
-    if publishing:
-        clean()
-    elif getattr(args, "full", False) and check_clean_target():
-        print("全面测试将重新编译，保留 dist/ 目录", flush=True)
-        shutil.rmtree(TARGET)
+    offline = args.offline or env.get("CARGO_NET_OFFLINE") == "true"
+    problems = real.stage(ROOT, env, args, base, args.modules, strict=publishing or args.full)
+    problems.update(getattr(args, "problems", {}))
+    tasks = suites.tasks(args.modules, env, base, offline, problems)
+    if not runner.stop_requested(env):
+        if publishing:
+            clean()
+        elif getattr(args, "full", False) and check_clean_target():
+            print("全面测试将重新编译，保留 dist/ 目录", flush=True)
+            shutil.rmtree(TARGET)
     env.pop("PYTHONOPTIMIZE", None)
     env["PROFILE"] = "release"
-    locked = ["--locked"] + (["--offline"] if args.offline or env.get("CARGO_NET_OFFLINE") == "true" else [])
-    commands = [
-        [sys.executable, "-B", "tests/repo_check.py"],
-        ["cargo", "fmt", "--check"],
-        ["cargo", "build", "--release", *locked],
-        ["cargo", "clippy", "--release", "--all-targets", *locked, "--", "-D", "warnings"],
-        ["cargo", "test", "--release", *locked],
-    ]
-    commands.extend([sys.executable, "-B", f"tests/{name}.py"]
-                    for name in ("smoke", "library", "collections_check", "photos", "live", "media_sources", "video", "visual", "ops",
-                                 "jobs", "background", "models_check", "remote_files", "remote_site"))
-    if args.ui:
-        commands.append([sys.executable, "-B", "tests/repo_gui.py"])
-        commands.extend([["node", "tests/ui.cjs"], ["node", "tests/media_ui.cjs"], ["node", "tests/visual_ui.cjs"]])
-    # Extended scenarios include the ordinary smoke pass of the same script.
-    extended = {piece for cmd in extra for piece in cmd if piece.startswith("tests/")}
-    commands = [cmd for cmd in commands if cmd[-1] not in extended]
-    for cmd in commands + extra:
-        if cmd[0] in ("cargo", "node"):
-            cmd[0] = environment.executable(env, cmd[0])
-        print("→", " ".join(cmd), flush=True)
-        result = subprocess.run(cmd, cwd=ROOT, env=env)
-        if result.returncode:
-            return result.returncode
-    if publishing:
-        publish("release")
-    else:
-        print("所选测试通过，已保留 .work/ 中的编译产物，dist/ 保持原样。")
-    return 0
+    status, args.module_results = runner.run(ROOT, env, tasks, args.jobs)
+    return status
 
 
 def guide():
@@ -458,20 +441,37 @@ def parse(argv):
         if name == "build":
             command.add_argument("--debug", action="store_true", help="构建调试版")
         if name == "test":
+            command.add_argument("--list", action="store_true", help="列出可独立选择的测试模块和前置条件")
+            command.add_argument("--only", action="extend", nargs="+", metavar="模块", help="只运行指定模块与必要的前置步骤")
+            command.add_argument("--failed", action="store_true", help="局部重试最近一次模块测试的失败和阻塞项")
             command.add_argument("--full", action="store_true", help="从头构建并进行全部离线测试，成功后允许导出本机快照")
             command.add_argument("--filter", help="只运行名称含指定文本的 Rust 测试")
             command.add_argument("--all", action="store_true",
                                  help="检查文档，增量构建发布版并运行常规回归，保留 dist/")
         if name in ("test", "verify"):
+            command.add_argument("--jobs", type=int, choices=range(1, 9), default=0, metavar="1..8",
+                                 help="最多同时执行的模块数，默认自动，1 为串行")
             command.add_argument("--real", choices=profiles.REAL,
                                  help="在常规回归上增加真实材料测试，媒体和视觉包含界面回归")
             command.add_argument("--ui", action="store_true",
                                  help="增加 Playwright 浏览器回归" + ("，包含 --all" if name == "test" else ""))
     args = parser.parse_args(argv)
     if args.action == "test":
-        if args.full and (args.all or args.ui or args.real or args.filter is not None or args.profile):
+        presets = args.all or args.ui or bool(args.real)
+        if sum((args.list, args.failed, bool(args.only), args.full, args.filter is not None, presets)) > 1:
+            parser.error("请选择一个测试范围，--only、--failed、--list、--full 和 --filter 分别独立使用")
+        if args.list and (args.jobs or args.profile or args.offline):
+            parser.error("查看模块清单请单独运行 test --list")
+        if args.jobs and not (presets or args.full or args.only or args.failed):
+            parser.error("--jobs 控制模块并发，请先选择测试模块、回归范围或全面测试")
+        if args.only:
+            try:
+                args.modules = suites.select(args.only)
+            except ValueError as exc:
+                parser.error(str(exc))
+        if args.full and args.profile:
             parser.error("全面测试使用当前完整环境，请单独运行 test --full")
-        if args.filter is not None and (args.all or args.ui or args.real or not args.filter.strip() or args.filter.startswith("-")):
+        if args.filter is not None and (not args.filter.strip() or args.filter.startswith("-")):
             parser.error("请单独运行 test --filter 测试名称")
     return args
 
@@ -485,6 +485,15 @@ def execute(argv):
 
 
 def run_action(args):
+    if args.action == "test" and args.list:
+        group = None
+        for item in suites.catalog():
+            if item["group"] != group:
+                group = item["group"]
+                print(group)
+            needed = "、".join(item["requires"] + item["assets"])
+            print(f"  {item['id']:<17} {item['label']} · {item['description']}" + (f" · 需要 {needed}" if needed else ""))
+        return 0
     if args.action == "gui":
         from tools.repository import gui_server
         return gui_server.run(ROOT, open_browser=not args.no_browser)
@@ -501,6 +510,10 @@ def run_action(args):
             if args.operation == "prepare":
                 return delivery.prepare_environment(ROOT, build_environment(), args.offline, prepare_runtime)
             return delivery.run(ROOT, args)
+        if args.action == "test" and args.failed:
+            args.only = reports.retry_ids(ROOT, profiles.read(ROOT, args.profile)["name"])
+            args.modules = suites.select(args.only)
+            print("局部重试 · " + "、".join(args.only) + " · 不会签发导出资格", flush=True)
         if getattr(args, "full", False):
             return delivery.full_test(ROOT, args, compile_action)
         if args.action == "doctor":
@@ -524,11 +537,18 @@ def compile_action(args):
     real_mode = getattr(args, "real", None)
     if real_mode in ("media", "vision", "all"):
         args.ui = True
-    suite = args.action == "verify" or (args.action == "test" and (args.all or args.ui or real_mode))
-    if suite:
-        docs(check=True)
-    validate(TARGET, True)
-    if suite or args.action == "build":
+    preset = args.action == "verify" or (args.action == "test" and (args.all or args.ui or real_mode))
+    if preset:
+        args.modules = suites.preset(args.ui, real_mode, getattr(args, "full", False))
+        if args.action == "verify" or args.full:
+            # No destructive cleanup until documentation and version checks pass.
+            docs(check=True)
+        else:
+            checked_version()
+    suite = bool(getattr(args, "modules", None))
+    if not suite or any("cargo" in m.resources for m in args.modules):
+        validate(TARGET, True)
+    if (suite and any(m.id == "build" for m in args.modules)) or args.action == "build":
         profile_dir = "debug" if getattr(args, "debug", False) else "release"
         validate(TARGET / profile_dir, True)
         validate(TARGET / profile_dir / PROGRAM, False)
@@ -544,12 +564,15 @@ def compile_action(args):
     try:
         if suite:
             with tempfile.TemporaryDirectory(dir=WORK / "tmp", prefix="suite-") as temp:
-                extra = []
-                if real_mode:
-                    from tools.repository import real
-                    extra = real.commands(ROOT, env, args, Path(temp))
                 with environment.browser_session(profile, env, versions):
-                    result = verify(args, env, extra)
+                    result = verify(args, env, Path(temp))
+            if not result and runner.stop_requested(env):
+                result = 130
+            if not result:
+                if args.action == "verify":
+                    publish("release")
+                elif not args.full:
+                    print("所选测试通过，dist/ 保持原样。")
             status = result
         else:
             status = cargo_action(args, env)

@@ -87,27 +87,38 @@ def collect(root, env, args, part, dest, source=None):
     return {"version": digest(root / "tools" / spec)[:12]}
 
 
-def stage(root, env, args, parts, base):
+def stage(root, env, args, parts, base, *, problems=None):
     profile = environment.choose_profile(root, args)
-    paths, _ = profiles.resolve(root, profile["sources"], parts)
+    paths, _ = profiles.resolve(root, profile["sources"], parts, problems=problems)
     for part in parts:
-        if part not in paths:
-            if part == "fixtures":
-                raise ValueError("请先用 env prepare 准备完整环境，或用 pack import 导入已验证的环境")
-            if getattr(args, "real", None):
-                source = local_source(root, env, part)
-                if not source:
-                    raise ValueError(f"本机缺少 {part}，请先用 env prepare 准备材料或导入完整环境")
-                collect(root, env, args, part, base, source)
-            else:
-                collect(root, env, args, part, base)
-        elif part == "fixtures":
-            copy_files(root, paths[part], base, part)
+        if problems is not None and part in problems:
+            continue
+        try:
+            _stage_part(root, env, args, paths, part, base)
+        except (OSError, ValueError) as exc:
+            if problems is None:
+                raise
+            problems[part] = str(exc)
+
+
+def _stage_part(root, env, args, paths, part, base):
+    if part not in paths:
+        if part == "fixtures":
+            raise ValueError("请先用 env prepare 准备完整环境，或用 pack import 导入已验证的环境")
+        if getattr(args, "real", None) or getattr(args, "only", None):
+            source = local_source(root, env, part)
+            if not source:
+                raise ValueError(f"本机缺少 {part}，请先用 env prepare 准备材料或导入完整环境")
+            collect(root, env, args, part, base, source)
         else:
-            name = folder(part)
-            copy_files(root, directory(paths[part], name), directory(base, name, create=True), part)
-            if not check(root, env, base, part):
-                raise ValueError(f"包中 {part} 与当前项目不匹配，请更换资源包")
+            collect(root, env, args, part, base)
+    elif part == "fixtures":
+        copy_files(root, paths[part], base, part)
+    else:
+        name = folder(part)
+        copy_files(root, directory(paths[part], name), directory(base, name, create=True), part)
+        if not check(root, env, base, part):
+            raise ValueError(f"包中 {part} 与当前项目不匹配，请更换资源包")
 
 
 def models(root, env, args):

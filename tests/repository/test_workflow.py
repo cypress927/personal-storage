@@ -63,6 +63,7 @@ class WorkflowTests(unittest.TestCase):
             packages.deploy_many(self.root, profile["name"], profiles.available_components())
             if change:
                 change()
+            args.module_results = [dict(id=m.id, status="passed") for m in repo.suites.preset(True, "all", True)]
             reports.record(self.root, args, {}, profile, {"target": profiles.target()}, code)
             return code
 
@@ -140,6 +141,17 @@ class WorkflowTests(unittest.TestCase):
             delivery.full_test(self.root, repo.parse(["test", "--full"]),
                                lambda args: (_ for _ in ()).throw(KeyboardInterrupt()))
         self.assertFalse(delivery.status(self.root)["canExport"])
+
+    def test_stop_during_final_recheck_revokes_previous_pass(self):
+        self.prepare()
+        self.assertEqual(self.full(), 0)
+        self.assertTrue(delivery.status(self.root)["canExport"])
+        marker = self.root / "stop"
+        with patch.dict(os.environ, CLOUD_DRIVE_TEST_STOP=str(marker)):
+            self.assertEqual(self.full(change=marker.touch), 130)
+        self.assertFalse(delivery.status(self.root)["canExport"])
+        self.assertEqual(reports.latest(self.root, profiles.FULL)["status"], 130)
+        self.assertIn("已停止", reports.summary(reports.latest(self.root)))
 
     def test_tampered_deployment_or_lock_cannot_pass_and_retries_are_safe(self):
         key = self.prepare()

@@ -7,7 +7,7 @@ import re
 import subprocess
 import tempfile
 
-from . import profiles
+from . import profiles, suites
 from .paths import RUST_CORE, TOOL_DIRS, directory, load, program_path, save, validate, windows_keys
 
 MSVC_FLAGS = "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS"
@@ -174,15 +174,27 @@ def probe(root, env, *cmd):
     return ""
 
 
-def required_tools(root, env, suite, ui):
-    checks = [("rustc", "-vV"), ("cargo", "-V")]
-    if suite:
-        checks.extend([("rustfmt", "-V"), ("cargo-clippy", "-V"), ("cargo-fmt", "--version")])
+def required_tools(root, env, suite, ui, *, rust=True, selected=None, problems=None):
+    checks = [("rustc", "-vV"), ("cargo", "-V")] if rust else []
+    if suite and (selected is None or "fmt" in selected):
+        checks.extend([("rustfmt", "-V"), ("cargo-fmt", "--version")])
+    if suite and (selected is None or "clippy" in selected):
+        checks.append(("cargo-clippy", "-V"))
     versions = {}
     for name, flag in checks:
-        output = probe(root, env, executable(env, name), flag)
+        try:
+            output = probe(root, env, executable(env, name), flag)
+        except FileNotFoundError:
+            # On Windows the lookup happens before probe starts the process.
+            if problems is None:
+                raise
+            output = ""
         if not output:
-            raise ValueError(f"{name} 无法运行，请用 doctor 检查环境并补齐 Rust 工具组")
+            message = f"{name} 无法运行，请用 doctor 检查环境并补齐 Rust 工具组"
+            if problems is not None and name in ("rustfmt", "cargo-fmt", "cargo-clippy"):
+                problems.setdefault("clippy" if name == "cargo-clippy" else "fmt", message)
+                continue
+            raise ValueError(message)
         versions[name] = output.splitlines()[0]
         if name == "rustc":
             match = re.search(r"^host: ([A-Za-z0-9_-]+)$", output, re.M)
@@ -256,14 +268,64 @@ def check_target(paths, versions, info=None):
         raise ValueError("包内 Chromium 修订与所选 Playwright 不匹配")
 
 
+def _selected_tools(root, args, env, profile, prepare_runtime):
+    """Each tool group is optional until a selected task actually needs it."""
+    parts = suites.parts(args.modules)
+    versions = {}
+    args.problems = {}
+
+    def prepare(needed, selected):
+        # Commit environment changes only for a usable group. In particular a
+        # broken local browser must not stop a file test or change its PATH.
+        child = env.copy()
+        try:
+            paths, info = profiles.resolve(root, profile["sources"], needed)
+            rust = "rust" in needed
+            extended = bool(selected & {"clippy", "fmt"})
+            if "v8" in needed:
+                bind_build(root, child, paths, suite=extended)
+            else:
+                bind(root, child, paths, system_rust=rust and "rust" not in paths, suite=extended)
+            observed = required_tools(root, child, extended, not rust, rust=rust,
+                                      selected=selected, problems=args.problems)
+            check_target(paths, observed, info)
+            if "v8" in needed:
+                if "v8" in paths:
+                    child["CLOUD_DRIVE_V8"] = str(paths["v8"])
+                try:
+                    prepare_runtime(child, args.offline)
+                except (OSError, ValueError) as exc:
+                    # Formatting only reads Rust source and does not link V8.
+                    args.problems.update(dict.fromkeys(selected - {"fmt"}, str(exc)))
+        except (OSError, ValueError) as exc:
+            # A missing SDK or a broken dependency deployment can still leave
+            # formatting usable. Bind only Rust, from the very same source.
+            if "fmt" in selected and "v8" in needed:
+                prepare(("rust",), {"fmt"})
+                selected = selected - {"fmt"}
+            args.problems.update(dict.fromkeys(selected, str(exc)))
+        else:
+            versions.update(observed)
+            env.clear()
+            env.update(child)
+
+    for resource, group in (("cargo", profiles.build_parts()), ("browser", profiles.UI)):
+        needed = tuple(key for key in group if key in parts)
+        if needed:
+            prepare(needed, {m.id for m in args.modules if resource in m.resources})
+    return versions
+
+
 def preflight(root, args, env, prepare_runtime, *, suite=False):
     profile = choose_profile(root, args)
+    offline_mode(env, args.offline)
+    if suite and args.action == "test" and not getattr(args, "full", False):
+        return profile, _selected_tools(root, args, env, profile, prepare_runtime)
     ui = getattr(args, "ui", False)
     parts = profiles.build_parts() + (profiles.UI if ui else ())
     sources = profile["sources"]
     print(" · ".join(f"{k}={sources[k][:12]}" for k in parts), flush=True)
     paths, info = profiles.resolve(root, sources, parts)
-    offline_mode(env, args.offline)
     bind_build(root, env, paths, suite=suite)
     versions = required_tools(root, env, suite, ui)
     args.observed_versions = versions

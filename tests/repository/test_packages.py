@@ -389,6 +389,18 @@ class PackageTests(unittest.TestCase):
         base.rmdir()
         self.assertTrue(packages.deploy(self.root, key, "rust").exists())
 
+    def test_partial_preflight_keeps_damaged_material_separate(self):
+        key = packages.import_pack(self.root, self.path)
+        compiler = packages.deploy(self.root, key, "rust") / "compiler"
+        compiler.write_bytes(b"damaged")
+        problems = {}
+        paths = packages.deploy_many(self.root, key, ["rust", "v8"], problems=problems)
+        self.assertEqual(list(problems), ["rust"])
+        self.assertEqual(list(paths), ["v8"])
+        self.assertEqual(compiler.read_bytes(), b"damaged")
+        with self.assertRaisesRegex(ValueError, "展开文件"):
+            packages.deploy_many(self.root, key, ["rust", "v8"])
+
     def test_broken_original_cannot_be_used_even_with_deployment_and_can_be_repaired(self):
         digest = packages.import_pack(self.root, self.path)
         packages.deploy(self.root, digest, "v8")

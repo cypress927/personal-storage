@@ -8,14 +8,14 @@ import re
 import sys
 import uuid
 
-from . import profiles, vcs
+from . import profiles, suites, vcs
 from .environment import probe
 from .paths import digest, directory, load, save_json, text_digest, validate
 
 
 UNKNOWN = "unknown"
 UNSTABLE_INPUTS = "无法确认执行前后的源码、锁文件和提交一致，请重新验证"
-RUN = re.compile(r"(?:build|test|verify|check)(?: --(?:debug|all|ui|full|filter))?"
+RUN = re.compile(r"(?:build|test|verify|check)(?: --(?:debug|all|ui|full|filter|only))?"
                  r"(?: --real (?:" + "|".join(map(re.escape, profiles.REAL)) + r"))?")
 
 
@@ -162,6 +162,8 @@ def _record_source(result, args, root, env):
 def _scope(args):
     if getattr(args, "full", False):
         return profiles.FULL
+    if getattr(args, "only", None):
+        return "test --only"
     if getattr(args, "filter", None):
         return "test --filter"
     flags = ("debug", "ui" if getattr(args, "ui", False) else "all")
@@ -170,7 +172,9 @@ def _scope(args):
     return f"{scope} --real {real}" if real else scope
 
 
-def _sources(profile, scope):
+def _sources(profile, scope, modules=()):
+    if scope == "test --only":
+        return {part: profile["sources"][part] for part in suites.parts(modules)}
     if scope == profiles.FULL:
         return {part: profile["sources"][part] for part in profiles.available_components()}
     parts = profiles.build_parts() + (profiles.UI if "--ui" in scope else ())
@@ -217,6 +221,24 @@ def scopes(root, *, strict=False):
     return runs
 
 
+def retry_ids(root, environment):
+    """Use only known IDs. Commands, paths and prerequisites come from this checkout."""
+    last = max((r for r in scopes(root, strict=True).values() if "modules" in r),
+               key=lambda r: r["time"], default=None)
+    if not last:
+        raise ValueError("没有可重试的模块测试记录")
+    if last.get("environment") != environment:
+        raise ValueError("最近测试使用了其他环境，请切回原环境或重新选择模块")
+    rows = last["modules"]
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        raise ValueError("模块测试记录损坏，请重新选择模块")
+    ids = [row.get("id") for row in rows if row.get("status") in ("failed", "blocked")]
+    if not ids:
+        raise ValueError("最近一次模块测试没有失败或被阻塞的项目")
+    suites.select(ids)
+    return ids
+
+
 def latest(root, scope=None):
     """A preflight or tracker attempt must not masquerade as the previous build."""
     folder = directory(root, ".local", "reports")
@@ -237,6 +259,8 @@ def summary(record):
     status = record.get("status")
     action = "预检" if record.get("phase") == "preflight" else "命令"
     execution = action + ("结果未确认" if status is None else f"失败（退出码 {status}）" if status else "通过")
+    if status == 130 and "modules" in record:
+        execution = "测试已停止"
     labels = {"passed": "通过", "incomplete": "证据不足", "failed": "失败",
               "pending": "尚未完成", "not_run": "未执行"}
     audit = labels.get(record.get("audit", {}).get("status"), "状态未知")
@@ -321,7 +345,7 @@ def _preflight_record(root, args, attempt, status):
         attempt["scope"] = _scope(args)
         try:
             profile = profiles.read(root, getattr(args, "profile", None))
-            attempt["sources"] = _sources(profile, attempt["scope"])
+            attempt["sources"] = _sources(profile, attempt["scope"], getattr(args, "modules", ()))
         except (ValueError, OSError):
             attempt["sources"] = {}
     _record_source(attempt, args, root, os.environ)
@@ -372,7 +396,9 @@ def record(root, args, env, profile, versions, status):
         result = {"time": datetime.now(timezone.utc).isoformat(), "scope": scope,
                   "status": int(status), "network": _network(args), "audit": getattr(args, "audit", {"status": "not_run"}),
                   "host": host_info(root, env),
-                  "tools": _tools(versions), "sources": _sources(profile, scope)}
+                  "tools": _tools(versions), "sources": _sources(profile, scope, getattr(args, "modules", ()))}
+        if hasattr(args, "module_results"):
+            result.update(environment=profile["name"], modules=args.module_results)
         _record_source(result, args, root, env)
         if scope != profiles.FULL or status:
             publish_execution(root, result)
@@ -387,7 +413,8 @@ def _differences(old, scope, context, profile, versions):
     for key, label in (("lock", "Cargo.lock"), ("code", "源码"), ("revision", "提交")):
         if context["source"][key] != previous[key]:
             changes.append(label)
-    if old["sources"] != _sources(profile, scope):
+    modules = suites.select([m["id"] for m in old["modules"]]) if scope == "test --only" else ()
+    if old["sources"] != _sources(profile, scope, modules):
         changes.append("组件来源")
     host = old["host"]
     if "sdk_source" not in host and host.get("sdk_nuget"):
@@ -459,7 +486,7 @@ def evidence(root, profile, versions=None, env=None, *, components=None):
     try:
         previous = scopes(root, strict=True)
         for scope, old in previous.items():
-            if (not RUN.fullmatch(scope)
+            if (not RUN.fullmatch(scope) or scope == "test --only"
                     or (components is not None and not _sources(profile, scope).keys() <= components.keys())
                     or old["status"] != 0 or old["scope"] != scope or "source_after" in old
                     or _differences(old, scope, context, profile, versions)):

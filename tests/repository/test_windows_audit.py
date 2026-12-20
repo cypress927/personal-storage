@@ -163,7 +163,8 @@ class WindowsAuditTests(unittest.TestCase):
         node = self.roots["node"] + r"\bin\node.exe"
         browser = self.roots["browser"] + r"\chromium_headless_shell-1234\chrome-headless-shell-win64"
         for n, name in enumerate(("ui.cjs", "media_ui.cjs", "visual_ui.cjs")):
-            self.log(f"node.{n}", f'#Command: "{node}" tests/{name}', str(ROOT / "tests" / name),
+            option = " --skip-layout" if name == "ui.cjs" else ""
+            self.log(f"node.{n}", f'#Command: "{node}" tests/{name}{option}', str(ROOT / "tests" / name),
                      self.roots["playwright"] + r"\playwright\index.js")
         with self.assertRaisesRegex(ValueError, "Chromium"):
             self.check("test", ui=True)

@@ -2,7 +2,7 @@
 import json
 import os
 
-from . import packages, profiles, reports
+from . import packages, profiles, reports, runner, suites
 from .paths import digest, directory, load, lock_info, project_version, save_json, validate
 
 
@@ -54,6 +54,10 @@ def full_test(root, args, command):
 
 
 def _finish_test(root, key, result):
+    expected = [m.id for m in suites.preset(True, "all", True)]
+    rows = result.get("modules", [])
+    if ([row["id"] for row in rows] != expected or any(row["status"] != "passed" for row in rows)):
+        raise ValueError("全面测试未全部通过，不能导出，请重新运行全面测试")
     if "source_after" in result:
         raise ValueError("全面测试结果未能确认，无法导出，请核对上方提示后重新测试")
     print("正在复核测试使用的全部材料和源码", flush=True)
@@ -62,6 +66,9 @@ def _finish_test(root, key, result):
     materials = packages.check_snapshot(root, key, require_deployed=True)
     if profiles.active(root) != key or result.get("source") != reports._source(root, os.environ):
         raise ValueError(reports.UNSTABLE_INPUTS)
+    if runner.stop_requested(os.environ):
+        reports.publish_execution(root, dict(result, status=130))
+        return 130
     if "validation" in meta:
         reports.publish_execution(root, result)
         print("已导入的交付包复测通过。原文件可直接使用。")

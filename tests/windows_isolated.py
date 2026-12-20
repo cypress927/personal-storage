@@ -227,7 +227,9 @@ def audit(logs, blocked, record, action, ui=False, *, host_vc=None, summary=None
             if parent:
                 for name in UI_SCRIPTS:
                     path = canonical(ROOT / "tests" / name)
-                    if path in inputs and canonical(args.strip('"')) in (path, canonical("tests/" + name)):
+                    # A layout-only launch does not exercise the main UI scenarios.
+                    command = args.removesuffix(" --SKIP-LAYOUT") if name == "ui.cjs" else args
+                    if path in inputs and canonical(command.strip('"')) in (path, canonical("tests/" + name)):
                         scripts_by_parent.setdefault(parent[1], set()).add(name)
         if ui and "--TYPE=" not in args and (child := BROWSER_LOG.fullmatch(log)):
             if image not in browsers:

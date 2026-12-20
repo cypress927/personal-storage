@@ -23,10 +23,15 @@ class CommandTests(unittest.TestCase):
             ("prepare", {}, ["env", "prepare"]),
             ("prepare", {"offline": True}, ["env", "prepare", "--offline"]),
             ("full", {}, ["test", "--full"]),
+            ("full", {"jobs": 1}, ["test", "--full", "--jobs", "1"]),
+            ("test", {"suite": "only", "modules": ["library", "search", "library"], "jobs": 8},
+             ["test", "--only", "library", "search", "--jobs", "8"]),
+            ("test", {"suite": "only", "modules": ["docs"]}, ["test", "--only", "docs"]),
             ("test", {"suite": "rust"}, ["test"]),
             ("test", {"suite": "rust", "filter": "upload::"}, ["test", "--filter", "upload::"]),
             ("test", {"suite": "check"}, ["check"]),
             ("test", {"suite": "ui"}, ["test", "--ui"]),
+            ("test", {"suite": "all", "jobs": 3}, ["test", "--all", "--jobs", "3"]),
             ("test", {"suite": "all"}, ["test", "--all"]),
             ("export", {"name": "测试-1.0"}, ["pack", "export", "测试-1.0"]),
             ("import", {"path": '"C:\\my files\\环境.zip"', "sha256": KEY},
@@ -48,6 +53,12 @@ class CommandTests(unittest.TestCase):
         for action, values in (
             ("shell", {}), ("build", {"args": ["--help"]}), ("prepare", {"offline": "true"}),
             ("test", {"suite": "rust", "filter": "--ignored"}), ("test", {"suite": "all", "filter": "abc"}),
+            ("test", {"suite": "only", "modules": ["docs", "--full"]}),
+            ("test", {"suite": "only", "modules": []}), ("test", {"suite": "only", "modules": "docs"}),
+            ("test", {"suite": "only", "modules": [42]}), ("test", {"suite": "rust", "jobs": 2}),
+            ("test", {"suite": "check", "jobs": 1}), ("test", {"suite": "ui", "jobs": -1}),
+            ("test", {"suite": "all", "jobs": "2"}), ("full", {"jobs": True}), ("full", {"jobs": 9}),
+            ("full", {"modules": ["docs"]}), ("full", {"jobs": 0}),
             ("test", {"suite": "full"}), ("import", {"path": 42}), ("import", {"path": "x.zip", "sha256": "xx"}),
             ("use", {"key": "-h"}), ("export", {"name": "../name"}), ("export", {"name": "--help"}),
             ("clean", {}), ("clean-cache", {"confirmed": 1}), ("remove", {"key": KEY}), ("purge", {"key": KEY}),
@@ -124,15 +135,42 @@ class ServerTests(unittest.TestCase):
         self.root = Path(sandbox.name)
         gui = self.root / "tools/repository/gui"
         gui.mkdir(parents=True)
-        for name in ("index.html", "app.css", "app.js"):
+        for name in ("index.html", "app.css", "app.js", "tests.js"):
             (gui / name).write_text(name, encoding="utf-8")
         (self.root / "repo.py").write_text("""
-import os, sys, time
+import json, os, sys, time
 from pathlib import Path
 assert Path(os.environ["TMPDIR"]) == Path.cwd() / ".work/tmp"
 with open("calls", "a") as stream:
     print(*sys.argv[1:], file=stream)
-if sys.argv[1] == "build":
+if sys.argv[1:3] == ["test", "--only"]:
+    prefix = os.environ["CLOUD_DRIVE_TEST_EVENTS"]
+    marker = Path(os.environ["CLOUD_DRIVE_TEST_STOP"])
+    assert not marker.exists() and marker.parent.parent == Path(os.environ["TMPDIR"])
+    def send(key, **event):
+        print(prefix + json.dumps(dict(id=key, **event), ensure_ascii=False))
+    def status(key, value):
+        send(key, label=key, status=value, seconds=2.5, code=None, reason="")
+    status("docs", "waiting")
+    status("repo", "waiting")
+    status("docs", "running")
+    if Path("interrupt").exists():
+        print("进程意外退出")
+        sys.exit(7)
+    for index in range(100):
+        send("docs", log="文" * 500)
+    send("docs", log="最后一行")
+    print("已开始")
+    for _ in range(500):
+        if marker.exists():
+            break
+        time.sleep(.01)
+    assert marker.exists()
+    status("repo", "stopped")
+    status("docs", "passed")
+    print("停止完成")
+    sys.exit(130)
+elif sys.argv[1] == "build":
     print("已开始")
     for _ in range(500):
         if Path("resume").exists():
@@ -187,6 +225,7 @@ else:
         self.assertTrue(self.origin.startswith("http://127.0.0.1:"))
         self.assertEqual(self.request("/", Authorization=""), "index.html")
         self.assertEqual(self.request("/app.js"), "app.js")
+        self.assertEqual(self.request("/tests.js"), "tests.js")
         self.assertEqual(self.request("/app.css"), "app.css")
         self.request("/../repo.py", expected=404)
         self.request("/api/state", expected=403, Host="example.com")
@@ -201,6 +240,50 @@ else:
         self.request("/api/run", {"id": "1", "action": "build", "active": "system"}, 409)
         self.request("/api/run", {"id": "1", "action": "remove", "key": KEY, "confirmed": True}, 409)
         self.assertFalse((self.root / "calls").exists())
+
+    def test_test_events_and_stop_are_bound_to_current_task(self):
+        run = {"action": "test", "id": "one", "suite": "only", "modules": ["docs", "repo"], "active": KEY}
+        stop = {"id": "one", "action": "stop"}
+        self.request("/api/run", stop, 409)
+        self.request("/api/run", run)
+        job = self.wait_for_job(False)
+        self.assertEqual(job["active"], KEY)
+        self.assertNotIn("最后一行", job["log"])
+        docs, repo = job["modules"]
+        self.assertEqual((docs["status"], repo["status"]), ("running", "waiting"))
+        self.assertEqual(docs["seconds"], 2.5)
+        self.assertTrue(docs["truncated"])
+        self.assertEqual(len(docs["log"]), gui_server.MODULE_LOG_LIMIT)
+        self.assertTrue(docs["log"].endswith("最后一行"))
+        self.assertFalse(repo["log"])
+        self.request("/api/run", dict(stop, id="other"), 409)
+        self.request("/api/run", dict(stop, path="stop"), 400)
+        self.assertTrue(self.request("/api/run", stop)["job"]["stopping"])
+        self.assertTrue(self.request("/api/run", stop)["job"]["stopping"])
+        done = self.wait_for_job()
+        self.assertEqual(done["status"], "stopped")
+        self.assertEqual([row["status"] for row in done["modules"]], ["passed", "stopped"])
+        self.assertEqual(self.request("/api/run", stop)["job"], done)
+        self.assertEqual(self.request("/api/run", run)["job"], done)
+        self.assertEqual(list((self.root / ".work/tmp").iterdir()), [])
+        self.status.return_value = {"active": "system"}
+        self.request("/api/refresh", {})
+        self.request("/api/run", dict(run, id="two"), 409)
+        self.request("/api/run", {"id": "three", "action": "doctor"})
+        self.request("/api/run", stop, 409)
+        self.request("/api/run", dict(stop, id="three"), 409)
+        self.assertNotIn("modules", self.wait_for_job())
+        self.assertEqual((self.root / "calls").read_text().splitlines(), ["test --only docs repo", "doctor"])
+
+    def test_interrupted_cli_leaves_no_modules_running(self):
+        (self.root / "interrupt").touch()
+        self.request("/api/run", {"id": "one", "action": "test", "suite": "only", "modules": ["docs", "repo"]})
+        done = self.wait_for_job()
+        self.assertEqual((done["status"], done["code"]), ("failed", 7))
+        self.assertIn("进程意外退出", done["log"])
+        for row in done["modules"]:
+            self.assertEqual(row["status"], "failed")
+            self.assertIn("提前结束", row["reason"])
 
     def test_process_start_failure_is_visible_and_retryable(self):
         with patch.object(gui_server.subprocess, "Popen", side_effect=OSError("启动失败")):

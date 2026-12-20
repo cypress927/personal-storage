@@ -202,11 +202,42 @@ main { padding: clamp(26px, 3vw, 45px) clamp(22px, 4vw, 70px) 60px; }
 .badge { display: inline-block; background: #eff2f7; color: #526080; border-radius: 6px; font-size: .83rem; padding: 3px 9px; }
 .positive { background: #e6f7ef; color: #146546; }
 .busy { background: var(--tint); color: var(--indigo); }
+.stopped { background: #fff5e6; color: #825317; }
+#status[data-tone=stopped] #signal { background: #b17319; box-shadow: 0 0 0 4px #fff5e6; }
 .error, #status[data-tone=error] { color: var(--danger); }
 .badge.error { background: #fff0f0; }
 
 /* Environments and test steps */
+#parallelism { margin: 0 0 0 auto; color: var(--muted); }
+#test-jobs { min-height: 36px; padding-block: 5px; }
 #filter { flex: 1 1 12em; }
+#test-picker .field-row { margin: 12px 0 8px; }
+#test-picker p { margin: 0; }
+#requires { color: var(--indigo); }
+#test-groups details, #test-results details { margin: 0; border-top: 1px solid var(--border); }
+#test-groups summary, #test-results summary { padding: 11px 4px; width: 100%; margin: 0; }
+#test-groups details > div {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+  gap: 8px;
+  padding: 2px 0 14px;
+}
+#test-groups label {
+  display: flex;
+  align-items: start;
+  gap: 10px;
+  padding: 10px;
+  background: #f8f9fc;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  cursor: pointer;
+  margin: 0;
+  transition: background-color .15s, border-color .15s;
+}
+#test-groups label:hover { border-color: #c2c9ed; }
+#test-groups label:has(:checked) { background: #f1f3ff; border-color: #a8afea; }
+#test-groups input { margin-top: 3px; flex: none; }
+#test-groups .note { display: block; font-weight: 400; }
 #exports { width: 12em; }
 article, .step { margin-top: 20px; border-top: 1px solid #e7ebf3; padding-top: 20px; }
 article .note { margin-top: 4px; }
@@ -243,6 +274,37 @@ article details[open] { border-left: 2px solid var(--border); padding-left: 15px
 
 /* Task output, connection recovery and explicit confirmation */
 #activity { padding-block: calc(var(--pad) - 5px) var(--pad); }
+#test-progress { margin-top: 15px; }
+#test-progress > .field-row { min-height: 40px; }
+/* Ending a test must not replace Stop with Retry under the pointer. */
+.test-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; width: min(100%, 222px); }
+#stop-tests { grid-column: 2; }
+#test-summary, .test-time { font-variant-numeric: tabular-nums; }
+#test-meter { display: block; width: 100%; height: 10px; margin-top: 10px; accent-color: var(--indigo); }
+#test-results:not(:empty) {
+  margin: 14px 0 20px;
+  max-height: clamp(260px, 54vh, 600px);
+  overflow: auto;
+  border-bottom: 1px solid var(--border);
+  scrollbar-gutter: stable;
+}
+#test-results summary {
+  display: grid;
+  grid-template-columns: auto 1fr 6em 6.2em;
+  align-items: center;
+  justify-items: end;
+  gap: 9px;
+}
+#test-results summary::-webkit-details-marker { display: none; }
+#test-results summary::before { content: "▸"; color: #727e9c; }
+#test-results details[open] summary::before { transform: rotate(90deg); }
+#test-results summary:focus-visible { outline-offset: -3px; }
+#test-results .test-label { justify-self: start; }
+#test-results details[open] { padding-bottom: 12px; }
+#test-results .field-row { padding: 0 5px; }
+#test-results p { margin: 0; }
+#test-results button { white-space: normal; }
+#test-progress h3 { font-size: .95rem; margin-top: 16px; }
 #activity pre {
   max-height: clamp(180px, 46vh, 520px);
   white-space: pre-wrap;
@@ -254,6 +316,7 @@ article details[open] { border-left: 2px solid var(--border); padding-left: 15px
   overflow: auto;
   scrollbar-color: #65718d #202d49;
 }
+#test-results details pre { max-height: clamp(124px, 26vh, 310px); }
 #problem, .notice { background: #fff7ea; border: 1px solid #efd7b2; color: #8b501c; padding: 15px 20px; border-radius: 10px; }
 #problem { margin: 16px; display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
 #problem-text { margin: 0; color: inherit; flex: 1 1 260px; }
@@ -333,6 +396,11 @@ dialog .danger:enabled:hover { background: #8c2235; color: white; border-color: 
   main { padding: 20px 13px 30px; }
   .panel { border-radius: 12px; margin-top: 14px; }
   .title { gap: 6px; }
+  #parallelism { margin: 0; }
+  #test-results summary { grid-template-columns: auto 1fr 6.2em; gap: 2px 8px; }
+  #test-results .test-time { grid-column: 2; justify-self: start; }
+  #test-results .badge { grid-column: 3; grid-row: 1 / 3; }
+  #test-picker .field-row > :first-child { flex: 1 1 8em; }
   .hero .line { gap: 7px; }
   .hero h2 { font-size: 1.25rem; }
   .hero > :not(svg) { max-width: none; }

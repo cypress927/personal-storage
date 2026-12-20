@@ -576,7 +576,7 @@ def _exchange(root, id, key=None):
         _finish(root, id)
 
 
-def deploy_many(root, id, components):
+def deploy_many(root, id, components, *, problems=None):
     """Only expand absent components. Leave damaged copies for explicit cleanup."""
     _finish(root, id)
     paths = {}
@@ -587,12 +587,22 @@ def deploy_many(root, id, components):
             raise ValueError("资源包缺少组件 " + "、".join(missing))
         base = deployment(root, id, create=True)
         for key in selected:
-            dest = paths[key] = base / key
+            dest = base / key
             files = contents[key]
-            if validate(dest, True):
-                if not _ready(dest, files):
+            try:
+                exists = validate(dest, True)
+                if exists and not _ready(dest, files):
                     raise ValueError(f"{key} 展开文件与原包不一致，已停止。请用 pack purge {id} --yes "
                                      "清理该包的部署副本后重试，原包和当前选择保留")
+            except (OSError, ValueError) as exc:
+                # Only local test selection can report individual damaged copies.
+                # Never return their paths or replace them with another source.
+                if problems is None:
+                    raise
+                problems[key] = str(exc)
+                continue
+            paths[key] = dest
+            if exists:
                 continue
             with _exchange(root, id, key) as scratch:
                 fresh = scratch / "new"

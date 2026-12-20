@@ -8,7 +8,7 @@ const labels = {
   full: "全面测试", test: "局部测试", import: "导入环境", export: "导出环境", use: "切换环境",
   verify: "校验环境", purge: "清理部署副本", remove: "删除环境", clean: "清理编译产物",
   "clean-cache": "清理依赖缓存", "git-status": "工作区状态", "git-log": "最近提交",
-  "git-branches": "分支列表", exit: "退出", refresh: "刷新"
+  "git-branches": "分支列表", exit: "退出", refresh: "刷新", stop: "停止测试"
 };
 const components = {
   rust: "Rust", cargo: "Cargo 依赖", v8: "V8", node: "Node.js", playwright: "Playwright",
@@ -21,6 +21,7 @@ const names = {system: "本机工具", prepared: "开发环境", verified: "已�
 let state, job, pending, retryRequest, pollTimer;
 let trigger;
 let sequence = 0;
+const tests = setupTests();
 
 function navigate(page, focus = true) {
   const button = $('nav [data-page="' + page + '"]');
@@ -30,6 +31,7 @@ function navigate(page, focus = true) {
     else link.removeAttribute("aria-current");
   }
   for (const view of all("[data-view]")) view.hidden = view.dataset.view !== page;
+  $("#parallelism").hidden = page !== "developer";
   $("#title").textContent = button.textContent;
   document.title = button.textContent + " · 个人网盘仓库工具";
   if (focus) {
@@ -93,6 +95,7 @@ function renderPackages() {
 
 function renderState(next) {
   if (!state) $("#name").value = "environment-" + next.version;
+  if (!state) tests.load(next.catalog);
   state = next;
   const item = activePackage();
   const windows = state.platform.includes("windows");
@@ -143,16 +146,17 @@ function setControls() {
   $("#refresh").setAttribute("aria-busy", String(pending?.action === "refresh"));
   $("#retry").disabled = Boolean(pending);
   $("#confirm").disabled = Boolean(unavailable);
+  const item = state && activePackage();
+  tests.controls(Boolean(unavailable || item.kind === "invalid" || item.error));
   if (trigger) {
     trigger.toggleAttribute("data-progress", Boolean(pending || running()));
     if (!pending && !running() && !retryRequest) trigger = null;
   }
   if (unavailable) return;
-  const item = activePackage();
   for (const button of all("[data-action=remove]")) {
     button.disabled = button.closest("article").dataset.key === state.active;
   }
-  for (const button of all("[data-action=build], [data-action=debug], #test-form button")) {
+  for (const button of all("[data-action=build], [data-action=debug]")) {
     button.disabled = item.kind === "invalid" || !!item.error;
   }
   $("[data-action=full]").disabled = item === system || item.kind === "invalid" || !!item.error;
@@ -169,14 +173,17 @@ function renderJob(next) {
   const completed = job?.id === next?.id && running() && next.status !== "running";
   const follow = next?.id !== job?.id || log.scrollHeight - log.scrollTop - log.clientHeight < 30;
   job = next;
+  tests.render();
   $("#reason").textContent = running() && job.action === "full" ? "正在全面测试，等待结果。" :
     state.canExport ? "全面测试已通过。导出前会再次核对源码和资源。" : state.reason;
   if (!job) {
     status("就绪");
     return;
   }
-  const tone = {running: "busy", failed: "error", success: "positive"}[job.status];
-  const result = labels[job.action] + " · " + {running: "执行中", failed: "失败", success: "成功"}[job.status];
+  const tone = {running: "busy", failed: "error", success: "positive", stopped: "stopped"}[job.status];
+  const result = labels[job.action] + " · " + {
+    running: job.stopping ? "正在停止" : "执行中", failed: "失败", success: "成功", stopped: "已停止"
+  }[job.status];
   status(result, tone);
   if (completed && $("#status").getBoundingClientRect().bottom <= 0) feedback(result);
   badge($("#result"), result, tone);
@@ -282,6 +289,7 @@ function perform(button) {
   const key = button.closest("article")?.dataset.key;
   const options = key ? {key} : {};
   if (action === "prepare") options.offline = $("#offline").checked;
+  if (action === "full") tests.options(options);
   if (!effects[action]) return submit(button, action, options);
   $("#question").textContent = "确认" + labels[action] + "？";
   $("#effect").textContent = effects[action](key);
@@ -302,16 +310,12 @@ $("#exports").onchange = event => {
   if (event.target.value) $("#archive").value = event.target.value;
   event.target.value = "";
 };
-const suite = $("#test-form select");
-suite.onchange = () => {
-  $("#filter").disabled = $("#filter").hidden = suite.value !== "rust";
-};
-suite.onchange();
 for (const form of all("form")) {
   form.onsubmit = event => {
     event.preventDefault();
     const options = Object.fromEntries(new FormData(form));
     for (const name of Object.keys(options)) options[name] = options[name].trim();
+    if (form.id === "test-form") tests.options(options);
     if (options.name) options.name = options.name.replace(/\.zip$/i, "");
     submit($("button[type=submit]", form), form.id.split("-")[0], options);
   };
@@ -331,15 +335,18 @@ function feedback(message) {
   feedbackTimer = setTimeout(() => { $("#copy-feedback").textContent = ""; }, 2400);
 }
 
+async function copyText(text, message) {
+  try {
+    await navigator.clipboard.writeText(text);
+    feedback(message);
+  } catch {
+    feedback("复制失败，请手动选择文字并复制");
+  }
+}
+
 for (const button of all("[data-copy]")) {
-  button.onclick = async () => {
-    try {
-      await navigator.clipboard.writeText($("#" + button.dataset.copy).textContent);
-      feedback(button.dataset.copy === "log" ? "已复制日志" : "已复制路径");
-    } catch {
-      feedback("复制失败，请手动选择文字并复制");
-    }
-  };
+  button.onclick = () => copyText($("#" + button.dataset.copy).textContent,
+    button.dataset.copy === "log" ? "已复制日志" : "已复制路径");
 }
 
 setControls();

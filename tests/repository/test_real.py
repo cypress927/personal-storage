@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from tools.repository import real
+from tools.repository import environment, real, suites
 
 
 class RealMaterialTests(unittest.TestCase):
@@ -24,8 +24,12 @@ class RealMaterialTests(unittest.TestCase):
 
     def plan(self, name, expected, *, full=False):
         args = SimpleNamespace(real=name, full=full)
-        with patch.object(real.assets, "stage") as stage:
-            commands = real.commands(self.root, self.env, args, self.base)
+        modules = suites.preset(True, name, full)
+        with patch.object(real.assets, "stage") as stage, \
+                patch.object(environment, "executable", side_effect=lambda env, name: name):
+            real.stage(self.root, self.env, args, self.base, modules)
+            commands = [task.command for task in suites.tasks(modules, self.env, self.base, full)
+                        if suites.BY_ID[task.id].group == suites.REAL_GROUP]
         stage.assert_called_once()
         root, env, selected, parts, base = stage.call_args.args
         self.assertEqual((root, env, selected, base), (self.root, self.env, args, self.base))
@@ -48,7 +52,7 @@ class RealMaterialTests(unittest.TestCase):
         commands = self.plan("vision", ["ffmpeg", "faces", "clip", "fixtures"])
         portrait = str(self.base / "astronaut.png")
         self.assertIn(["node", "tests/vision.cjs", portrait, str(self.base / "chelsea.png")], commands)
-        self.assertIn([*self.python, "tests/video.py", "--portrait", portrait], commands)
+        self.assertIn([*self.python, "tests/video.py", "--models", "--portrait", portrait], commands)
         self.assertEqual(self.env["ENGINE"], "chromium")
         self.assertEqual(len(commands), 2)
 
@@ -76,16 +80,23 @@ class RealMaterialTests(unittest.TestCase):
         for flag in ("--offline", "--ignored", "video::tests::real_visual_scan", "video::tests::real_decoding"):
             self.assertIn(flag, cargo)
 
+    def test_selected_decoder_respects_the_same_network_mode_as_cargo(self):
+        with patch.object(environment, "executable", side_effect=lambda env, name: name):
+            for offline in (False, True):
+                task, = suites.tasks(suites.select(["decode"]), self.env, self.base, offline)
+                self.assertEqual("--offline" in task.command, offline)
+                self.assertIn("--locked", task.command)
+
     def test_local_real_tests_do_not_download_missing_materials(self):
         args = SimpleNamespace(real="webdav", profile="system")
         with patch.object(real.assets, "local_source", return_value=None), \
                 patch.object(real.assets, "collect", side_effect=AssertionError("download")), \
                 self.assertRaisesRegex(ValueError, "env prepare"):
-            real.commands(self.root, self.env, args, self.base)
+            real.stage(self.root, self.env, args, self.base, suites.select(["webdav"]))
 
     def test_missing_sample_cannot_fall_back_to_a_user_directory(self):
         initial = self.env.copy()
         with patch.object(real.assets, "stage", side_effect=ValueError("fixtures")):
             with self.assertRaisesRegex(ValueError, "fixtures"):
-                real.commands(self.root, self.env, SimpleNamespace(real="vision"), self.base)
+                real.stage(self.root, self.env, SimpleNamespace(real="vision"), self.base, suites.select(["vision"]))
         self.assertEqual(self.env, initial)

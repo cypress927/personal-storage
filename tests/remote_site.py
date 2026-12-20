@@ -10,7 +10,7 @@ import tempfile
 import time
 import zipfile
 
-from support import Client, WORK, instance, server
+from support import Client, SCRATCH, instance, server
 
 
 def wait(api, *, fetch=False, expected="done"):
@@ -182,7 +182,7 @@ if __name__ == "__main__":
     credentials = dict(name="owner", password=secrets.token_hex(16))
     secret = secrets.token_hex(24)
     payload = secrets.token_bytes(300_000)
-    with tempfile.TemporaryDirectory(dir=WORK, prefix="replica-") as external:
+    with tempfile.TemporaryDirectory(dir=SCRATCH, prefix="replica-") as external:
         with instance("restart") as worker:
             restart(worker, Path(external), credentials)
         with instance("source") as source:

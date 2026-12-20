@@ -7,6 +7,7 @@
   <title>个人网盘 · 仓库工具</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%23454cdb'/%3E%3Cpath fill='white' d='M8 23a5 5 0 0 1 0-10 8 8 0 0 1 16 1 4.5 4.5 0 0 1 0 9Z'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/app.css">
+  <script defer src="/tests.js"></script>
   <script defer src="/app.js"></script>
 </head>
 <body>
@@ -73,6 +74,14 @@
     <div class="content">
       <div class="title">
         <h1 id="title" tabindex="-1">构建项目</h1>
+        <label id="parallelism" class="line" hidden>模块并发
+          <select id="test-jobs">
+            <option value="">自动</option>
+            <option value="1">1 · 串行</option>
+            <option>2</option><option>3</option><option>4</option><option>5</option>
+            <option>6</option><option>7</option><option>8</option>
+          </select>
+        </label>
         <span><svg class="icon" aria-hidden="true"><use href="#monitor"/></svg><span id="platform"></span></span>
       </div>
       <div id="warning" class="notice" hidden></div>
@@ -195,15 +204,28 @@
             </div>
             <button data-page="environments">切换环境</button>
           </div>
-          <form id="test-form" class="actions">
-            <select name="suite" aria-label="局部测试范围">
-              <option value="rust">Rust 单元测试</option>
-              <option value="check">检查编译目标</option>
-              <option value="all">Rust 与接口测试</option>
-              <option value="ui">含浏览器界面的回归测试</option>
-            </select>
-            <input id="filter" name="filter" aria-label="Rust 测试名称" placeholder="按名称筛选（可选）" autocomplete="off" maxlength="160">
-            <button type="submit">运行局部测试</button>
+          <form id="test-form">
+            <div class="actions">
+              <select name="suite" aria-label="局部测试范围">
+                <option value="only">按模块选择</option>
+                <option value="all">Rust 与接口测试</option>
+                <option value="ui">含浏览器界面的回归测试</option>
+                <option value="rust">Rust 单元测试</option>
+                <option value="check">检查编译目标</option>
+              </select>
+              <input id="filter" name="filter" aria-label="Rust 测试名称" placeholder="按名称筛选（可选）" autocomplete="off" maxlength="160" hidden>
+              <button type="submit" class="primary">运行局部测试</button>
+            </div>
+            <div id="test-picker">
+              <div class="field-row">
+                <div>
+                  <p id="selection" aria-live="polite"></p>
+                  <p id="requires" class="note"></p>
+                </div>
+                <button type="button" id="clear-tests" class="quiet">清空选择</button>
+              </div>
+              <div id="test-groups"></div>
+            </div>
           </form>
         </div>
         <div class="panel">
@@ -281,6 +303,36 @@
             <span class="badge" id="result">暂无操作</span>
           </div>
           <button class="quiet" data-copy="log" disabled><svg class="icon" aria-hidden="true"><use href="#copy"/></svg>复制日志</button>
+        </div>
+        <div id="test-progress" hidden>
+          <div class="field-row">
+            <strong id="test-summary"></strong>
+            <div class="test-actions">
+              <button id="retry-tests" hidden>重试失败项</button>
+              <button id="stop-tests" class="danger">停止测试</button>
+            </div>
+          </div>
+          <progress id="test-meter" aria-label="测试模块完成进度"></progress>
+          <p id="test-hint" class="note"></p>
+          <div id="test-results"></div>
+          <template id="test-row">
+            <details>
+              <summary>
+                <span class="test-label"></span>
+                <span class="test-time note"></span>
+                <span class="badge"></span>
+              </summary>
+              <div class="field-row">
+                <div>
+                  <p class="test-reason"></p>
+                  <p class="test-output note"></p>
+                </div>
+                <button class="quiet">复制模块日志</button>
+              </div>
+              <pre tabindex="0"></pre>
+            </details>
+          </template>
+          <h3>总日志</h3>
         </div>
         <pre id="log" tabindex="0" aria-label="最近一次操作的输出" hidden></pre>
         <p id="empty">执行操作后，这里会显示进度和结果。</p>

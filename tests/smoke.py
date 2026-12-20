@@ -9,7 +9,48 @@ import time
 import zipfile
 
 from photo_fixtures import label
-from support import Client, CONTENT, SIZE, instance, server
+from scenarios import run_scenarios
+from support import Client, CONTENT, SIZE, server
+
+
+def organize(api, original):
+    folder = api.action("mkdir", parent=0, name="资料")["id"]
+    api.edit("rename", original, name="文件.bin")
+    api.edit("move", original, parent=folder)
+    api.edit("favorite", original, value=True)
+    api.edit("tags", original, tags="示例")
+    api.edit("description", original, description="画册来源\n第二行")
+    return folder
+
+
+def trash_checks(binary):
+    with server(binary) as api:
+        api.action("setup", name="owner", password=secrets.token_hex(16), quota=SIZE * 2)
+        original = api.action("saveUpload", **api.upload("原件.bin"))["node"]
+        other = api.edit("copy", original, parent=0, name="副本.bin")["id"]
+        folder = organize(api, original)
+        api.action("mkdir", parent=folder, name="空目录")
+        api.edit("trash", folder)
+        assert api.node(original)["trash"] == folder
+        assert api.state()["user"]["used"] == 2 * SIZE
+        api.request("/api/export", api.selection(original), expected=409)
+        api.edit("restore", folder, parent=0)
+        restored = api.node(original)
+        assert not restored["trash"] and restored["parent"] == folder
+        assert restored["fav"] and restored["tags"] == "示例"
+        assert restored["description"] == "画册来源\n第二行"
+        api.edit("trash", other)
+        assert api.action("purgePreview", ids=[other]) == {"logical": SIZE, "physical": 0}
+        api.edit("purge", other)
+        assert api.state()["user"]["used"] == SIZE
+        version = api.node(original)["current"]
+        assert api.request(f"/api/download?version={version}") == CONTENT
+        api.edit("trash", folder)
+        assert api.action("purgePreview", ids=[folder]) == {"logical": SIZE, "physical": SIZE}
+        api.edit("purge", folder)
+        state = api.state()
+        assert state["user"]["used"] == state["admin"]["objects"] == 0
+        print("通过：回收站隔离、目录恢复、共享对象与最后一份引用的清理预估和实际释放")
 
 
 def run(binary):
@@ -63,12 +104,7 @@ def run(binary):
         state = api.state()
         assert state["user"]["used"] == 2 * SIZE and state["user"]["reserved"] == 0
         assert state["admin"]["objects"] == SIZE
-        folder = api.action("mkdir", parent=0, name="资料")["id"]
-        api.edit("rename", original, name="文件.bin")
-        api.edit("move", original, parent=folder)
-        api.edit("favorite", original, value=True)
-        api.edit("tags", original, tags="示例")
-        api.edit("description", original, description="画册来源\n第二行")
+        folder = organize(api, original)
         old = api.selection(folder)
         api.action("mkdir", parent=folder, name="空目录")
         api.request("/api/export", old, expected=409)
@@ -86,18 +122,12 @@ def run(binary):
                 break
             time.sleep(0.02)
         assert not list(staging.glob("export-*.zip.part"))
-        api.edit("trash", folder)
-        assert api.node(original)["trash"] == folder
-        api.request("/api/export", api.selection(original), expected=409)
-        print("通过：目录和批量打包、去除重复选择、修订检查、回收站隔离、下载暂存回收")
-        api.edit("restore", folder, parent=0)
-        assert api.node(original)["fav"] and api.node(original)["tags"] == "示例"
+        print("通过：目录和批量打包、去除重复选择、修订检查、下载暂存回收")
+        # Back up one saved reference and one pending upload to the same object.
         api.edit("trash", other)
-        assert api.action("purgePreview",ids=[other]) == {"logical": SIZE, "physical": 0}
         api.edit("purge", other)
-        version = api.node(original)["current"]
         assert api.request(f"/api/download?version={version}") == CONTENT
-        print("通过：上传、同名冲突、幂等保存、去重配额、文件整理和回收站")
+        print("通过：上传、同名冲突、幂等保存、去重配额和文件整理")
 
         api.edit("share", original, days=2)
         pending = api.upload("等待保存.bin")
@@ -156,7 +186,7 @@ def run(binary):
         assert api.node(tree["folders"]["甲/丙"])["parent"] == tree["folders"]["甲"]
         api.action("mkdirTree",expected=409,name="导入",parent=0,paths=["重复"])
         assert not any(n["name"]=="重复" for n in api.state()["nodes"])
-        print("通过：去重清理预览、旧副本清理、延后改名、目录导入和冲突回滚")
+        print("通过：旧副本清理、延后改名、目录导入和冲突回滚")
         child = Client(api.port)
         member = {"name":"guest","password":secrets.token_hex(16)}
         api.action("addUser",quota=SIZE,**member)
@@ -414,7 +444,4 @@ def search_checks(binary):
 
 
 if __name__ == "__main__":
-    with instance("smoke") as binary:
-        run(binary)
-    with instance("search") as binary:
-        search_checks(binary)
+    run_scenarios(files=run, trash=trash_checks, search=search_checks)

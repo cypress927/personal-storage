@@ -5,7 +5,7 @@ import secrets
 import tempfile
 import time
 
-from support import CONTENT, SIZE, WORK, instance, server
+from support import CONTENT, SIZE, SCRATCH, instance, server
 
 
 def state(api, plan):
@@ -188,6 +188,6 @@ def exercise(api, root):
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory(dir=WORK, prefix="external-") as root, instance("file-backups") as binary:
+    with tempfile.TemporaryDirectory(dir=SCRATCH, prefix="external-") as root, instance("file-backups") as binary:
         with server(binary) as api:
             exercise(api, Path(root))

@@ -90,12 +90,16 @@ class RepositoryTests(unittest.TestCase):
     def invoke(self, *args, compiler=None):
         with patch.object(sys, "argv", [str(self.script), *args]), redirect_stdout(io.StringIO()), \
                 patch.object(self.repo.subprocess, "run", side_effect=compiler) as run:
+            def execute(root, env, task, log):
+                return run(task.command, cwd=root, env=env).returncode
+
             try:
-                return self.repo.main()
+                with patch.object(self.repo.runner, "execute_task", execute):
+                    return self.repo.main()
             finally:
                 if compiler is None:
                     run.assert_not_called()
-                elif args and (args[0] == "verify" or "--all" in args or "--ui" in args):
+                elif args and (args[0] == "verify" or "--all" in args or "--ui" in args or "--only" in args):
                     run.assert_called()
                 else:
                     run.assert_called_once()
@@ -459,28 +463,30 @@ class RepositoryTests(unittest.TestCase):
                 if cmd[:2] == ["cargo", "build"]:
                     self.assertEqual(binary.read_bytes(), b"previous")
                     write(binary, b"rebuilt")
-                if cmd[0] != "cargo" and cmd[-1] != "tests/repo_check.py":
+                if cmd[0] != "cargo" and cmd[-1] not in ("tests/repo_check.py", "tests/repo_gui.py") and "-c" not in cmd:
                     self.assertEqual(binary.read_bytes(), b"rebuilt")
                 return subprocess.CompletedProcess(cmd, 32 if failure in cmd else 0)
 
             with self.subTest(options=options), patch.dict(os.environ, PYTHONOPTIMIZE="2"), \
-                    patch.object(self.repo, "docs") as docs, patch.object(self.repo, "prepare_runtime") as prepare:
+                    patch.object(self.repo, "checked_version"), patch.object(self.repo, "prepare_runtime") as prepare:
                 self.assertEqual(self.invoke("test", *options, compiler=process), 32 if failure else 0)
-                docs.assert_called_once_with(check=True)
+                self.assertIn([sys.executable, "-B", "-c", "import repo; repo.docs(True)"], commands)
                 self.assertEqual(prepare.call_args.args[1], "--offline" in options)
                 self.assertEqual(self.output.read_bytes(), b"keep")
-                if failure:
-                    self.assertIn(failure, commands[-1])
-                    continue
                 self.assertEqual([cmd[1] for cmd in commands if cmd[0] == "cargo"],
                                  ["fmt", "build", "clippy", "test"])
                 self.assertIn(["cargo", "fmt", "--check"], commands)
-                self.assertEqual([cmd[-1] for cmd in commands if cmd[:2] == [sys.executable, "-B"]],
-                                 [f"tests/{name}.py" for name in (
-                                     "repo_check", "smoke", "library", "collections_check", "photos",
-                                     "live", "media_sources", "video", "visual", "ops", "jobs", "background", "models_check", "remote_files", "remote_site")]
-                                 + (["tests/repo_gui.py"] if "--ui" in options else []))
-                self.assertEqual(["node", "tests/ui.cjs"] in commands, "--ui" in options)
+                scripts = [cmd[2] for cmd in commands if cmd[:2] == [sys.executable, "-B"] and cmd[2] != "-c"]
+                if failure == "build":
+                    # An old executable is never a fallback for a failed build.
+                    self.assertEqual(scripts, ["tests/repo_check.py"])
+                    continue
+                self.assertCountEqual(scripts, [f"tests/{name}.py" for name in (
+                    "repo_check", "smoke", "smoke", "smoke", "library", "collections_check", "photos",
+                    "live", "media_sources", "video", "visual", "ops", "ops", "ops", "jobs", "background",
+                    "models_check", "remote_files", "remote_site")] + (["tests/repo_gui.py"] if "--ui" in options else []))
+                self.assertEqual(["node", "tests/ui.cjs", "--skip-layout"] in commands, "--ui" in options)
+                self.assertEqual(["node", "tests/ui.cjs", "--layout-only"] in commands, "--ui" in options)
                 self.assertEqual(["node", "tests/media_ui.cjs"] in commands, "--ui" in options)
                 self.assertEqual(["node", "tests/visual_ui.cjs"] in commands, "--ui" in options)
 
@@ -488,7 +494,7 @@ class RepositoryTests(unittest.TestCase):
         self.protected.append(write(self.output))
         self.repo.TARGET.mkdir()
         self.symlink_if_allowed(self.repo.TARGET / "release", self.repo.DIST)
-        with patch.object(self.repo, "docs"), self.assertRaisesRegex(ValueError, "链接"):
+        with patch.object(self.repo, "checked_version"), self.assertRaisesRegex(ValueError, "链接"):
             self.invoke("test", "--all")
 
     def test_verify_publishes_only_after_tests_pass(self):
@@ -518,10 +524,13 @@ class RepositoryTests(unittest.TestCase):
                 self.assertEqual(self.invoke("verify", "--offline", "--ui", compiler=process), failure)
             self.assertTrue(any(cmd[:2] == ["cargo", "build"] for cmd in commands))
             if failure:
-                self.assertIn("tests/ops.py", commands[-1])
+                self.assertTrue(any("tests/ops.py" in cmd for cmd in commands))
+                self.assertIn(["node", "tests/visual_ui.cjs"], commands)
                 self.assertFalse(self.output.exists())
             else:
-                self.assertEqual(commands[-3:], [["node", "tests/ui.cjs"], ["node", "tests/media_ui.cjs"], ["node", "tests/visual_ui.cjs"]])
+                self.assertCountEqual([c for c in commands if c[0] == "node"], [
+                    ["node", "tests/ui.cjs", "--skip-layout"], ["node", "tests/ui.cjs", "--layout-only"],
+                    ["node", "tests/media_ui.cjs"], ["node", "tests/visual_ui.cjs"]])
                 self.assertEqual(self.output.read_bytes(), b"release")
 
     def test_nested_data_aborts_before_any_removal(self):

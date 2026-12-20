@@ -2,21 +2,24 @@
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
+from pathlib import Path
 import re
 import secrets
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import webbrowser
 
-from . import packages
+from . import packages, suites
 from .paths import directory, validate
 
 
 ASSETS = {
     "/": ("index.html", "text/html"),
     "/app.js": ("app.js", "text/javascript"),
+    "/tests.js": ("tests.js", "text/javascript"),
     "/app.css": ("app.css", "text/css"),
 }
 COMMANDS = {
@@ -24,9 +27,15 @@ COMMANDS = {
     "full": ["test", "--full"], "clean": ["clean"], "clean-cache": ["clean-cache"],
     "git-status": ["git", "status"], "git-log": ["git", "log"], "git-branches": ["git", "branches"],
 }
-SUITES = {"rust": ["test"], "all": ["test", "--all"], "ui": ["test", "--ui"], "check": ["check"]}
+SUITES = {"rust": ["test"], "all": ["test", "--all"], "ui": ["test", "--ui"], "check": ["check"],
+          "only": ["test", "--only"]}
 BOUND_TO_ENVIRONMENT = {"build", "debug", "doctor", "test", "full", "export"}
 LOG_LIMIT = 64 * 1024
+MODULE_LOG_LIMIT = 16 * 1024
+
+
+def _scheduled(args):
+    return len(args) > 1 and args[0] == "test" and args[1] != "--filter"
 
 
 def command(action, values):
@@ -44,7 +53,13 @@ def command(action, values):
         if not isinstance(suite, str) or suite not in SUITES:
             raise ValueError("请选择局部测试范围")
         args = SUITES[suite]
-        if suite == "rust":
+        if suite == "only":
+            ids = fields.pop("modules", None)
+            if not isinstance(ids, list):
+                raise ValueError("请至少选择一个有效的测试模块")
+            suites.select(ids)
+            args = [*args, *dict.fromkeys(ids)]
+        elif suite == "rust":
             name = fields.pop("filter", "")
             if not isinstance(name, str) or len(name) > 160 or name.startswith("-"):
                 raise ValueError("请填写 Rust 测试名称，例如 upload::")
@@ -84,6 +99,11 @@ def command(action, values):
         args = []
     else:
         raise ValueError("不支持此操作，请刷新页面")
+    if _scheduled(args) and "jobs" in fields:
+        jobs = fields.pop("jobs")
+        if type(jobs) is not int or not 1 <= jobs <= 8:
+            raise ValueError("同时运行的模块数量应为 1 至 8")
+        args = [*args, "--jobs", str(jobs)]
     if fields:
         raise ValueError("操作参数有误，请刷新页面")
     return args
@@ -91,7 +111,7 @@ def command(action, values):
 
 def _status(root):
     from . import delivery
-    return delivery.status(root)
+    return dict(delivery.status(root), catalog=suites.catalog())
 
 
 class RequestError(Exception):
@@ -107,11 +127,16 @@ class Session:
         self.lock = threading.Lock()
         self.state = _status(root)
         self.job = None
+        self.rows = {}
+        self.stop_file = None
         self.seen = set()
         self.closing = False
 
     def _snapshot(self):
-        return {"state": self.state, "job": self.job.copy() if self.job else None}
+        job = self.job.copy() if self.job else None
+        if job and _scheduled(self.args):
+            job["modules"] = [row.copy() for row in self.rows.values()]
+        return {"state": self.state, "job": job}
 
     def _require_idle(self):
         if self.closing or (self.job and self.job["status"] == "running"):
@@ -130,6 +155,10 @@ class Session:
         selected = body.pop("active", None)
         if not isinstance(request_id, str) or not re.fullmatch(r"[\w-]{1,80}", request_id, re.ASCII):
             raise ValueError("请求编号有误，请刷新页面")
+        if action == "stop":
+            if body or selected is not None:
+                raise ValueError("停止测试只需当前任务编号")
+            return self._stop(request_id)
         args = command(action, body)
         with self.lock:
             if request_id in self.seen:
@@ -148,12 +177,74 @@ class Session:
             self.seen.add(request_id)
             self.args = args
             self.job = {"id": request_id, "action": action, "status": "running", "code": None, "log": ""}
+            self.rows.clear()
+            if _scheduled(args):
+                self.job.update(active=self.state["active"], stopping=False)
             threading.Thread(target=self._execute, daemon=False).start()
+            return self._snapshot()
+
+    def _stop(self, request_id):
+        with self.lock:
+            if not self.job or self.job["id"] != request_id or not _scheduled(self.args):
+                raise RequestError(409, "本次测试已变更，请重新读取状态")
+            if not self.job["stopping"] and self.job["status"] == "running":
+                if not self.stop_file or not any(row["status"] in ("waiting", "running")
+                                                 for row in self.rows.values()):
+                    raise RequestError(409, "当前没有可停止的模块，请重新读取状态")
+                self.stop_file.touch(exist_ok=False)
+                self.job["stopping"] = True
             return self._snapshot()
 
     def _append(self, text):
         with self.lock:
             self.job["log"] = (self.job["log"] + text)[-LOG_LIMIT:]
+
+    def _event(self, line):
+        try:
+            event = json.loads(line)
+            if not isinstance(event, dict):
+                raise ValueError("无法识别模块进度")
+            with self.lock:
+                if "log" in event:
+                    row = self.rows[event["id"]]
+                    text = row["log"] + event["log"]
+                    if len(text) > MODULE_LOG_LIMIT:
+                        row["truncated"] = True
+                    row["log"] = text[-MODULE_LOG_LIMIT:]
+                    row["lastOutput"] = time.time()
+                else:
+                    if not {"status", "label", "seconds"} <= event.keys():
+                        raise ValueError("模块进度字段缺失")
+                    row = self.rows.setdefault(event["id"], {"log": ""})
+                    row.update(event)
+        except (ValueError, KeyError, TypeError):
+            self._append("无法读取模块进度，请查看测试汇总。\n")
+
+    def _run(self, env, prefix=None):
+        with subprocess.Popen(
+            [sys.executable, "-B", "-u", "repo.py", *self.args], cwd=self.root, env=env,
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            encoding="utf-8", errors="replace",
+        ) as child:
+            for line in iter(lambda: child.stdout.readline(LOG_LIMIT), ""):
+                if prefix and line.startswith(prefix):
+                    self._event(line[len(prefix):])
+                else:
+                    self._append(line)
+            return child.wait()
+
+    def _run_tests(self, env, temp):
+        prefix = secrets.token_hex(16) + ":"
+        with tempfile.TemporaryDirectory(dir=temp, prefix="gui-") as control:
+            stop = Path(control) / "stop"
+            env.update(CLOUD_DRIVE_TEST_EVENTS=prefix, CLOUD_DRIVE_TEST_STOP=str(stop))
+            with self.lock:
+                self.stop_file = stop
+            try:
+                return self._run(env, prefix)
+            finally:
+                with self.lock:
+                    self.stop_file = None
 
     def _execute(self):
         code = 1
@@ -163,14 +254,7 @@ class Session:
                        PYTHONIOENCODING="utf-8", PYTHONDONTWRITEBYTECODE="1")
             if self.job["action"] in BOUND_TO_ENVIRONMENT:
                 env["CLOUD_DRIVE_EXPECTED_ENVIRONMENT"] = self.state["active"]
-            with subprocess.Popen(
-                [sys.executable, "-B", "-u", "repo.py", *self.args], cwd=self.root, env=env,
-                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                encoding="utf-8", errors="replace",
-            ) as child:
-                for line in iter(lambda: child.stdout.readline(4096), ""):
-                    self._append(line)
-                code = child.wait()
+            code = self._run_tests(env, temp) if _scheduled(self.args) else self._run(env)
         except (OSError, ValueError) as error:
             self._append(f"无法运行仓库工具，请检查路径后重试。{error}\n")
         try:
@@ -179,7 +263,14 @@ class Session:
             state = dict(self.state, canExport=False, warning=f"暂时无法更新环境状态，请刷新。{error}")
         with self.lock:
             self.state = state
-            self.job.update(code=code, status="success" if code == 0 else "failed")
+            stopped = code == 130 and self.job.get("stopping")
+            # A terminated CLI can no longer complete or update outstanding rows.
+            for row in self.rows.values():
+                if row["status"] in ("waiting", "running"):
+                    code = code or 1
+                    row.update(status="stopped" if stopped else "failed", code=code,
+                               reason="测试进程提前结束，未收到模块结果，请查看总日志。")
+            self.job.update(code=code, status="stopped" if stopped else "success" if code == 0 else "failed")
 
 
 class Handler(BaseHTTPRequestHandler):

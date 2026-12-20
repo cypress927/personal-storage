@@ -363,6 +363,8 @@ Run `python3 repo.py docs` after editing the design document or illustrations. T
 
 | Goal | Command | Build output |
 | --- | --- | --- |
+| [Choose modules](docs/构建.md#选择和重试测试模块) | `python3 repo.py test --only library search` | Runs the selection and its prerequisites with bounded parallelism. Use `test --list` to see all modules. |
+| Retry failed and blocked modules | `python3 repo.py test --failed` | Includes required steps and preserves `dist/`. Use `--jobs 1` for serial execution. |
 | Rust unit tests only | `python3 repo.py test` | Keeps `dist/` intact |
 | Check docs, formatting, Clippy, repository tools, Rust tests and all API suites | `python3 repo.py test --all` | Builds incrementally in `.work/` and preserves `dist/` on success or failure |
 | Include browser interaction, zoom and scrolling | `python3 repo.py test --ui` | Includes `--all` and preserves `dist/` |

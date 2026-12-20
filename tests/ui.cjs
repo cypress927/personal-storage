@@ -1,4 +1,3 @@
-const { chromium } = require(process.env.CLOUD_DRIVE_PLAYWRIGHT || "playwright");
 const { spawn } = require("node:child_process");
 const { once } = require("node:events");
 const fs = require("node:fs");
@@ -6,8 +5,14 @@ const path = require("node:path");
 const assert = require("node:assert/strict");
 const { randomUUID } = require("node:crypto");
 
-const work = path.resolve(__dirname, "../.work");
-const root = fs.mkdtempSync(path.join(work,"ui-"));
+const mode = process.argv[2];
+if (process.argv.length > 3 || ![undefined, "--layout-only", "--skip-layout"].includes(mode)) {
+  throw new Error("用法：node tests/ui.cjs [--layout-only | --skip-layout]");
+}
+const layoutOnly = mode === "--layout-only";
+const { chromium } = require(process.env.CLOUD_DRIVE_PLAYWRIGHT || "playwright");
+const {work,createInstance,closeInstance} = require("./ui_cleanup.cjs");
+const root = createInstance(layoutOnly ? "layout-" : "ui-");
 const program=process.platform==="win32"?"cloud-drive.exe":"cloud-drive";
 const exe = path.join(root, program);
 fs.copyFileSync(path.join(work,"target",process.env.PROFILE||"debug",program),exe);
@@ -16,7 +21,7 @@ let browser, page;
 const errors=[];
 const shot = async (name,source=page)=>{
   if(name!=="error"&&process.env.UI_SCREENSHOTS!=="1")return;
-  const file=path.join(work,"screenshots",name+".png");
+  const file=path.join(work,"screenshots",(layoutOnly ? "layout-" : "")+name+".png");
   await source.screenshot({path:file,animations:'disabled'});
   if(name==="error")console.error("失败截图",file);
 };
@@ -39,23 +44,35 @@ const shot = async (name,source=page)=>{
   await page.goto(url);
   await page.locator('input[autocomplete=username]').fill("林然");
   await page.locator('input[type=password]').fill(randomUUID());
-  await shot("setup");
-  // Commit setup and set the cookie, then corrupt the response body.
-  // The client must reconcile the session instead of creating a second one.
-  let setupCalls=0;
-  const lostSetup=async route=>{
-    if(route.request().postDataJSON().action!=="setup")return route.continue();
-    setupCalls++;
-    const response=await route.fetch();
-    await route.fulfill({response,body:"{"});
-  };
-  await page.route("**/api/action",lostSetup);
-  try {
+  const createOwner = async () => {
     await btn("创建管理员账号").click();
     await btn("新建文件夹").waitFor();
-    assert.equal(setupCalls,1);
-  } finally { await page.unroute("**/api/action",lostSetup); }
-  await require("./feedback.cjs")({page,btn,dialog,nav,shot});
+  };
+  if (layoutOnly) {
+    // Match the nested breadcrumb without running the feedback scenarios.
+    await createOwner();
+    await btn("新建文件夹").click();
+    await dialog.locator("input").fill("设计资料");
+    await dialog.locator('button[type="submit"]').click();
+    await dialog.waitFor({state:"hidden"});
+  } else {
+    await shot("setup");
+    // Commit setup and set the cookie, then corrupt the response body.
+    // The client must reconcile the session instead of creating a second one.
+    let setupCalls=0;
+    const lostSetup=async route=>{
+      if(route.request().postDataJSON().action!=="setup")return route.continue();
+      setupCalls++;
+      const response=await route.fetch();
+      await route.fulfill({response,body:"{"});
+    };
+    await page.route("**/api/action",lostSetup);
+    try {
+      await createOwner();
+      assert.equal(setupCalls,1);
+    } finally { await page.unroute("**/api/action",lostSetup); }
+    await require("./feedback.cjs")({page,btn,dialog,nav,shot});
+  }
   await page.locator("tbody tr").first().dblclick();
   await page.locator("h1",{hasText:"设计资料"}).waitFor();
   const upload=async()=>{
@@ -66,8 +83,12 @@ const shot = async (name,source=page)=>{
   await upload();
   await page.locator(".filename",{hasText:file.name}).click();
   await page.locator(".details h3",{hasText:file.name}).waitFor();
-  await shot("drive");
-  await require("./layout.cjs")({page,btn,dialog,file});
+  if (!layoutOnly) await shot("drive");
+  if (mode !== "--skip-layout") await require("./layout.cjs")({page,btn,dialog,file});
+  if (layoutOnly) {
+    assert.deepEqual(errors,[]);
+    return;
+  }
   await upload();
   await page.locator(".feedback.error").waitFor();
   await page.reload();
@@ -200,4 +221,4 @@ const shot = async (name,source=page)=>{
 })().catch(async e=>{
   console.error(e);process.exitCode=1;
   if(page){console.error((await page.locator("body").innerText()).slice(-750));await shot("error")}
-}).finally(()=>require("./ui_cleanup.cjs").closeInstance(root,browser,server,"SIGINT"));
+}).finally(()=>closeInstance(root,browser,server,"SIGINT"));

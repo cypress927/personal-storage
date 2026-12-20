@@ -3,7 +3,7 @@ from datetime import datetime
 import platform
 import re
 
-from . import packages
+from . import packages, suites
 from .paths import check_lock, directory, load, save_json
 
 BUILD = ("rust", "cargo", "v8")
@@ -14,8 +14,7 @@ WINDOWS = ("windows-sdk", "msvc")
 NATIVE = APPLE + WINDOWS
 BASE_COMPONENTS = BUILD + UI + MEDIA + ("fixtures",)
 COMPONENTS = BASE_COMPONENTS + NATIVE
-REAL = {"media": ("ffmpeg", "faces", "clip"), "vision": ("fixtures", "ffmpeg", "faces", "clip"),
-        "webdav": ("rclone",), "all": ("fixtures",) + MEDIA}
+REAL = {key: suites.materials(suites.select(ids)) for key, ids in suites.EXTRAS.items()}
 PLATFORM_SPECIFIC = {"rust", "v8", "node", "browser", "ffmpeg", "speech", "rclone", *NATIVE}
 
 
@@ -130,7 +129,7 @@ def identify(root, prefix):
     return matches[0]
 
 
-def resolve(root, sources, components):
+def resolve(root, sources, components, *, problems=None):
     """Only open packages for requested parts. Never substitute another source."""
     components = tuple(components)
     check_platform(components)
@@ -151,7 +150,7 @@ def resolve(root, sources, components):
             if part in PLATFORM_SPECIFIC and meta.get("target") != target():
                 raise ValueError(f"{part} 与本机不兼容，包为 {meta.get('target')}，需要 {target()}")
             details[part] = check_lock(root / "Cargo.lock", info) if part == "cargo" else info
-        paths = packages.deploy_many(root, key, components)
+        paths = packages.deploy_many(root, key, components, problems=problems)
         if "windows-sdk" in paths:
             from . import windows_sdk
             windows_sdk.verify_package(paths["windows-sdk"], details["windows-sdk"])

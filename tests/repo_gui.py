@@ -7,9 +7,13 @@ import sys
 import tempfile
 import threading
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
+from support import SCRATCH
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools.repository import environment, gui_server
+from tools.repository.paths import script_path
+
+ROOT = script_path(__file__).parents[1]
 
 
 def run(root):
@@ -19,6 +23,11 @@ def run(root):
     exports = root / "resources/exports"
     exports.mkdir(parents=True)
     (exports / "坏包.zip").write_bytes(b"incomplete")
+    # Exercise the actual GUI → repo.py → scheduler route without recursively
+    # spawning this checkout's complete repository tests.
+    (root / "tests").mkdir()
+    (root / "tests/repo_check.py").write_text(
+        'print("仓库工具测试样例通过")\n', encoding="utf-8")
     env = dict(os.environ, HOME=str(root), TMP=str(root), TEMP=str(root), TMPDIR=str(root),
                CFFIXED_USER_HOME=str(root), XDG_CACHE_HOME=str(root), NODE_DISABLE_COMPILE_CACHE="1")
     if os.name == "nt":
@@ -37,7 +46,6 @@ def run(root):
 
 
 if __name__ == "__main__":
-    work = ROOT / ".work"
-    work.mkdir(exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=work) as sandbox:
+    SCRATCH.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=SCRATCH) as sandbox:
         run(Path(sandbox))

@@ -18,6 +18,22 @@ if not __debug__:
 
 
 WORK = Path(__file__).resolve().parents[1] / ".work"
+
+
+def _scratch():
+    """The runner only supplies a leaf name. Direct scripts keep using .work."""
+    name = os.environ.get("CLOUD_DRIVE_TEST_TMP")
+    if name is None:
+        return WORK
+    if not re.fullmatch(r"t-[A-Za-z0-9_-]+", name):
+        raise ValueError("测试临时目录名称无效")
+    folder = WORK / "tmp" / name
+    if not folder.is_dir() or folder.resolve() != folder or os.path.ismount(folder):
+        raise ValueError("测试临时目录必须是仓库 .work/tmp 内的普通目录")
+    return folder
+
+
+SCRATCH = _scratch()
 CONTENT = "同一份文件，独立的逻辑副本".encode() + bytes(range(256))
 SIZE = len(CONTENT)
 
@@ -44,7 +60,7 @@ def instance(name):
     source = WORK / "target" / os.environ.get("PROFILE", "debug") / executable
     if not source.resolve().is_relative_to(WORK / "target") or Path(name).name != name:
         raise ValueError("测试程序和实例必须位于仓库的 .work 目录内")
-    directory = tempfile.TemporaryDirectory(dir=WORK, prefix=f"{name}-")
+    directory = tempfile.TemporaryDirectory(dir=SCRATCH, prefix=f"{name}-")
     with _finish(directory.cleanup):
         binary = Path(directory.name) / executable
         shutil.copy(source, binary)

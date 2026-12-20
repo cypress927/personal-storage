@@ -2,6 +2,108 @@
 const assert = require("node:assert/strict");
 const {chromium} = require(process.env.CLOUD_DRIVE_PLAYWRIGHT || "playwright");
 
+async function testModules(page) {
+  // No Rust build or models. The HTTP server tests exercise real child processes.
+  const find = selector => page.locator(selector);
+  const posted = [];
+  const snapshots = "**/api/state", requests = "**/api/run";
+  let state, job;
+  await page.route(snapshots, async route => {
+    state ||= (await (await route.fetch()).json()).state;
+    await route.fulfill({json: {state, job}});
+  });
+  const row = (id, status, log = "") => ({
+    id, status, label: state.catalog.find(module => module.id === id).label,
+    log, seconds: 0, reason: "", code: null
+  });
+  await page.route(requests, async route => {
+    const body = route.request().postDataJSON();
+    posted.push(body);
+    if (body.action === "stop") job.stopping = true;
+    else {
+      job = {id: body.id, action: body.action, active: body.active, status: "running", log: "本轮测试",
+        modules: [row("docs", "passed", "文档通过"), row("build", "running", "正在编译 <b>源码</b>"),
+                  row("library", "waiting"), row("search", "waiting")]};
+    }
+    await route.fulfill({json: {state, job}});
+  });
+  await page.reload();
+  await find("#test-picker").waitFor();
+  const submit = find("#test-form [type=submit]");
+  assert(await submit.isDisabled());
+  await page.evaluate(() => document.querySelectorAll("#test-groups details").forEach(el => el.open = true));
+  const check = id => find('#test-groups input[value="' + id + '"]').check();
+  await check("visual");
+  await check("visual-models");
+  assert.match(await find("#requires").innerText(), /无需重复运行/);
+  assert.match(await find("#test-groups").innerText(), /FFmpeg/);
+  await find("#clear-tests").click();
+  assert(await submit.isDisabled());
+  await check("docs");
+  await check("library");
+  await check("search");
+  assert.equal((await find("#requires").innerText()).match(/编译测试程序/g).length, 1);
+  await find("#test-jobs").selectOption("2");
+  await submit.click();
+  const stop = find("#stop-tests");
+  await stop.waitFor();
+  assert.equal(posted[0].jobs, 2);
+  assert.equal(posted[0].suite, "only");
+  assert.deepEqual(posted[0].modules, ["docs", "library", "search"]);
+  assert(await find("#test-jobs").isDisabled());
+  await page.reload();
+  await stop.waitFor();
+  const build = find('#test-results [data-module="build"]');
+  await build.locator("summary").click();
+  await build.locator("pre").waitFor();
+  assert.equal(await build.locator("pre").innerText(), "正在编译 <b>源码</b>");
+  await build.locator("button").focus();
+  job.modules[1].seconds = 4;
+  await build.getByText("4.0 秒").waitFor();
+  assert(await build.locator("button").evaluate(button => document.activeElement === button));
+  assert.equal(posted.length, 1, "刷新不会重启测试");
+  await stop.evaluate(button => { button.click(); button.click(); });
+  await page.getByText(/已收到停止请求/).waitFor();
+  assert(await stop.isDisabled());
+  assert.equal(posted.length, 2);
+  assert.deepEqual(posted[1], {id: job.id, action: "stop"});
+  job.status = "stopped";
+  job.modules = [row("docs", "passed"), row("build", "passed"), row("library", "stopped"), row("search", "stopped")];
+  await find("#result.stopped").waitFor();
+  assert(await find("#retry-tests").isHidden());
+
+  job = {id: "failed", action: "full", active: state.active, status: "failed", log: "失败",
+    modules: [row("docs", "passed"), row("build", "failed", "错误".repeat(500)),
+      {...row("library", "blocked"), reason: "编译未通过"}]};
+  await page.reload();
+  const retry = find("#retry-tests");
+  await retry.waitFor();
+  assert.match(await find("#test-hint").innerText(), /局部重试/);
+  const active = state.active;
+  state.active = "changed";
+  await page.reload();
+  await retry.waitFor();
+  assert(await retry.isDisabled());
+  state.active = active;
+  await page.reload();
+  await retry.waitFor();
+  await page.setViewportSize({width: 320, height: 220});
+  await page.evaluate(() => document.querySelectorAll("details").forEach(el => el.open = true));
+  await build.locator("button").click({trial: true});
+  await page.getByText("编译未通过").waitFor();
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+  await find("#test-jobs").selectOption("1");
+  await retry.click();
+  await stop.waitFor();
+  assert.deepEqual(posted[2], {id: job.id, active, action: "test", suite: "only",
+    modules: ["build", "library"], jobs: 1});
+  await page.unroute(requests);
+  await page.unroute(snapshots);
+  await page.setViewportSize({width: 1280, height: 720});
+  await page.reload();
+  await find("#workspace").waitFor();
+}
+
 async function exercise(page) {
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));
@@ -16,6 +118,17 @@ async function exercise(page) {
   assert(await locate("[data-action=full]").isDisabled());
   assert(await locate("#export-form button").isDisabled());
 
+  await testModules(page);
+  // Run a small module through the real scheduler in the throwaway checkout.
+  await click("#test-groups details:first-child summary");
+  await locate('#test-groups input[value="repo"]').check();
+  await click("#test-form [type=submit]");
+  await wait("#result.positive");
+  await click('#test-results [data-module="repo"] summary');
+  await locate("#test-results pre", {hasText: "仓库工具测试样例通过"}).waitFor();
+  assert.equal(await locate("#test-results details").count(), 1);
+  assert(await locate("#export-form button").isDisabled());
+  await locate("#test-form select").selectOption("rust");
   await locate("#filter").fill("upload::");
   await locate("#test-form select").selectOption("ui");
   assert(await locate("#filter").isHidden() && await locate("#filter").isDisabled());

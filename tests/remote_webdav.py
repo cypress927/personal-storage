@@ -10,7 +10,7 @@ import time
 
 from remote_files import run
 from remote_site import wait
-from support import CONTENT, WORK, instance, server
+from support import CONTENT, SCRATCH, instance, server
 
 
 def exercise(binary, directory, helper, password):
@@ -65,7 +65,7 @@ def exercise(binary, directory, helper, password):
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory(dir=WORK, prefix="webdav-") as root, instance("network") as binary:
+    with tempfile.TemporaryDirectory(dir=SCRATCH, prefix="webdav-") as root, instance("network") as binary:
         directory = Path(root) / "share"
         directory.mkdir()
         dest = binary.parent / "helpers"

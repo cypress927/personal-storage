@@ -326,6 +326,8 @@ python3 repo.py verify
 
 | 目的 | 命令 | 对构建产物的影响 |
 | --- | --- | --- |
+| [按模块选择](docs/构建.md#选择和重试测试模块) | `python3 repo.py test --only library search` | 只运行所选模块和前置步骤，自动安排并发。用 `test --list` 查看清单 |
+| 局部重试失败项 | `python3 repo.py test --failed` | 含受阻项和必要前置步骤，可加 `--jobs 1` 串行运行。保留 `dist/` |
 | 只运行 Rust 单测 | `python3 repo.py test` | 保留 `dist/` |
 | 开发时检查文档、格式、Clippy、仓库工具、Rust 和全部接口 | `python3 repo.py test --all` | 在 `.work/` 中增量编译，成功或失败都保留 `dist/` |
 | 同时验证浏览器交互、缩放和滚动 | `python3 repo.py test --ui` | 自动包含 `--all`，保留 `dist/` |

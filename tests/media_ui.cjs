@@ -6,8 +6,8 @@ const {spawn}=require('node:child_process');
 const {once}=require('node:events');
 const fs=require('node:fs'),path=require('node:path');
 const {chromium}=require(process.env.CLOUD_DRIVE_PLAYWRIGHT||'playwright');
-const work=path.resolve(__dirname,'../.work');
-const root=fs.mkdtempSync(path.join(work,'media-ui-'));
+const {work,createInstance,closeInstance}=require('./ui_cleanup.cjs');
+const root=createInstance('media-ui-');
 const program=process.platform==='win32'?'cloud-drive.exe':'cloud-drive';
 let server,browser,page;
 
@@ -211,4 +211,4 @@ async function reachable(target){
 })().catch(async error=>{
   console.error(error);process.exitCode=1;
   if(page)console.error((await page.locator('body').innerText()).slice(-1200))
-}).finally(()=>require('./ui_cleanup.cjs').closeInstance(root,browser,server));
+}).finally(()=>closeInstance(root,browser,server));
