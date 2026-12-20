@@ -68,8 +68,10 @@ class ExportChoiceTests(unittest.TestCase):
     def test_installed_sdk_menu_composes_with_msvc_and_keeps_final_confirmation(self, *_):
         choices = ["4", "13 14", "", "2", "", "", "1", "native", "2"]
         for confirm in ("0", "1"):
-            with patch("builtins.input", side_effect=[*choices, confirm]), redirect_stdout(io.StringIO()) as output:
+            with patch("builtins.input", side_effect=[*choices, "2", confirm]), \
+                    patch.object(windows_sdk, "check_installed") as preview, redirect_stdout(io.StringIO()) as output:
                 argv = commands.export_plan(repo.choose)
+            preview.assert_called_once_with(None, None, None, show_files=True)
             self.assertIn("完整", output.getvalue())
             self.assertNotIn("缺少可下载", output.getvalue())
             if confirm == "0":
@@ -89,8 +91,8 @@ class ExportChoiceTests(unittest.TestCase):
                 patch.object(windows_sdk, "collect", side_effect=AssertionError("collect")), \
                 patch.object(packages, "create", side_effect=AssertionError("archive")), \
                 redirect_stdout(io.StringIO()) as output:
-            bundles.export(repo.ROOT, {}, repo.parse(command), None)
-        check.assert_called_once_with(None, None, {})
+            bundles.export(repo.ROOT, {}, repo.parse([*command, "--sdk-list"]), None)
+        check.assert_called_once_with(None, None, {}, show_files=True)
         self.assertIn("不生成 ZIP", output.getvalue())
         for flags in (["--with-source"], ["--components", "windows-sdk,msvc"]):
             with self.assertRaisesRegex(ValueError, "文件名"):
@@ -101,6 +103,7 @@ class ExportChoiceTests(unittest.TestCase):
     def test_sdk_source_does_not_override_selection_or_network(self, *_):
         for flags in (("--components", "rust", "--sdk-source", "official"),
                       ("--components", "windows-sdk", "--sdk-version", "10.0.26100.0"),
+                      ("--components", "windows-sdk", "--sdk-source", "installed", "--sdk-list"),
                       ("--components", "windows-sdk", "--sdk-source", "installed", "--sdk-version", "../bin")):
             with self.subTest(flags=flags), self.assertRaises(ValueError):
                 bundles.select_parts(self.args(*flags))

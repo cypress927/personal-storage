@@ -103,6 +103,7 @@ def collect(dest, source=None):
             raise ValueError(f"SDK 目录别名循环或嵌套过深 {path}")
         if path.is_dir():
             validate(path, True)
+            packages.check_resource_dirs((out.parent.name, out.name), path)
             for child in path.iterdir():
                 if not child.name.startswith(".") and not child.name.endswith(".swiftmodule"):
                     copy(child, out / child.name, parents | {path})

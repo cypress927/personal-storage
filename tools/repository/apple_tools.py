@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import tempfile
 
+from . import packages
 from .paths import directory, program_path, validate
 
 
@@ -46,6 +47,7 @@ def _headers(src, dst):
         raise ValueError(f"缺少 Clang 内置头文件 {src}")
     for entry in src.iterdir():
         if entry.is_dir():
+            packages.check_resource_dirs((dst.name, entry.name), entry)
             _headers(entry, dst / entry.name)
         elif not entry.name.startswith("."):
             _copy(entry, dst / entry.name)

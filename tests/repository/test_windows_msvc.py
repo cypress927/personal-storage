@@ -193,6 +193,24 @@ class MsvcCollectionTests(unittest.TestCase):
 
     @patch("platform.machine", return_value="AMD64")
     @patch("platform.system", return_value="Windows")
+    def test_menu_can_recollect_without_reading_a_lost_package(self, *_):
+        key, _ = self.old_package()
+        (self.root / "resources/packages" / (key + ".zip")).unlink()
+        choices = ["3", "4", "14", "", "1", "2", "fresh", "1", "1"]
+        with patch("builtins.input", side_effect=choices), redirect_stdout(io.StringIO()), \
+                patch.object(bundles, "review_msvc", side_effect=AssertionError("read old package")):
+            args = repo.parse(commands.package_plan(self.root, repo.choose))
+            self.assertEqual(args.msvc_source, "installed")
+            with patch.object(windows_sdk, "msvc_root", return_value=self.vc):
+                bundles.export(self.root, {}, args, None)
+        self.assertTrue((self.root / "resources/exports/fresh.zip").is_file())
+        self.assertEqual(profiles.read(self.root)["sources"]["msvc"], key)
+        with patch("builtins.input", side_effect=[*choices[:5], "1", "0"]), redirect_stdout(io.StringIO()) as output:
+            self.assertFalse(commands.package_plan(self.root, repo.choose))
+        self.assertIn("未找到资源包", output.getvalue())
+
+    @patch("platform.machine", return_value="AMD64")
+    @patch("platform.system", return_value="Windows")
     def test_menu_inspection_cancel_reuse_and_recollection_are_temporary(self, *_):
         key, name = self.old_package(other=5)
         original = profiles.read(self.root)
@@ -204,8 +222,10 @@ class MsvcCollectionTests(unittest.TestCase):
             with patch("builtins.input", side_effect=choices), redirect_stdout(io.StringIO()) as output:
                 argv = commands.package_plan(self.root, repo.choose)
             self.assertIn(key, output.getvalue())
-            self.assertIn("清单外 6 个文件，共 27 字节", output.getvalue())
-            self.assertIn("--msvc-extras", output.getvalue())
+            if answers[0] != "2":
+                self.assertIn("清单外 6 个文件，共 27 字节", output.getvalue())
+            if answers[0] == "1":
+                self.assertIn("--msvc-extras", output.getvalue())
             return argv, output.getvalue()
 
         argv, message = menu("3", "0")

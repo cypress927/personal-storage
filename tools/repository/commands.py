@@ -76,12 +76,14 @@ def add_parsers(actions):
         export.add_argument("--sdk-source", choices=("current", "installed", "official"), default="current",
                             help="current 沿用方案，system 使用固定官方原包。installed 完整提取本机已安装的 SDK，不下载。official 指定固定 NuGet 原包")
         export.add_argument("--sdk-version", help="仅用于 installed，指定 SDK 安装目录版本，例如 10.0.26100.0")
+        export.add_argument("--sdk-list", action="store_true", help="安装版 SDK 只读预检时列出全部相对路径和大小")
         msvc = export.add_mutually_exclusive_group()
         msvc.add_argument("--msvc-source", choices=("current", "installed"), default="current",
                           help="current 沿用方案，installed 仅本次从本机按清单重新采集 MSVC")
         msvc.add_argument("--reuse-msvc", metavar="ID", help="确认原样复用方案中指定包的 MSVC，包含全部清单外文件")
     else:
-        export.set_defaults(sdk_source="current", sdk_version=None, msvc_source="current", reuse_msvc=None)
+        export.set_defaults(sdk_source="current", sdk_version=None, sdk_list=False,
+                            msvc_source="current", reuse_msvc=None)
     export.add_argument("--include", action="append", help=include_help)
     export.add_argument("--exclude", action="append", help="从导出范围取消指定组件，用英文逗号分隔")
     export.add_argument("--rust-source", choices=("current", "installed", "official"), default="current",
@@ -230,6 +232,25 @@ def package_plan(root, choose):
     return args if choose("确认本次操作？", {"1": "执行"}) == "1" else []
 
 
+def _msvc_source(root, choose, key):
+    from . import bundles
+    options = {"1": "预览并原样复用，含全部清单外文件",
+               "2": "仅本次从本机按清单重新采集", "3": "查看全部清单外相对路径和大小"}
+    while True:
+        mode = choose(f"本次 MSVC 来源 · 当前包 {key}", options)
+        if mode == "0":
+            return []
+        if mode == "2":
+            return ["--msvc-source", "installed"]
+        try:
+            bundles.review_msvc(root, key, full=mode == "3")
+        except (OSError, ValueError) as error:
+            print(f"无法读取原包，{error}。可选 2 从本机重新采集，或取消后重新导入。")
+            continue
+        if mode == "1":
+            return ["--reuse-msvc", key]
+
+
 def export_plan(choose, root=None):
     scope = pick(choose, "先选起点，再按需增减组件", ["build", "ui", "full", "custom"],
                  ["构建与接口测试", "加界面回归", "再加模型和助手", "从空列表选择"])
@@ -305,18 +326,12 @@ def export_plan(choose, root=None):
                 args.extend(["--input", f"{key}={path}"])
                 inputs.add(key)
     if root is not None and "msvc" in selected and "msvc" not in inputs:
-        from . import bundles
         key = profiles.read(root)["sources"]["msvc"]
         if key not in ("system", "off"):
-            extras = bundles.review_msvc(root, key)
-            options = {"1": "原样复用，包括全部清单外文件", "2": "仅本次从本机按清单重新采集"}
-            if len(extras) > bundles.MSVC_PREVIEW:
-                options["3"] = "查看全部清单外相对路径和大小"
-            while (mode := choose("本次 MSVC 来源", options)) == "3":
-                bundles.review_msvc(root, key, full=True)
-            if mode == "0":
+            source_args = _msvc_source(root, choose, key)
+            if not source_args:
                 return []
-            args.extend(["--reuse-msvc", key] if mode == "1" else ["--msvc-source", "installed"])
+            args.extend(source_args)
     rust = None
     if "rust" in selected and "rust" not in inputs:
         rust = pick(choose, "Rust 将在仓库内直接运行，接收方无需预装",
@@ -347,4 +362,10 @@ def export_plan(choose, root=None):
             return []
         args.append("--offline" if policy == "1" else "--online")
     print("最终导出", name + ".zip", *args)
-    return ["pack", "export", name, *args] if choose("确认导出？", {"1": "执行"}) == "1" else []
+    options = {"1": "执行"}
+    if sdk == "installed":
+        options = {"1": "导出，包含 SDK 目录中的共享文件及附加文件", "2": "查看 SDK 文件清单"}
+    while (answer := choose("确认导出？", options)) == "2":
+        from . import windows_sdk
+        windows_sdk.check_installed(folder or None, version or None, None, show_files=True)
+    return ["pack", "export", name, *args] if answer == "1" else []

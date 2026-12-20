@@ -164,6 +164,88 @@ class ReportsTests(unittest.TestCase):
             reports.finish_audit(self.root, run, outcome)
         self.assertEqual(reports.latest(self.root, "build"), result)
 
+    def test_final_audit_survives_one_failed_write_and_a_later_doctor(self):
+        save = reports.save_json
+
+        def fail_one(path, result):
+            if path.name == failed:
+                raise PermissionError("busy")
+            save(path, result)
+
+        for failed in ("latest.json", "scopes.json"):
+            with self.subTest(failed=failed):
+                run, _ = reports.begin_audit(self.root, "build")
+                with patch.dict(os.environ, CLOUD_DRIVE_AUDIT_RUN=run):
+                    reports.operation(self.root, self.args, lambda args: self.record() or 0)
+                outcome = {"status": "failed", "controls": 3, "covered": [], "missing": ["项目链接"], "unobserved": []}
+                with patch.object(reports, "save_json", side_effect=fail_one), redirect_stderr(io.StringIO()) as warning:
+                    reports.finish_audit(self.root, run, outcome)
+                self.assertIn("busy", warning.getvalue())
+                final = reports.latest(self.root)
+                self.assertEqual(final["status"], 0)
+                self.assertEqual(final["audit"]["status"], "failed")
+                self.assertEqual(reports.latest(self.root, "build"), final)
+                reports.operation(self.root, SimpleNamespace(action="doctor"), lambda args: 0)
+                self.assertEqual(reports.latest(self.root, "build"), final)
+                self.assertIn("读取审计失败", reports.compare(self.root, self.profile, self.versions))
+                self.assertEqual(reports.evidence(self.root, self.profile)["source_runs"]["build"]["audit"], "failed")
+
+    def test_changed_inputs_cannot_certify_either_version_even_if_restored(self):
+        self.args = SimpleNamespace(action="test", ui=True, offline=True)
+
+        def execute(args):
+            path.write_text("changed after compilation")
+            self.record()
+            return 0
+
+        for path, audited in ((self.file, False), (self.root / "Cargo.lock", True)):
+            with self.subTest(path=path):
+                original = path.read_bytes()
+                before = reports._source(self.root, self.env)
+                run = reports.begin_audit(self.root, "test --ui")[0] if audited else ""
+                with patch.dict(os.environ, CLOUD_DRIVE_AUDIT_RUN=run), redirect_stderr(io.StringIO()) as warning:
+                    self.assertEqual(reports.operation(self.root, self.args, execute), 0)
+                if audited:
+                    reports.finish_audit(self.root, run, {"status": "passed", "controls": 3,
+                                                        "covered": [], "missing": [], "unobserved": []})
+                self.assertIn("请重新验证", warning.getvalue())
+                result = reports.latest(self.root, "test --ui")
+                self.assertEqual(result["status"], 0)
+                self.assertEqual(result["audit"]["status"], "passed" if audited else "not_run")
+                self.assertEqual(result["source"], before)
+                self.assertEqual(result["source_after"], reports._source(self.root, self.env))
+                self.assertFalse(reports.evidence(self.root, self.profile)["source_runs"])
+                path.write_bytes(original)
+                self.assertIn("请重新验证", reports.compare(self.root, self.profile, self.versions))
+                self.assertFalse(reports.evidence(self.root, self.profile)["source_runs"])
+                reports.operation(self.root, self.args, lambda args: self.record() or 0)
+                self.assertIn("test --ui", reports.evidence(self.root, self.profile)["source_runs"])
+
+    def test_audit_rechecks_checkout_before_starting_the_child(self):
+        run, _ = reports.begin_audit(self.root, "build")
+        self.file.write_text("changed during Tracker controls")
+        with patch.dict(os.environ, CLOUD_DRIVE_AUDIT_RUN=run), redirect_stderr(io.StringIO()):
+            with self.assertRaisesRegex(ValueError, "请重新审计"):
+                reports.operation(self.root, self.args, lambda args: self.fail("must not run"))
+        result = reports.latest(self.root)
+        self.assertEqual(result["phase"], "preflight")
+        self.assertEqual(result["status"], 1)
+        self.assertEqual(result["audit"]["id"], run)
+        self.assertFalse(reports.scopes(self.root))
+
+    def test_unavailable_or_changed_fingerprint_only_invalidates_its_own_scope(self):
+        self.record()
+        self.args = SimpleNamespace(action="test")
+        after = reports._source(self.root, self.env)
+        for before in (PermissionError("busy"), dict(after, revision="1" * 40)):
+            with self.subTest(before=before), patch.object(reports, "_source", side_effect=[before, after]), \
+                    redirect_stderr(io.StringIO()) as warning:
+                self.assertEqual(reports.operation(self.root, self.args, lambda args: self.record() or 0), 0)
+                self.assertIn("请重新验证", warning.getvalue())
+            self.assertEqual(reports.latest(self.root)["status"], 0)
+            self.assertIn("请重新验证", reports.compare(self.root, self.profile, self.versions))
+            self.assertEqual(set(reports.evidence(self.root, self.profile)["source_runs"]), {"build"})
+
     def test_recover_unreadable_latest_without_losing_other_scopes(self):
         self.record(101)
         self.latest.write_text("{")

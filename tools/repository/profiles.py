@@ -218,7 +218,7 @@ def resolve(root, sources, components):
                 from . import windows_msvc
                 windows_msvc.verify_package(paths["msvc"], details["msvc"])
         except (ValueError, OSError) as error:
-            raise ValueError(f"资源包 {key[:12]} 无法提供 {', '.join(parts)}，{error}。可重新导入或切换方案") from error
+            raise ValueError(f"资源包 {key[:12]} 无法提供 {', '.join(parts)}，{error}") from error
     return paths, details
 
 

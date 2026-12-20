@@ -40,6 +40,8 @@ def select_parts(args):
     preview = args.sdk_source == "installed" and wanted == {"windows-sdk"} and not args.with_source
     if not args.name and not preview:
         raise ValueError("请在 pack export 后填写导出文件名，不含 .zip")
+    if args.sdk_list and (not preview or args.name):
+        raise ValueError("--sdk-list 用于不填导出名的安装版 SDK 只读预检")
     if args.sdk_version is not None:
         from . import windows_sdk
         if args.sdk_source != "installed" or not windows_sdk.KIT_VERSION.fullmatch(args.sdk_version):
@@ -131,7 +133,9 @@ def export(root, env, args, prepare_runtime):
     parts, inputs = select_parts(args)
     if not args.name:
         from . import windows_sdk
-        windows_sdk.check_installed(inputs.get("windows-sdk"), args.sdk_version, env)
+        windows_sdk.check_installed(inputs.get("windows-sdk"), args.sdk_version, env, show_files=args.sdk_list)
+        if not args.sdk_list:
+            print("只读预检加 --sdk-list 可查看全部相对路径和大小。")
         print("本机 Windows SDK 只读预检通过，不生成 ZIP。导出时请在 pack export 后填写文件名。")
         return
     profile = environment.choose_profile(root, args)

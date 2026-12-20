@@ -110,7 +110,7 @@ py -3 -B repo.py doctor
 
 ### 安装版 SDK 的检查边界
 
-Windows x64 上执行 `py -3 -B repo.py pack export --components windows-sdk --sdk-source installed --offline` 只做预检。**在 `pack export` 后加导出名才会制包**。可用 `--sdk-version 10.0.26100.0` 和 `--input "windows-sdk=D:\Windows Kits\10"` 确定具体版本与根目录。详见[生成补充包、导入及恢复](构建.md#windows-sdk)。
+Windows x64 上执行 `py -3 -B repo.py pack export --components windows-sdk --sdk-source installed --offline` 只做预检。按需加 `--sdk-list` 查看全部相对路径和大小。**在 `pack export` 后加导出名才会制包**。可用 `--sdk-version 10.0.26100.0` 和 `--input "windows-sdk=D:\Windows Kits\10"` 确定具体版本与根目录。详见[生成补充包、导入及恢复](构建.md#windows-sdk)。
 
 [采集清单](../tools/repository/windows_kit.py)按安装布局完整复制选定版本的各架构、许可、开发文件、元数据和扩展，并保留已安装的共享材料，如 `SDKManifest.xml`、性能工具及兼容用 `GenXBF.dll`。不遍历其他 SDK 的整套版本目录或根下任意附加目录。共享目录中的文件会一并带走，预检清单不能证明每个文件的安装来源。请先核对混装内容及适用许可。`Licenses/10.0.26100.0/sdk_license.rtf` 第 1(a) 项涉及完整副本，第 1(c) 项涉及构建设备用途。[微软构建机示例](https://learn.microsoft.com/en-us/visualstudio/ide/walkthrough-creating-a-multiple-computer-build-environment?view=visualstudio#copy-the-windows-sdk-files-to-the-build-computer)针对早期 Kits。
 
@@ -140,5 +140,5 @@ Windows x64 上执行 `py -3 -B repo.py pack export --components windows-sdk --s
 ## 5. 修改入口与验收收尾
 
 - [选择与范围](../tools/repository/profiles.py)、[菜单与命令](../tools/repository/commands.py)、[材料采集](../tools/repository/collect.py)、[组合导出](../tools/repository/bundles.py)、[进程绑定和预检](../tools/repository/environment.py)、[报告](../tools/repository/reports.py)。旧方案、非 Windows 平台和本机构建需继续可用。SDK 缺失应在清理发布程序之前发现。
-- [恢复与报告](构建.md#环境管理验证和恢复)复测要覆盖导入导出暂存被占用后重启重试、只读部署清理、活动方案同文件异名保护，以及编译所需许可文件变更使旧证据失效。在对应平台以普通用户复测，跳过的用例单列。
+- [恢复与报告](构建.md#环境管理验证和恢复)复测要覆盖导入导出暂存被占用后重启重试、只读部署清理、活动方案同文件异名保护，以及编译所需许可文件变更使旧证据失效。在对应平台以普通用户复测，跳过的用例单列。仅在隔离副本中，分别破坏原包和已展开的文件。前者应停止并提示重新导入，后者应停止并提示清理该包的部署副本。确认脚本没有换用系统工具、下载或覆盖损坏文件，按提示操作后再试。
 - [自动检查](../tests/repository/) 包含 Windows 环境变量模拟、来源选择、混用、离线和清理测试。新增 Windows 实机结果时记录实际命令、退出码、工具及 SDK 版本、是否隔离系统 Rust/SDK、是否允许联网、跳过项和剩余限制。把结论同步到本页、[进度](仓库环境改造进度.md)、[构建说明](构建.md)。未运行的组合一律保留未验证标记。

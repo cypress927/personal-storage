@@ -14,6 +14,7 @@ from .paths import digest, directory, load, save_json, text_digest, validate
 
 
 UNKNOWN = "unknown"
+UNSTABLE_INPUTS = "无法确认执行前后的源码、锁文件和提交一致，请重新验证"
 RUN = re.compile(r"(?:build|test|verify|check)(?: --(?:debug|all|ui))?"
                  r"(?: --real (?:" + "|".join(map(re.escape, profiles.REAL)) + r"))?")
 
@@ -141,6 +142,23 @@ def _context(root, env):
     return {"source": _source(root, env), "host": host_info(root, os.environ if env is None else env)}
 
 
+def _observe_source(root, env):
+    try:
+        return _source(root, env)
+    except (OSError, ValueError) as exc:
+        print(f"无法记录源码指纹 · {exc}", file=sys.stderr)
+        return {}
+
+
+def _record_source(result, args, root, env):
+    after = _observe_source(root, env)
+    result["source"] = getattr(args, "initial_source", after)
+    if not after or after != result["source"]:
+        # Neither checkout was verified as a whole, even if later restored.
+        result["source_after"] = after
+        print(UNSTABLE_INPUTS, file=sys.stderr)
+
+
 def _scope(args):
     flags = ("debug", "ui" if getattr(args, "ui", False) else "all")
     scope = args.action + "".join(" --" + key for key in flags if getattr(args, key, False))
@@ -161,7 +179,7 @@ def _execution_scope(scope):
 
 
 def scopes(root, *, strict=False):
-    """Keep the last execution available even when one of the two writes failed."""
+    """Recover the last execution from either the scope index or the latest recording."""
     folder = directory(root, ".local", "reports")
 
     def read(name):
@@ -176,10 +194,19 @@ def scopes(root, *, strict=False):
     runs = {scope: item for scope, item in read("scopes.json").items()
             if _execution_scope(scope) and isinstance(item, dict)
             and item.get("scope") == scope and "phase" not in item and isinstance(item.get("time", ""), str)}
-    last = read("latest.json")
-    if _execution_scope(last.get("scope")) and "phase" not in last and isinstance(last.get("time", ""), str):
-        scope = last["scope"]
-        if last.get("time", "") >= runs.get(scope, {}).get("time", ""):
+    for name in ("latest.json", "attempt.json"):
+        last = read(name)
+        scope = last.get("scope")
+        if not _execution_scope(scope) or "phase" in last or not isinstance(last.get("time", ""), str):
+            continue
+        previous = runs.get(scope, {})
+        # Finalizing a Tracker run keeps the execution timestamp. A stale
+        # pending copy must never undo a final result from another file.
+        audit = previous.get("audit")
+        if (isinstance(audit, dict) and audit.get("id")
+                and last.get("audit") == {"id": audit["id"], "status": "pending"}):
+            continue
+        if last.get("time", "") >= previous.get("time", ""):
             runs[scope] = last
     return runs
 
@@ -207,7 +234,8 @@ def summary(record):
     labels = {"passed": "通过", "incomplete": "证据不足", "failed": "失败",
               "pending": "尚未完成", "not_run": "未执行"}
     audit = labels.get(record.get("audit", {}).get("status"), "状态未知")
-    return f"{record.get('scope', '未知操作')} · {execution} · 读取审计{audit}"
+    warning = " · " + UNSTABLE_INPUTS if "source_after" in record else ""
+    return f"{record.get('scope', '未知操作')} · {execution} · 读取审计{audit}{warning}"
 
 
 def _attempt(scope):
@@ -238,7 +266,9 @@ def pending_audit(root, run):
     return result
 
 
-def _publish(folder, result):
+def _publish(root, result):
+    folder = directory(root, ".local", "reports", create=True)
+    runs = scopes(root)
     try:
         save_json(folder / "latest.json", result)
         if validate(folder / "attempt.json", False):
@@ -246,12 +276,16 @@ def _publish(folder, result):
     except (OSError, ValueError) as exc:
         print(f"无法更新最近执行记录，改用最近尝试保存 · {exc}", file=sys.stderr)
         save_json(folder / "attempt.json", result)
+    runs[result["scope"]] = result
+    try:
+        save_json(folder / "scopes.json", runs)
+    except (OSError, ValueError) as exc:
+        print(f"无法更新分项记录，已保存到最近记录 · {exc}", file=sys.stderr)
 
 
 def finish_audit(root, run, summary):
     folder = directory(root, ".local", "reports")
     result = pending_audit(root, run)
-    pending = result["audit"]
     # No Tracker output, arguments, exception text or raw paths in the summary.
     result["audit"] = {"id": run, "status": summary["status"], "controls": summary["controls"]}
     for field in ("covered", "missing", "unobserved"):
@@ -259,12 +293,7 @@ def finish_audit(root, run, summary):
     if "phase" in result:
         save_json(folder / "attempt.json", result)
     else:
-        _publish(folder, result)
-        runs = load(folder / "scopes.json", {})
-        scope = result["scope"]
-        if runs.get(scope, {}).get("audit") == pending:
-            runs[scope]["audit"] = result["audit"]
-            save_json(folder / "scopes.json", runs)
+        _publish(root, result)
 
 
 def _network(args):
@@ -289,11 +318,7 @@ def _preflight_record(root, args, attempt, status):
             attempt["sources"] = _sources(profile, attempt["scope"])
         except (ValueError, OSError):
             attempt["sources"] = {}
-    if "source" not in attempt:
-        try:
-            attempt["source"] = _source(root, os.environ)
-        except (ValueError, OSError):
-            attempt["source"] = {}
+    _record_source(attempt, args, root, os.environ)
     save_json(directory(root, ".local", "reports", create=True) / "attempt.json", attempt)
 
 
@@ -310,6 +335,8 @@ def operation(root, args, command):
             attempt = pending
             attempt["phase"] = "preflight"
     args.audit = attempt["audit"]
+    source = _observe_source(root, os.environ)
+    args.initial_source = attempt.get("source", source)
     status = 1
     try:
         if "id" in args.audit:
@@ -317,6 +344,8 @@ def operation(root, args, command):
             if (attempt["scope"] != _scope(args)
                     or attempt["sources"] != _sources(selected, attempt["scope"])):
                 raise ValueError("待审计操作或组件来源已变化，请重新审计")
+            if args.initial_source != source:
+                raise ValueError("待审计源码、锁文件或提交已变化，请重新审计")
         status = command(args)
         return status
     finally:
@@ -325,6 +354,7 @@ def operation(root, args, command):
                 _preflight_record(root, args, attempt, status)
             except (OSError, ValueError) as exc:
                 print(f"无法记录本次预检，旧报告不代表本次结果 · {exc}", file=sys.stderr)
+        del args.initial_source
 
 
 def record(root, args, env, profile, versions, status):
@@ -332,16 +362,13 @@ def record(root, args, env, profile, versions, status):
     # A reporting failure cannot turn a completed command into a preflight.
     args.recorded = True
     try:
-        folder = directory(root, ".local", "reports", create=True)
         scope = _scope(args)
         result = {"time": datetime.now(timezone.utc).isoformat(), "scope": scope,
                   "status": int(status), "network": _network(args), "audit": getattr(args, "audit", {"status": "not_run"}),
-                  **_context(root, env),
+                  "host": host_info(root, env),
                   "tools": _tools(versions), "sources": _sources(profile, scope)}
-        runs = scopes(root)
-        _publish(folder, result)
-        runs[scope] = result
-        save_json(folder / "scopes.json", runs)
+        _record_source(result, args, root, env)
+        _publish(root, result)
     except (OSError, ValueError) as exc:
         print(f"操作结果未变，无法完整保存验证记录，旧报告不代表本次结果 · {exc}", file=sys.stderr)
 
@@ -386,6 +413,8 @@ def compare(root, profile, versions, env=None):
             raise ValueError("未知执行范围")
         option = f'"{scope}"' if " " in scope else scope
         message = prefix + f"上次执行 {old['time']} · {summary(old)} · env report --scope {option}"
+        if "source_after" in old:
+            return message
         context = _context(root, env)
         changes = _differences(old, scope, context, profile, versions)
         if changes:
@@ -424,7 +453,7 @@ def evidence(root, profile, versions=None, env=None, *, components=None):
         for scope, old in previous.items():
             if (not RUN.fullmatch(scope)
                     or (components is not None and not _sources(profile, scope).keys() <= components.keys())
-                    or old["status"] != 0 or old["scope"] != scope
+                    or old["status"] != 0 or old["scope"] != scope or "source_after" in old
                     or _differences(old, scope, context, profile, versions)):
                 continue
             # Report files can be edited. Copy only recognized, validated fields.

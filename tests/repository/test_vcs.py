@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -102,6 +103,67 @@ class VersionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.action("export")
         self.assertEqual(path.read_bytes(), b"user data")
+
+    def check_source_retry(self, export, command):
+        work = self.root / ".work"
+        unrelated = work / "source-other" / "source-user.zip"
+        unrelated.parent.mkdir()
+        unrelated.write_bytes(b"keep")
+        remove = shutil.rmtree
+
+        def busy(folder, *args, **kwargs):
+            if any(Path(folder).rglob("*.zip")):
+                raise PermissionError("busy")
+            remove(folder, *args, **kwargs)
+
+        with patch.object(shutil, "rmtree", busy), self.assertRaises(PermissionError) as failure:
+            export()
+        export()
+        self.assertEqual(list(work.rglob("*.zip")), [unrelated])
+        self.assertEqual(unrelated.read_bytes(), b"keep")
+        self.assertIn("重试 " + command, str(failure.exception))
+
+    def test_duplicate_git_export_retry_reclaims_only_owned_source_archive(self):
+        self.action("export")
+        published = self.root / "resources/exports" / f"source-{self.sha}.zip"
+        original = published.read_bytes()
+        self.check_source_retry(lambda: self.action("export"), "git export")
+        self.assertEqual(published.read_bytes(), original)
+
+    def test_crashed_git_export_stops_for_unknown_material(self):
+        code = ("import os, sys; from pathlib import Path; from tools.repository import vcs\n"
+                "with vcs._archive(Path(sys.argv[1])):\n"
+                "    os._exit(6)")
+        result = subprocess.run([sys.executable, "-B", "-c", code, self.root],
+                                cwd=Path(__file__).resolve().parents[2])
+        self.assertEqual(result.returncode, 6)
+        archive, = (self.root / ".work").rglob("*.zip")
+        unknown = archive.parent / "user.zip"
+        unknown.write_bytes(b"keep")
+        with self.assertRaisesRegex(ValueError, "未知文件"):
+            self.action("export")
+        self.assertTrue(archive.exists())
+        self.assertEqual(unknown.read_bytes(), b"keep")
+        unknown.rename(self.root / "user.zip")
+        self.assertEqual(self.action("export"), 0)
+        self.assertFalse(archive.parent.exists())
+        self.assertEqual((self.root / "user.zip").read_bytes(), b"keep")
+
+    def test_combined_export_retry_reclaims_only_owned_source_archive(self):
+        import repo
+        from tools.repository import bundles, reports
+
+        def fixture(root, env, args, part, dest, source):
+            (dest / "collected").write_bytes(b"fixture")
+            return {"version": "fixture"}
+
+        (self.root / "Cargo.lock").write_bytes(b"lock")
+        args = repo.parse(["pack", "export", "local", "--components", "faces", "--with-source", "--offline"])
+        with patch.object(bundles.assets, "collect", side_effect=fixture), \
+                patch.object(reports, "evidence", return_value={}):
+            self.check_source_retry(lambda: bundles.export(self.root, os.environ.copy(), args, None), "pack export")
+        with zipfile.ZipFile(self.root / "resources/exports/local.zip") as archive:
+            self.assertIn('"程序"', archive.read("contents.json").decode())
 
     def test_protected_files_and_refs(self):
         (self.root / "resources").mkdir()

@@ -17,8 +17,8 @@ import tempfile
 from urllib.request import urlopen
 import zipfile
 
+from . import packages
 from .paths import digest, directory, load, lock_info, program_path, validate
-from .packages import validate_segment
 
 
 EXE = ".exe" if os.name == "nt" else ""
@@ -40,12 +40,14 @@ def _run(root, env, args):
     return proc.stdout.strip()
 
 
-def _parts(name):
+def _parts(name, *, selected=True):
     if not isinstance(name, str):
         raise ValueError(f"资源路径无效 {name}")
     parts = name.split("/")
     for part in parts:
-        validate_segment(part)
+        packages.validate_segment(part)
+    if selected:
+        packages.check_resource_dirs(parts[:-1], name)
     return parts
 
 
@@ -72,6 +74,7 @@ def _tree(src, dest, *, skip=()):
                 ".bin", ".links", ".DS_Store", ".ssh", ".netrc", ".aws", ".yarnrc"):
             continue
         if child.is_dir():
+            packages.check_resource_dirs((dest.name, child.name), child)
             _tree(child, dest / child.name, skip=skip)
         else:
             _copy(child, dest / child.name)
@@ -93,6 +96,9 @@ def _vendor(root, dest, env, offline, source):
                     raise
                 raise MissingResource(f"Cargo 导出需要锁文件涉及的所有平台依赖。请先允许联网获取依赖，"
                                       f"或提供完整的版本化 vendor 目录。\n{exc}") from exc
+            # Check the tree while still owned by the disposable vendor job.
+            for _ in packages._tree(output):
+                pass
             for crate in output.iterdir():
                 crate.rename(dest / crate.name)
     # Include exactly the crates and files from the lock and Cargo checksum manifests.
@@ -179,7 +185,7 @@ def _unpack(archive, dest, select):
 
     def save(name, mode, size, read):
         nonlocal total
-        top, *parts = _parts(name)
+        top, *parts = _parts(name, selected=False)
         if top != prefix:
             raise ValueError(f"安装包顶级目录不匹配 {top}")
         relative = select("/".join(parts))
@@ -464,9 +470,11 @@ def _chromium(root, dest, env, offline, source):
         if offline:
             raise MissingResource(str(exc)) from exc
         playwright = _playwright(root, env)[0]
-        with tempfile.TemporaryDirectory(dir=directory(root, ".work", "tmp", create=True)) as staging:
+        # The enclosing export owns both the download and its filtered copy.
+        # Its next retry also cleans up when Chromium is now in the cache.
+        with tempfile.TemporaryDirectory(dir=dest.parent) as staging:
             install = {key: value for key, value in env.items() if not key.startswith("PLAYWRIGHT_")}
-            install["PLAYWRIGHT_BROWSERS_PATH"] = staging
+            install.update(PLAYWRIGHT_BROWSERS_PATH=staging, TMPDIR=staging, TMP=staging, TEMP=staging)
             print("正在获取与所选 Playwright 匹配的无头 Chromium", flush=True)
             _run(root, install, ["node", str(_file(playwright, "cli.js")), "install", "--only-shell", "chromium"])
             return _chromium(root, dest, env, True, Path(staging))

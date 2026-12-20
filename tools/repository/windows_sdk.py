@@ -255,13 +255,16 @@ def _plan_kit(source, version, env):
     root, chosen = installed_sdk(source, version, env)
     files, info = windows_kit.inventory(root, chosen)
     print(f"完整复制 SDK {chosen} 的已安装文件及共享材料，保留各架构和许可声明。"
-          f"共 {len(files)} 个文件，{info['bytes']:,} 字节。仅供获授权的设备使用。", flush=True)
+          f"共 {len(files)} 个文件，{info['bytes']:,} 字节。仅供获授权的设备使用。\n"
+          "选定目录中的配置、日志等附加文件也会随包带走。", flush=True)
     return root, files, info
 
 
-def check_installed(source, version, env):
+def check_installed(source, version, env, *, show_files=False):
     """Exercise the same read-only planning step as a named export."""
-    root, _, info = _plan_kit(source, version, env)
+    root, files, info = _plan_kit(source, version, env)
+    if show_files:
+        windows_kit.show_files(files)
     return root, info["version"]
 
 

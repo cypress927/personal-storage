@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import zipfile
 
+from . import packages
 from .paths import directory, digest, program_path, validate
 
 
@@ -137,12 +138,14 @@ def _tree(root, sha, env=None):
 
 
 @contextmanager
-def _archive(root, env=None):
+def _archive(root, env=None, *, bundle=None):
     sha = _read(root, "rev-parse", "--verify", "HEAD", env=env)
     _tree(root, sha, env)
-    work = directory(root, ".work", create=True)
-    with tempfile.TemporaryDirectory(dir=work, prefix="source-") as folder:
-        path = Path(folder) / f"source-{sha}.zip"
+    # Keep a combined export's scratch files under its existing ownership
+    # record so retrying either command cannot discard the other's work.
+    scratch = packages.staging(root, "git") if bundle is None else tempfile.TemporaryDirectory(dir=bundle)
+    with scratch as folder:
+        path = Path(folder) / "git.zip"
         with path.open("xb") as output:
             if _git(root, "archive", "--format=zip", sha, env=env, stdout=output).returncode:
                 raise ValueError("Git 源码导出失败，检查磁盘空间后重试。")
@@ -163,8 +166,9 @@ def snapshot(root, dest, env=None):
         raise ValueError("源码组件需要空目录")
     if _read(root, "status", "--porcelain", "--untracked-files=no", env=env):
         raise ValueError("已跟踪文件有改动。提交后再导出含源码的环境，或用 git export 单独导出当前提交。")
-    with _archive(root, env) as (sha, path), zipfile.ZipFile(path) as archive:
+    with _archive(root, env, bundle=dest.parent) as (sha, path), zipfile.ZipFile(path) as archive:
         for member in archive.infolist():
+            packages.check_resource_dirs(member.filename.split("/")[:-1], member.filename)
             file = Path(archive.extract(member, dest))
             if not member.is_dir() and (member.external_attr >> 16) & 0o111:
                 file.chmod(0o755)
@@ -173,13 +177,13 @@ def snapshot(root, dest, env=None):
 
 def _export(root):
     with _archive(root) as (sha, path):
-        target = directory(root, "resources", "exports", create=True) / path.name
+        target = directory(root, "resources", "exports", create=True) / f"source-{sha}.zip"
         if validate(target, False):
             if digest(path) != digest(target):
                 raise ValueError(f"已有不同内容，请先移走 {target} 再试。")
         else:
             path.replace(target)
-        print(f"源码快照 {sha} 已保存 · {target}\n仅含当前提交，未提交的改动和本地资源不会进入快照。")
+    print(f"源码快照 {sha} 已保存 · {target}\n仅含当前提交，未提交的改动和本地资源不会进入快照。")
     return 0
 
 

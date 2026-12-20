@@ -5,13 +5,14 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
 import zipfile
 
-from tools.repository import collect
+from tools.repository import collect, packages
 from tools.repository.paths import directory
 
 
@@ -63,6 +64,26 @@ class CollectionTests(unittest.TestCase):
         self.assertFalse((self.dest / "playwright/node_modules/unused").exists())
         self.assertEqual(info, collect.playwright_info(self.root, {}, self.dest))
 
+    def test_selected_directories_and_installer_entries_cannot_block_cleanup(self):
+        self.playwright()
+        write(self.modules / "unused/data/objects/example", "not selected")
+        selected = self.modules / "playwright/data/objects/example"
+        write(selected, "keep")
+        with self.assertRaisesRegex(ValueError, "运行数据"):
+            self.collect("playwright")
+        self.assertFalse((self.dest / "playwright/data/objects").exists())
+        self.assertEqual(selected.read_text(), "keep")
+
+        archive = self.root / "example.zip"
+        with zipfile.ZipFile(archive, "w") as bundle:
+            bundle.writestr("example/lib/data/STAGING/file", b"private")
+            bundle.writestr("example/bin/tool", b"tool")
+        with self.assertRaisesRegex(ValueError, "运行数据"):
+            collect._unpack(archive, self.dest, lambda name: name)
+        self.assertFalse((self.dest / "lib/data/STAGING").exists())
+        collect._unpack(archive, self.dest, lambda name: name if name.startswith("bin/") else None)
+        self.assertEqual((self.dest / "bin/tool").read_bytes(), b"tool")
+
     def test_playwright_mismatched_core(self):
         self.playwright()
         write(self.modules / "playwright-core/package.json", '{"name":"playwright-core","version":"1.62.0"}')
@@ -88,6 +109,45 @@ class CollectionTests(unittest.TestCase):
         self.assertEqual(self.collect("browser")["revision"], "1234")
         self.assertEqual([p.name for p in self.dest.iterdir()], [shell])
         self.assertFalse((self.dest / shell / "DEPENDENCIES_VALIDATED").exists())
+
+    def test_online_browser_retry_reclaims_download_even_when_cache_becomes_available(self):
+        self.playwright()
+        write(self.modules / "playwright/cli.js", "fixture")
+        cache = self.root / "browsers"
+        self.env["PLAYWRIGHT_BROWSERS_PATH"] = str(cache)
+        shell = Path("chromium_headless_shell-1234/headless_shell")
+        tmp = self.root / ".work/tmp"
+        self.env.update(TMPDIR=str(tmp), TMP=str(tmp), TEMP=str(tmp))
+        unrelated = tmp / "other" / shell
+        write(unrelated, "keep")
+        remove = shutil.rmtree
+
+        def busy(folder, *args, **kwargs):
+            if any(Path(folder).rglob("headless_shell")):
+                raise PermissionError("busy")
+            remove(folder, *args, **kwargs)
+
+        def download(root, env, args):
+            for key in ("TMPDIR", "TMP", "TEMP"):
+                write(Path(env[key]) / f"{key}.zip", "partial")
+            write(Path(env["PLAYWRIGHT_BROWSERS_PATH"]) / shell, "download")
+
+        def export():
+            with packages.staging(self.root, "bundle") as stage:
+                dest = stage / "browser"
+                dest.mkdir()
+                collect.collect("browser", self.root, dest, self.env, self.target, False)
+                return (dest / shell).read_text(encoding="utf-8")
+
+        with patch.object(collect, "_run", side_effect=download) as install:
+            with patch.object(shutil, "rmtree", busy), self.assertRaisesRegex(PermissionError, "重试 pack export"):
+                export()
+            write(cache / shell, "cached")
+            self.assertEqual(export(), "cached")
+            install.assert_called_once()
+        self.assertEqual(set(self.root.rglob("headless_shell")), {cache / shell, unrelated})
+        self.assertEqual(unrelated.read_text(encoding="utf-8"), "keep")
+        self.assertFalse(list(tmp.rglob("*.zip")))
 
     def installer(self, malicious=False):
         title = f"rust-1.90.0-{self.target}"

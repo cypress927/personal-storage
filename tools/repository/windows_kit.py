@@ -58,6 +58,11 @@ def inventory(root, version):
                    "bytes": total, "notices": notices}
 
 
+def show_files(files):
+    for name in sorted(files):
+        print(f"  {name} · {files[name][0]:,} 字节")
+
+
 def copy_files(root, dest, files):
     if not validate(dest, True) or any(dest.iterdir()) or dest.resolve().is_relative_to(root.resolve()):
         raise ValueError("请使用 Windows SDK 安装目录以外的空目录暂存")

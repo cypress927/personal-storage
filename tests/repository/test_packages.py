@@ -71,8 +71,9 @@ class PackageTests(unittest.TestCase):
         (deployed["rust"] / "许可证").write_bytes(b"oops")
         (deployed["rust"] / "extra").write_bytes(b"unexpected")
         self.assertEqual((deployed["v8"] / "许可证").read_bytes(), b"same")
-        self.assertEqual((packages.deploy(self.root, digest, "rust") / "许可证").read_bytes(), b"same")
-        self.assertFalse((deployed["rust"] / "extra").exists())
+        with self.assertRaisesRegex(ValueError, "rust.*pack purge"):
+            packages.deploy(self.root, digest, "rust")
+        self.assertEqual((deployed["rust"] / "extra").read_bytes(), b"unexpected")
         packages.purge(self.root, digest)
         packages.purge(self.root, digest)
         self.assertFalse(deployed["rust"].exists())
@@ -321,28 +322,22 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(other.read_bytes(), b"other")
         self.assertEqual(user.read_bytes(), b"keep")
 
-    def test_repair_rolls_back_until_published_then_reclaims_only_old_files(self):
+    def test_damaged_component_stops_until_purge_then_publish_can_be_retried(self):
         key = packages.import_pack(self.root, self.path)
         binary = packages.deploy(self.root, key, "rust") / "compiler"
         binary.write_bytes(b"stale")
-        replace = os.replace
-
-        def block_publish(src, dst):
-            if src.name == "new" and dst == binary.parent:
-                raise PermissionError("publish")
-            return replace(src, dst)
-
-        with patch.object(os, "replace", side_effect=block_publish), self.assertRaises(PermissionError):
-            packages.deploy(self.root, key, "rust")
+        with patch.object(packages, "_unpack", side_effect=AssertionError("automatic repair")):
+            with self.assertRaisesRegex(ValueError, f"rust.*pack purge {key} --yes"):
+                packages.deploy(self.root, key, "rust")
         self.assertEqual(binary.read_bytes(), b"stale")
-        with patch.object(packages, "_discard", side_effect=PermissionError("busy")), self.assertRaises(PermissionError):
+        packages.purge(self.root, key)
+        with patch.object(packages, "_move", side_effect=PermissionError("publish")), self.assertRaises(PermissionError):
             packages.deploy(self.root, key, "rust")
-        self.assertEqual(binary.read_bytes(), b"rust")
+        self.assertFalse(binary.exists())
         slot, owner = packages._pending(self.root, key)
-        self.assertEqual((slot / "old/compiler").read_bytes(), b"stale")
-        with patch.object(packages, "_unpack", side_effect=AssertionError("already repaired")):
-            packages.deploy(self.root, key, "rust")
         self.assertFalse(slot.exists() or owner.exists())
+        packages.deploy(self.root, key, "rust")
+        self.assertEqual(binary.read_bytes(), b"rust")
 
     def test_unowned_recovery_path_and_wrong_digest_block_cleanup(self):
         key = packages.import_pack(self.root, self.path)
@@ -466,6 +461,37 @@ class PackageTests(unittest.TestCase):
                 packages.import_pack(self.root, self.changed(contents=lambda i: i.update({name: i["compiler"]})))
         self.assertFalse(packages.list_packs(self.root))
 
+    def test_runtime_data_cannot_enter_an_archive_or_be_deleted_from_a_deployment(self):
+        key = packages.import_pack(self.root, self.path)
+        deployed = packages.deploy(self.root, key, "rust")
+        source = self.parts["rust"] / "nested/Data/OBJECTS/item"
+        private = deployed / "nested/Data/OBJECTS/item"
+        for path in (source, private):
+            path.parent.mkdir(parents=True)
+            path.write_bytes(b"keep")
+        with self.assertRaisesRegex(ValueError, "运行数据"):
+            packages.create(self.root, self.parts, self.details, "blocked")
+        self.assertFalse((self.path.parent / "blocked.zip").exists())
+        for op in (lambda: packages.deploy(self.root, key, "rust"), lambda: packages.purge(self.root, key)):
+            with self.assertRaisesRegex(ValueError, "运行数据"):
+                op()
+        self.assertEqual(source.read_bytes(), b"keep")
+        self.assertEqual(private.read_bytes(), b"keep")
+
+    def test_import_rejects_protected_directories_but_allows_similarly_named_files(self):
+        for sub in ("state", "Objects", "STAGING", "backups"):
+            name = f"kit/DATA/{sub}/example"
+            archive = self.changed(contents=lambda i: i.update({name: i["compiler"]}))
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "运行数据"):
+                packages.import_pack(self.root, archive)
+        self.assertFalse(packages.list_packs(self.root))
+        archive = self.changed(contents=lambda i: i.update({"data/objects": i["compiler"],
+                                                           "data/examples/state/ok": i["compiler"]}))
+        key = packages.import_pack(self.root, archive)
+        dest = packages.deploy(self.root, key, "rust")
+        self.assertEqual((dest / "data/objects").read_bytes(), b"rust")
+        packages.purge(self.root, key)
+
     def test_resource_limits(self):
         with patch.object(packages, "MAX_BYTES", 10):
             with self.assertRaises(ValueError):
@@ -487,7 +513,7 @@ class PackageTests(unittest.TestCase):
             packages.import_pack(self.root, self.path)
         self.assertFalse(packages.list_packs(self.root))
 
-    def test_large_precompressed_asset_and_interrupted_repair(self):
+    def test_large_precompressed_asset_and_interrupted_deployment(self):
         payload = b"archive" * 200000
         (self.parts["v8"] / "library.gz").write_bytes(payload)
         path = packages.create(self.root, self.parts, self.details, "large")
@@ -497,11 +523,11 @@ class PackageTests(unittest.TestCase):
             self.assertEqual(obj.compress_type, ZIP_STORED)
         dest = packages.deploy(self.root, digest, "v8") / "library.gz"
         self.assertEqual(dest.read_bytes(), payload)
-        dest.write_bytes(b"stale")
+        packages.purge(self.root, digest)
         with patch.object(packages, "_unpack", side_effect=OSError("interruption")):
             with self.assertRaises(OSError):
                 packages.deploy(self.root, digest, "v8")
-        self.assertEqual(dest.read_bytes(), b"stale")
+        self.assertFalse(dest.exists())
         self.assertFalse(list((self.root / ".work" / "tmp").iterdir()))
         packages.deploy(self.root, digest, "v8")
         self.assertEqual(dest.read_bytes(), payload)
@@ -594,9 +620,10 @@ class PackageTests(unittest.TestCase):
         digest = packages.import_pack(self.root, self.path)
         binary = packages.deploy(self.root, digest, "rust") / "compiler"
         binary.write_bytes(b"bad")
-        with binary.open("rb"), self.assertRaises(PermissionError):
+        with binary.open("rb"), self.assertRaisesRegex(ValueError, "pack purge"):
             packages.deploy(self.root, digest, "rust")
         self.assertEqual(binary.read_bytes(), b"bad")
+        packages.purge(self.root, digest)
         packages.deploy(self.root, digest, "rust")
         self.assertEqual(binary.read_bytes(), b"rust")
         binary.chmod(stat.S_IREAD)

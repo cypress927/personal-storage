@@ -49,6 +49,15 @@ def _name(name):
     return name
 
 
+def check_resource_dirs(parts, path):
+    """Reject directory pairs that cleanup must protect, before staging them."""
+    parent = ""
+    for name in parts:
+        if parent.lower() == "data" and name.lower() in {"state", "objects", "staging", "backups"}:
+            raise ValueError(f"路径与受保护的运行数据目录重合，请核对并另选材料或先迁出 {path}")
+        parent = name
+
+
 def _tree(folder, *, deleting=False, include_dirs=False):
     def fail(error):
         raise error
@@ -57,13 +66,11 @@ def _tree(folder, *, deleting=False, include_dirs=False):
         raise ValueError(f"未找到资源目录 {folder}")
     for parent, dirs, names in os.walk(folder, onerror=fail):
         current = Path(parent)
-        if deleting and current.name.lower() == "data" and set(map(str.lower, dirs)) & {
-            "state", "objects", "staging", "backups"
-        }:
-            raise ValueError(f"部署目录有运行数据，请先迁出 {current}")
         dirs.sort()
         for name in dirs:
-            validate(current / name, True)
+            child = current / name
+            check_resource_dirs((current.name, name), child)
+            validate(child, True)
         if include_dirs:
             yield current
         for name in sorted(names):
@@ -123,13 +130,14 @@ def _components(metadata):
     return names
 
 
-def _check_paths(files):
+def _check_paths(files, *, component=""):
     # Catch file/parent conflicts and aliases even on a case-sensitive export host.
     seen = {}
     for path in files:
         parts = path.split("/")
         if len(parts) > 100 or len(path) > 4096:
             raise ValueError("资源路径过深或过长")
+        check_resource_dirs((component, *parts[:-1]), path)
         current = seen
         for index, name in enumerate(parts):
             validate_segment(name)
@@ -146,13 +154,13 @@ def _objects(contents, components):
         raise ValueError("组件与资源清单不一致")
     sizes = {}
     count = total = 0
-    for files in contents.values():
+    for component, files in contents.items():
         if not isinstance(files, dict) or not files:
             raise ValueError("资源包包含空组件或错误的文件清单")
         count += len(files)
         if count > MAX_FILES:
             raise ValueError("资源包展开后的文件数量超出限制")
-        _check_paths(files)
+        _check_paths(files, component=component)
         for item in files.values():
             if (not isinstance(item, dict) or type(item.get("size")) is not int
                     or item["size"] < 0 or not isinstance(item.get("executable"), bool)):
@@ -227,6 +235,15 @@ def _archive(path, *, verify=False, index=False):
         raise ValueError(f"资源包格式错误或内容损坏 {path}") from exc
 
 
+_STAGE_COMMANDS = {
+    "import": "pack import",
+    "export": "pack export",
+    "bundle": "pack export",
+    "source": "pack source",
+    "git": "git export",
+}
+
+
 def _stage_owner(folder):
     info = folder.stat()
     return {"name": folder.name, "device": info.st_dev, "inode": info.st_ino}
@@ -259,15 +276,15 @@ def _finish_stage(record, operation, *, current=None, inputs=()):
             _discard(folder)
         record.unlink()
     except OSError as exc:
-        command = "export" if operation == "bundle" else operation
+        command = _STAGE_COMMANDS[operation]
         error = PermissionError if isinstance(exc, PermissionError) else OSError
-        raise error(f"暂存清理未完成 {folder}。已发布的文件保留，解除占用或检查权限后重试 pack {command} · {exc}") from exc
+        raise error(f"暂存清理未完成 {folder}。已发布的文件保留，解除占用或检查权限后重试 {command} · {exc}") from exc
 
 
 @contextmanager
 def staging(root, operation, *, inputs=()):
     """One stage per operation under the repository lock. Collection wraps export."""
-    if operation not in ("import", "export", "bundle", "source"):
+    if operation not in _STAGE_COMMANDS:
         raise ValueError("未知的资源包暂存操作")
     parent = directory(root, ".work", "tmp", create=True)
     record = parent / f".pack-{operation}.json"
@@ -378,7 +395,7 @@ def list_packs(root):
 
 
 def _ready(folder, files):
-    # Validate all descendants before undertaking any repair or removal.
+    # Do not replace a component whose contents no longer match the package.
     present = {path.relative_to(folder).as_posix(): path for path in _tree(folder, deleting=True)}
     if files.keys() != present.keys():
         return False
@@ -469,21 +486,14 @@ def _finish(root, id):
     if key is not None:
         _name(key)
     if present:
-        allowed = {"old", "new"} if key else {"old"}
+        allowed = {"new"} if key else {"old"}
         if any(p.name not in allowed for p in slot.iterdir()):
             raise ValueError(f"待清理目录含未知文件，请先核对 {slot}")
         old, fresh = slot / "old", slot / "new"
         if validate(old, True):
-            if key is None and load(old / ".package.json") not in (None, {"sha256": id}):
+            if load(old / ".package.json") not in (None, {"sha256": id}):
                 raise ValueError(f"待清理目录与记录归属不符，请先核对 {old} 和 {record}")
-            if key and validate(base := deployment(root, id), True) and not validate(base / key, True):
-                # The old component was moved but its replacement never
-                # became visible. Restore it before trying the repair again.
-                for _ in _tree(old, deleting=True):
-                    pass
-                _move(old, base / key)
-            else:
-                _discard(old)
+            _discard(old)
         if validate(fresh, True):
             _discard(fresh)
         slot.rmdir()
@@ -510,7 +520,7 @@ def _exchange(root, id, key=None):
 
 
 def deploy_many(root, id, components):
-    """Verify the original and repair each derived component atomically."""
+    """Only expand absent components. Leave damaged copies for explicit cleanup."""
     _finish(root, id)
     paths = {}
     with _archive(_stored(root, id, True), index=True) as (archive, _, contents):
@@ -522,8 +532,10 @@ def deploy_many(root, id, components):
         for key in selected:
             dest = paths[key] = base / key
             files = contents[key]
-            exists = validate(dest, True)
-            if exists and _ready(dest, files):
+            if validate(dest, True):
+                if not _ready(dest, files):
+                    raise ValueError(f"{key} 展开文件与原包不一致，已停止。请用 pack purge {id} --yes "
+                                     "清理该包的部署副本后重试，原包和方案保留")
                 continue
             with _exchange(root, id, key) as scratch:
                 fresh = scratch / "new"
@@ -536,8 +548,6 @@ def deploy_many(root, id, components):
                     with p.open("xb") as writer:
                         _unpack(archive, item["sha256"], item["size"], writer)
                     p.chmod(0o755 if item["executable"] else 0o644)
-                if exists:
-                    _move(dest, scratch / "old")
                 _move(fresh, dest)
     return paths
 
