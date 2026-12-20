@@ -1,12 +1,13 @@
 """The local browser may start exactly one allowlisted repo.py command."""
 import http.client
+import io
 import json
 from pathlib import Path
 import tempfile
 import threading
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from tools.repository import gui_server
 
@@ -53,6 +54,65 @@ class CommandTests(unittest.TestCase):
         ):
             with self.subTest(action=action, values=values), self.assertRaises(ValueError):
                 gui_server.command(action, values)
+
+
+class RejectedPostTests(unittest.TestCase):
+    """Check what is still unread at close, even on hosts that deliver the 403."""
+
+    def rejected(self, status, body, *, path="/api/run", headers=None, length=None):
+        origin = "http://127.0.0.1:12345"
+        server = Mock(authority="127.0.0.1:12345", origin=origin, token="test")
+        fields = {"Host": server.authority, "Origin": origin, "Authorization": "Bearer test",
+                  "Content-Type": "application/json", "Content-Length": len(body) if length is None else length}
+        fields.update(headers or {})
+        head = f"POST {path} HTTP/1.1\r\n" + "".join(f"{k}: {v}\r\n" for k, v in fields.items()) + "\r\n"
+        output = io.BytesIO()
+
+        class FragmentedInput(io.BytesIO):
+            def read1(stream, size):
+                # A slow sender must not hold up the rejection itself.
+                self.assertIn(b"\r\n\r\n", output.getvalue())
+                return super().read1(min(size, 4096))
+
+        class Handler(gui_server.Handler):
+            def setup(self):
+                self.connection = Mock()
+                self.rfile = FragmentedInput(head.encode() + body)
+                self.wfile = output
+
+            def finish(self):
+                self.unread = self.rfile.read()
+                self.response = self.wfile.getvalue()
+                super().finish()
+
+        handler = Handler(None, ("127.0.0.1", 1), server)
+        server.session.submit.assert_not_called()
+        self.assertEqual(handler.response.split(maxsplit=2)[1], str(status).encode())
+        return handler.unread
+
+    def test_early_rejections_consume_the_declared_body(self):
+        for status, options in ((403, {"headers": {"Authorization": ""}}),
+                                (403, {"headers": {"Origin": ""}}),
+                                (403, {"headers": {"Host": "example.com"}}),
+                                (404, {"path": "/unknown"}),
+                                (400, {"headers": {"Content-Type": "text/plain"}})):
+            with self.subTest(options=options):
+                self.assertEqual(self.rejected(status, b"{}extra", length=2, **options), b"extra")
+        self.assertEqual(self.rejected(413, b"x" * 20000), b"")
+
+    def test_oversized_and_ambiguous_bodies_are_bounded(self):
+        self.assertEqual(self.rejected(413, b"x" * (64 * 1024) + b"extra"), b"extra")
+        self.assertEqual(self.rejected(400, b"{}", headers={"Transfer-Encoding": "chunked"}), b"{}")
+
+    def test_slow_sender_cannot_extend_the_discard_deadline(self):
+        with patch.object(gui_server, "time") as clock:
+            clock.monotonic.side_effect = [0, 0.1, 0.6]
+            unread = self.rejected(403, b"x" * 4096 + b"late", headers={"Authorization": ""})
+        self.assertEqual(unread, b"late")
+
+    def test_short_read_cannot_submit_even_a_valid_json_prefix(self):
+        body = b'{"id":"1","action":"build"}'
+        self.assertEqual(self.rejected(400, body, length=len(body) + 1), b"")
 
 
 class ServerTests(unittest.TestCase):

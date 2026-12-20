@@ -7,6 +7,7 @@ import secrets
 import subprocess
 import sys
 import threading
+import time
 import webbrowser
 
 from . import packages
@@ -200,21 +201,49 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(payload)
 
-    def _body(self):
+    def _content_length(self):
         lengths = self.headers.get_all("Content-Length", [])
-        if (self.headers.get_content_type() != "application/json" or "Transfer-Encoding" in self.headers
-                or len(lengths) != 1 or not re.fullmatch("[0-9]{1,10}", lengths[0])):
+        if ("Transfer-Encoding" in self.headers or len(lengths) != 1
+                or not re.fullmatch("[0-9]{1,10}", lengths[0])):
+            return None
+        return int(lengths[0])
+
+    def _body(self):
+        size = self._unread
+        if size is None or self.headers.get_content_type() != "application/json":
             raise ValueError("请提交 JSON 请求")
-        size = int(lengths[0])
         if size > 16 * 1024:
             raise RequestError(413, "请求过大，请直接填写 ZIP 路径")
+        data = self.rfile.read(size)
+        self._unread = 0
+        if len(data) != size:
+            raise ValueError("请求内容不完整，请重试")
         try:
-            body = json.loads(self.rfile.read(size).decode())
+            body = json.loads(data.decode())
         except (ValueError, RecursionError):
             raise ValueError("无法读取请求内容") from None
         if not isinstance(body, dict):
             raise ValueError("请求内容有误")
         return body
+
+    def _discard_rejected_body(self):
+        # Closing with a POST body still in flight can reset the response on
+        # Windows. Reply first, then discard a bounded amount without parsing.
+        self.close_connection = True
+        remaining = min(self._unread, 64 * 1024)
+        deadline = time.monotonic() + 0.5
+        try:
+            while remaining:
+                wait = deadline - time.monotonic()
+                if wait <= 0:
+                    break
+                self.connection.settimeout(wait)
+                chunk = self.rfile.read1(remaining)
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+        except OSError:
+            pass  # The response was already sent. Do not send a second error.
 
     def _handle(self):
         server, post = self.server, self.command == "POST"
@@ -244,6 +273,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, server.session.snapshot(refresh=post))
 
     def do_GET(self):
+        self._unread = self._content_length() if self.command == "POST" else None
         try:
             self._handle()
         except RequestError as error:
@@ -254,6 +284,9 @@ class Handler(BaseHTTPRequestHandler):
             pass  # Reloads and closed tabs must not interrupt the job.
         except OSError as error:
             self._send(503, {"error": f"暂时无法读取文件，请刷新重试。{error}"})
+        finally:
+            if self._unread:
+                self._discard_rejected_body()
 
     do_POST = do_GET
 
