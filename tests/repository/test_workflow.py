@@ -10,10 +10,12 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+import zipfile
 
 import repo
-from tools.repository import environment, packages, profiles
+from tools.repository import commands, environment, packages, profiles
+from tools.repository.paths import lock_info
 
 
 class WorkflowTests(unittest.TestCase):
@@ -55,6 +57,49 @@ class WorkflowTests(unittest.TestCase):
         self.cli("pack", "import", str(archive), "--sha256", key)
         archive.unlink()
         return key
+
+    def test_portable_archive_starts_offline_without_a_prior_checkout(self):
+        source = self.root / "snapshot"
+        source.mkdir()
+        for name in ("repo.py", "Cargo.lock"):
+            shutil.copyfile(self.root / name, source / name)
+        shutil.copytree(self.root / "tools", source / "tools")
+        self.cli("env", "save", "mine", "--use")
+        components = {part: {} for part in profiles.build_parts()}
+        components.update(source={}, cargo=lock_info(source / "Cargo.lock"))
+        def make(name):
+            folders = dict.fromkeys(components, source)
+            return packages.import_pack(self.root, packages.create(
+                self.root, folders, {"components": components, "target": profiles.target()}, name))
+
+        key = make("complete")
+        args = ["pack", "source", key, "--portable"]
+        self.assertEqual(commands.package_plan(self.root, Mock(side_effect=["9", "1", "0"])), [])
+        self.assertEqual(commands.package_plan(self.root, Mock(side_effect=["9", "1", "1"])), args)
+        self.cli(*args)
+        self.cli(*args)
+        self.assertEqual(profiles.active(self.root), "mine")
+        receiver = self.root / "空 目录"
+        with zipfile.ZipFile(self.root / f"resources/exports/portable-from-{key[:16]}.zip") as archive:
+            archive.extractall(receiver)
+        self.assertEqual(profiles.names(receiver), ["portable"])
+        profile = profiles.read(receiver)
+        self.assertEqual(profile["network"], "offline")
+        for part in profiles.build_parts():
+            self.assertEqual(profile["sources"][part], key)
+        self.assertFalse((receiver / ".work").exists())
+        packages.inspect_pack(receiver, key, verify=True)
+        self.assertEqual(subprocess.run([sys.executable, "-B", "repo.py", "env", "show"], cwd=receiver,
+                                        capture_output=True).returncode, 0)
+        (source / ".local").mkdir()
+        (source / ".local/settings.json").write_bytes(b"private")
+        self.cli("pack", "source", make("private"), "--portable", success=False)
+        (source / ".local/settings.json").unlink()
+        (source / "Cargo.lock").write_bytes(b"different")
+        self.assertIn("Cargo.lock", self.cli("pack", "source", make("wrong"), "--portable", success=False))
+        del components["v8"]
+        self.assertIn("v8", self.cli("pack", "source", make("partial"), "--portable", success=False))
+        self.assertEqual(len(list((self.root / "resources/exports").glob("portable-from-*.zip"))), 1)
 
     def test_mixed_export_survives_deleting_all_inputs_and_work(self):
         first, second = [self.create_pack(k) for k in ("faces", "clip")]
@@ -139,6 +184,26 @@ class WorkflowTests(unittest.TestCase):
         with patch("builtins.input", side_effect=["5", "1"]):
             self.cli(*repo.commands.profile_plan(self.root, repo.choose))
         self.assertEqual(profiles.active(self.root), "system")
+
+    def test_delete_checks_profile_spelling_and_file_identity(self):
+        self.cli("env", "save", "mine", "--use")
+        folder = self.root / ".local/profiles"
+        other = folder / "MINE.json"
+        if other.exists():
+            self.cli("env", "delete", "MINE", "--yes", success=False)
+        else:
+            self.cli("env", "save", "MINE")
+            self.cli("env", "delete", "MINE", "--yes")
+            self.assertFalse(other.exists())
+        self.assertIn("mine", self.cli("env", "show"))
+        self.cli("env", "delete", "mine", "--yes", success=False)
+        os.link(folder / "mine.json", folder / "alias.json")
+        self.cli("env", "delete", "alias", "--yes", success=False)
+        self.assertTrue((folder / "alias.json").exists())
+        self.cli("env", "reset")
+        self.cli("env", "delete", "mine", "--yes")
+        self.cli("env", "delete", "mine", "--yes")
+        self.assertIn("system", self.cli("env", "show"))
 
     def test_menu_distinguishes_audit_and_execution_and_preserves_cli_json(self):
         key = self.create_pack("faces")

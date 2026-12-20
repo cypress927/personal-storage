@@ -1,6 +1,6 @@
 # Windows 环境接手 · 2026-12-20
 
-> **继续开发先读 [Windows 离线环境复核](Windows离线环境复核.md)和[当前进度](仓库环境改造进度.md)。** 请从重复导入、导出时的临时 ZIP 回收开始。新版从本机采集 MSVC 时缩小了范围。已安装的 Kits 可按版本检查，便携 SDK 仍使用固定 NuGet 原包。下面命令使用本轮实测包，上一轮的包仍可用。
+> **整套迁移请看[把源码和环境一起带走](构建.md#把源码和环境一起带走)。** Windows x64 可以从本机分别提取安装版 SDK 和 MSVC。`pack source PACK_ID --portable` 可另存一份解压即选用包内工具的仓库。接手开发先看[当前进度](仓库环境改造进度.md)和[旧版本复核反例](Windows离线环境复核.md)。
 
 分支 `codex/repository-environments`，设计起点 `07fc0d5`，核心实现 `21b6bae`。`25bc359` 完成逐项选择和 Rust 提取，`6b8c0b6` 增加了 macOS 可选原生组件和独立验证脚本。Windows x64 在此基础上增加独立的 `windows-sdk` 和 `msvc` 选项。日常操作见[构建用法](构建.md#便携-msvc)，实测与限制见[进度](仓库环境改造进度.md)。复测前请读 [AGENTS.md](../AGENTS.md) 和 [设计基线](仓库环境与离线资源.md)。
 
@@ -10,11 +10,13 @@ Windows x64 使用菜单 **17** 或 `pack export` 逐项选择。`rust` 包括�
 
 | 组件 | 来源与边界 |
 | --- | --- |
-| Windows SDK | 已安装的系统 SDK，或包内的 x64 开发文件。后者取微软官方原包，直接在仓库内提供头文件、UCRT、导入库、资源工具和相邻 DLL。无需为该版本执行系统安装器 |
+| Windows SDK | 本机直接使用、提取[安装版](#安装版-sdk-的检查边界)，或选[固定 NuGet 原包](#为什么使用-nuget-原包)。两种包都在仓库内提供 Windows 头文件、UCRT、导入库、资源工具和相邻 DLL，接收端无需执行系统安装器 |
 | MSVC | 本机 Visual Studio C++ 工具、独立 Build Tools，或从许可允许的本地工具组提取的 x64 构建包，含编译器、链接器、库管理器、C++ 头文件和库。无需运行安装器 |
 | 其他 | 本机 Windows 和 Python 仍是前提。Git 操作和相应测试要有可用的 Git。Node、Playwright、匹配 Chromium 可另行打包。网盘运行时无需 SDK、编译器或 Python |
 
-本机装有 SDK 10.0.26100.0，便携包使用 10.0.28000.0。MSVC 14.52.37025 从本机提取。本轮拆包和合包均在中文空格路径的独立副本中通过了冷构建及 `test --offline --ui` 的读取审计。旧合包也通过普通构建和 UI 回归。跟踪时使用本机 MSBuild Tracker，只收窄了子进程环境。尚未在无开发工具、系统级断网而保留回环的独立 Windows 上复测。[实测记录](仓库环境改造进度.md#2026-12-20--windows-离线环境修正)分别列出用过的源码、包摘要和未能确认的读取。
+**整套迁移**时，先在导出端确认包内有 `source`、`rust`、`cargo`、`v8`、`windows-sdk` 和 `msvc`。若要跑界面回归还需 `node`、`playwright` 和 `browser`。用菜单 **17 → 9** 取出离线仓库，核对仓库 ZIP 的完整 SHA-256，解压到新目录。进入该目录用 `py -3 -B repo.py env show` 核对 `portable`。原包在 `resources/packages/`，无需重新导入或切换。缺少源码或构建组件时，请先按[导出步骤](构建.md#把源码和环境一起带走)重组。
+
+**下列合包和分包命令用于复现历史结果。** [上轮实测](仓库环境改造进度.md#2026-12-20--windows-离线环境修正)的本机 SDK 为 10.0.26100.0，包内 SDK 为官方 10.0.28000.0，MSVC 14.52.37025 来自本机。两种组合均在中文空格路径完成了冷构建及 `test --offline --ui`。旧审计仅能确认观察到包内 Chromium，无法逐组确认来源。安装版采集和新版审计的验证范围以[进度](仓库环境改造进度.md)为准。
 
 ### 使用含 MSVC 的合并包
 
@@ -39,7 +41,7 @@ py -3 -B repo.py doctor --profile win-portable --ui
 py -3 -B repo.py test --profile win-portable --offline --ui
 ```
 
-若手里只有 `218ef80` 时的 `win-x64-native.zip`（合包 `51d079d6bd8c…`）或 `win-msvc.zip`（补充包 `7b47a090311b…`），仍可按[旧包原始记录](仓库环境改造进度.md)核对摘要。复用已有包保持其中的内容，再次从本机采集才会按新清单选取文件。
+若手里只有 `218ef80` 时的 `win-x64-native.zip`（合包 `51d079d6bd8c…`）或 `win-msvc.zip`（补充包 `7b47a090311b…`），仍可按[旧包原始记录](仓库环境改造进度.md)核对摘要。重组前用 `pack show MSVC_ID --msvc-extras` 核对额外文件。`pack export` 用 `--reuse-msvc MSVC_ID` 确认全部保留，或用 `--msvc-source installed` 重新采集。另存离线仓库会带走完整原包。
 
 ### Mac 上已经验证了什么
 
@@ -104,34 +106,39 @@ py -3 -B repo.py doctor
 
 [Visual Studio Community 2026](https://visualstudio.microsoft.com/license-terms/vs2026-ga-community/) 第 7(c) 节与 [Build Tools 2026](https://visualstudio.microsoft.com/license-terms/vs2026-ga-diagnostic-buildtools/) 的构建设备条款对设备、项目和用途有明确限制。使用者须有相应授权，只在符合条件的构建设备上为适用的项目编译、构建、验证和执行构建相关测试。不要把开发工具当作运行库与程序一起分发。其他版本先核对各自条款。
 
-[采集模块](../tools/repository/windows_msvc.py) 从同一版本的 `bin/Hostx64/x64`、`include`、`lib/x64` 逐项选取列入清单的文件，保留随附声明和许可链接。新增工具组版本时，先核对微软对应的 VSIX 文件清单和实际依赖，确认新增头文件、运行库和工具的用途后再调整清单。版本目录名与各文件的版本可能不同。显式提供的目录不触发上层扫描，`vswhere` 定位的标准安装另取[两份指定声明](构建.md#便携-msvc)。`doctor` 在清理前调用资源编译器、C++ 编译器、库管理器和链接器，解析实际包含的 SDK、UCRT 和 MSVC 头文件。
+[采集模块](../tools/repository/windows_msvc.py)只从已核对的 `14.52.37025` 工具组按清单选取 `bin/Hostx64/x64`、`include`、`lib/x64` 中的文件，保留随附声明和许可链接。未知版本可直接用本机 MSVC 或选择已验证的包。扩展清单前需核对相应 VSIX 文件和实际依赖。版本目录名与各文件的版本可能不同。显式提供的目录不触发上层扫描，`vswhere` 定位的标准安装另取[两份指定声明](构建.md#便携-msvc)。`doctor` 在清理前调用资源编译器、C++ 编译器、库管理器和链接器，解析实际包含的 SDK、UCRT 和 MSVC 头文件。
 
 ### 安装版 SDK 的检查边界
 
-在 Windows x64 执行 `py -3 -B repo.py pack export --components windows-sdk --sdk-source installed --offline`，也可指定 `--sdk-version 10.0.26100.0` 和 `--input "windows-sdk=D:\Windows Kits\10"`。只核对候选版本、开发文件及声明。当前安装版的 `Licenses/10.0.26100.0/sdk_license.rtf` 第 1(a) 项要求完整副本，第 1(c) 项说明构建设备用途。未确认其中哪些文件能独立裁剪成一个可携带的开发子集。[微软构建机示例](https://learn.microsoft.com/en-us/visualstudio/ide/walkthrough-creating-a-multiple-computer-build-environment?view=visualstudio#copy-the-windows-sdk-files-to-the-build-computer)针对早期 Kits，提醒核对混装文件所适用的许可，不能直接作为此版本的文件清单。
+Windows x64 上执行 `py -3 -B repo.py pack export --components windows-sdk --sdk-source installed --offline` 只做预检。**在 `pack export` 后加导出名才会制包**。可用 `--sdk-version 10.0.26100.0` 和 `--input "windows-sdk=D:\Windows Kits\10"` 确定具体版本与根目录。详见[生成补充包、导入及恢复](构建.md#windows-sdk)。
 
-因此本机检查后返回非零，不发布部分文件。可继续用本机 SDK 搭配包内 MSVC，或按[明确来源](构建.md#windows-sdk)选择 `--sdk-source official`。只有取得适用的独立文件范围并完成收集、恢复及接收端测试后，才可标记为安装版提取通过。
+[采集清单](../tools/repository/windows_kit.py)按安装布局完整复制选定版本的各架构、许可、开发文件、元数据和扩展，并保留已安装的共享材料，如 `SDKManifest.xml`、性能工具及兼容用 `GenXBF.dll`。不遍历其他 SDK 的整套版本目录或根下任意附加目录。共享目录中的文件会一并带走，预检清单不能证明每个文件的安装来源。请先核对混装内容及适用许可。`Licenses/10.0.26100.0/sdk_license.rtf` 第 1(a) 项涉及完整副本，第 1(c) 项涉及构建设备用途。[微软构建机示例](https://learn.microsoft.com/en-us/visualstudio/ide/walkthrough-creating-a-multiple-computer-build-environment?view=visualstudio#copy-the-windows-sdk-files-to-the-build-computer)针对早期 Kits。
+
+[采集和恢复](../tools/repository/windows_sdk.py)核对 x64 构建必需文件、SDK 许可、第三方声明及存在的 UAP 平台清单。`.installed-sdk.json` 记录来源、目录版本、文件数、总大小和两份声明摘要。复测时先核对原包摘要与清单，再在新目录运行 `doctor` 和冷构建。旧版 `8eb56e0` 在本机预检后返回非零，保留该行为的[历史复核](Windows离线环境复核.md#仍受限的能力)仅适用于当时版本。
 
 ### 为什么使用 NuGet 原包
 
-已安装的 Kits 可含多个版本、体系结构和单独组件。直接复制安装树难以核对文件来源、完整性和许可范围。采用微软明确配套的 [Microsoft.Windows.SDK.CPP](https://www.nuget.org/packages/Microsoft.Windows.SDK.CPP/10.0.28000.3231) 和 [x64 导入库](https://www.nuget.org/packages/Microsoft.Windows.SDK.CPP.x64/10.0.28000.3231)。已核对 `.nuspec` 中的包名、固定同版依赖、许可链接和 NuGet 目录发布的 SHA-512。两包都标记 `requireLicenseAcceptance`，使用前应阅读并接受[其指定许可](https://aka.ms/WinSDKLicenseURL)。保留全部原包和声明，仅供获授权设备使用。公开分发需另核许可，[Visual Studio 可再分发清单](https://learn.microsoft.com/en-us/visualstudio/releases/2026/redistribution) 不代表整套开发工具均可分发。
+需要固定版本或无法确认本机混装内容时，可改用 `--sdk-source official`。微软配套提供 [Microsoft.Windows.SDK.CPP](https://www.nuget.org/packages/Microsoft.Windows.SDK.CPP/10.0.28000.3231) 和 [x64 导入库](https://www.nuget.org/packages/Microsoft.Windows.SDK.CPP.x64/10.0.28000.3231)。已核对 `.nuspec` 中的包名、固定同版依赖、许可链接和 NuGet 目录发布的 SHA-512。两包都标记 `requireLicenseAcceptance`，使用前应阅读并接受[其指定许可](https://aka.ms/WinSDKLicenseURL)。保留全部原包和声明，仅供获授权设备使用。公开分发需另核许可，[Visual Studio 可再分发清单](https://learn.microsoft.com/en-us/visualstudio/releases/2026/redistribution) 不代表整套开发工具均可分发。
 
 [采集与绑定](../tools/repository/windows_sdk.py)固定这三份输入的 SHA-256。更新时重查 [CPP 的 NuGet 记录](https://api.nuget.org/v3/catalog0/data/2026.12.01.23.54.15/microsoft.windows.sdk.cpp.10.0.28000.3231.json)、[x64 记录](https://api.nuget.org/v3/catalog0/data/2026.12.02.00.03.05/microsoft.windows.sdk.cpp.x64.10.0.28000.3231.json)所示字段和实际目录。开发文件来自 `c/`，其中通用包按版本提供 `Include` 和 `bin`，x64 包在 `c/um/x64` 和 `c/ucrt/x64` 直接提供库。脚本把后者放到 `Lib/10.0.28000.0/` 下，保留 `offline/` 中的原包和许可，不加载 NuGet 安装脚本或 MSBuild 导入项。
 
 ### 怎么确认实际使用的文件
 
-`218ef80` 的旧审计可能拼接同名前缀日志。新版按日志和命令分段核对程序与读取文件，不跨分段补全一次链接。每次跟踪后立即执行 `py -3 -B repo.py env report`，核对原命令的 `status` 和独立的 `audit.status`。`covered`、`missing` 和 `unobserved` 分别列出已证实、必要但缺失、此次未观察到的项目。`env report` 优先显示最近一次尝试，环境比较另读最近一次执行。两处可能显示不同结果，再次运行 `doctor` 也会更新查询结果。详见[报告入口复核](Windows离线环境复核.md#4-失败提示与报告入口不一致)。普通执行不附带跟踪。
+菜单 **16 → 7** 或 `py -3 -B repo.py env report` 显示最近一次尝试，含预检。即使随后执行过 `doctor`，仍可用 **16 → 8** 或 `env report --scope build`、`env report --scope "test --ui"` 查相应范围最近一次实际执行。分别核对原命令的 `status` 和读取审计的 `audit.status`。`covered`、`missing` 和 `unobserved` 依次列出已证实、必要但缺失、此次未观察到的项目。普通执行不附带跟踪。
 
-`test --ui` 会复用已有编译产物，未观察到新的项目链接时请另看冷构建结果。实测 Chromium 的辅助进程有时只留下 0 字节片段。审计把数量记入 `unobserved`，不从空片段推断任何文件或程序。对于这些空片段，脚本会额外核对同一 Node 调用下的浏览器主进程是否独立记录了包内程序和 `icudtl.dat`。`8eb56e0` 的[审计复核](Windows离线环境复核.md#2-浏览器审计可能误通过)发现，三组 UI 脚本与浏览器启动仍分别统计。历史记录能证明观察到了包内浏览器，尚不能据此确认每组脚本的浏览器来源。
+`218ef80` 可能拼接同名前缀日志，`8eb56e0` 的[浏览器审计](Windows离线环境复核.md#2-浏览器审计可能误通过)可能借用其他进程的证据。当前检查按命令分段核对链接。`test --ui` 中的 `ui.cjs`、`media_ui.cjs` 和 `visual_ui.cjs` 各自需在同一调用链中观察到所选 Node、脚本、Playwright、Chromium 主进程及同目录 `icudtl.dat`。空片段不贡献证据。必要证据不足时审计返回非零。复用编译产物的 UI 回归可能没有新链接，须另查冷构建记录。
 
-1. 在一次性副本中创建上述方案，执行 `py -3 -B repo.py env use win-portable` 后再运行审计。旧方案未声明的原生组件继续用本机，显式 `off`、缺件和架构不匹配会停止。按[微软命令行工具说明](https://learn.microsoft.com/en-us/cpp/build/building-on-the-command-line?view=msvc-170)核对 x64 环境。绑定仅作用于子进程，设置 `VCINSTALLDIR` 和 `VSCMD_ARG_TGT_ARCH=x64` 使锁定版 `find-msvc-tools` 沿用指定环境，避免从注册表重新选择系统 UCRT。
+1. 在一次性副本中核对当前方案。使用上文历史包时先执行 `py -3 -B repo.py env use win-portable`，整套迁移的副本沿用 `portable`。旧方案未声明的原生组件继续用本机，显式 `off`、缺件和架构不匹配会停止。按[微软命令行工具说明](https://learn.microsoft.com/en-us/cpp/build/building-on-the-command-line?view=msvc-170)核对 x64 环境。绑定仅作用于子进程，设置 `VCINSTALLDIR` 和 `VSCMD_ARG_TGT_ARCH=x64` 使锁定版 `find-msvc-tools` 沿用指定环境，避免从注册表重新选择系统 UCRT。
 2. 执行 `py -3 -B tests/windows_isolated.py doctor`，再用 `py -3 -B tests/windows_isolated.py build` 审计从零构建。全包时要求包内编译器读取 `vector`、`vcruntime.h`，包内链接器读取 VC 运行库。完整构建还要求最终链接记录同时出现项目对象文件、包内 Rust 标准库、SDK 和 VC 的库。普通 `doctor` 或 `env report` 无法代替文件审计。
 3. [审计脚本](../tests/windows_isolated.py)独立查找本机 x64 MSBuild Tracker。它收窄 PATH，使用独立用户目录，先核验能跟踪孙进程读取已知文件，再扫描实际构建记录，拒绝命中系统 Kits 和外部 Rust 目录。选用包内 MSVC 时，构建子进程不接收本机 VC 配置，审计也拒绝命中已发现的本机 VC 目录。跟踪报错或证据不全时需复测。它不能禁止系统访问，`--offline` 也不提供网络防火墙。审计是事后检查，失败时副本可能已经生成程序，不能把它用于日常发布。
 4. SDK、构建、界面材料分包时，用 `env save win-ui --base win --set node=UI_ID --set playwright=UI_ID --set browser=UI_ID --use` 组合。`tests/windows_isolated.py doctor --ui` 可再检查浏览器环境，普通离线回归用 `repo.py test --offline --ui`。若需连测试也跟踪，可另跑 `tests/windows_isolated.py test --ui`，跟踪本身会增加耗时。
+
+**遇到 FTK2009**　完整安装版包含相对路径接近 200 个字符的 `References` 文件。Python 能读到文件时，Tracker 仍可能因为路径过长而漏记，必须缩短路径再审计。优先在形如 `C:\src` 的短目录解压。如需临时映射，选未占用的盘符，用 `subst.exe` 映射一次性副本的**父目录**，进入盘符下的短子目录后执行以上命令。退出该目录后解除本次映射。仓库脚本保留显式短盘符，仍检查链接和实际目录。不要把仓库直接映射成盘符根目录。
 
 **尚待复测**的是没有安装过 Visual Studio、MSVC 或 Kits 的干净 Windows x64。先确认系统没有可用组件，再用普通 `doctor`、`build --offline` 和 `test --offline --ui` 验证。普通构建和回归不要求 MSBuild Tracker。需要另行离线安装时，微软提供[导出安装配置](https://learn.microsoft.com/en-us/visualstudio/install/import-export-installation-configurations)和[制作网络布局](https://learn.microsoft.com/en-us/visualstudio/install/create-a-network-installation-of-visual-studio)流程。`.vsconfig` 只描述组件，安装文件需另备布局目录。安装可能涉及管理员权限或系统更改，仓库工具不执行这一步。
 
 ## 5. 修改入口与验收收尾
 
-- [选择与范围](../tools/repository/profiles.py)、[菜单与命令](../tools/repository/commands.py)、[材料采集](../tools/repository/collect.py)、[组合导出](../tools/repository/bundles.py)、[进程绑定和预检](../tools/repository/environment.py)、[报告](../tools/repository/reports.py)。如增加平台专属可选项要让旧方案、非 Windows 平台和普通本机构建继续可用。SDK 缺失应在清理发布程序之前发现。
+- [选择与范围](../tools/repository/profiles.py)、[菜单与命令](../tools/repository/commands.py)、[材料采集](../tools/repository/collect.py)、[组合导出](../tools/repository/bundles.py)、[进程绑定和预检](../tools/repository/environment.py)、[报告](../tools/repository/reports.py)。旧方案、非 Windows 平台和本机构建需继续可用。SDK 缺失应在清理发布程序之前发现。
+- [恢复与报告](构建.md#环境管理验证和恢复)复测要覆盖导入导出暂存被占用后重启重试、只读部署清理、活动方案同文件异名保护，以及编译所需许可文件变更使旧证据失效。在对应平台以普通用户复测，跳过的用例单列。
 - [自动检查](../tests/repository/) 包含 Windows 环境变量模拟、来源选择、混用、离线和清理测试。新增 Windows 实机结果时记录实际命令、退出码、工具及 SDK 版本、是否隔离系统 Rust/SDK、是否允许联网、跳过项和剩余限制。把结论同步到本页、[进度](仓库环境改造进度.md)、[构建说明](构建.md)。未运行的组合一律保留未验证标记。

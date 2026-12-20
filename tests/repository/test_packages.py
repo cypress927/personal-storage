@@ -83,6 +83,200 @@ class PackageTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             packages.deploy(self.root, digest, "v8")
 
+    def test_duplicate_import_and_export_retry_reclaims_held_archives(self):
+        key = packages.import_pack(self.root, self.path)
+        for operation in (lambda: packages.import_pack(self.root, self.path), self.export):
+            with patch.object(packages, "_discard", side_effect=PermissionError("busy")):
+                with self.assertRaisesRegex(PermissionError, "重试 pack"):
+                    operation()
+            operation()
+        packages.purge(self.root, key)
+        packages.remove(self.root, key)
+        self.assertEqual([], list((self.root / ".work").rglob("*.zip")))
+
+    @unittest.skipUnless(os.name == "nt", "Windows 暂存文件占用")
+    def test_held_archive_retries_only_after_releasing_handle(self):
+        key = packages.import_pack(self.root, self.path)
+        original = self.path.read_bytes()
+        discard = packages._discard
+        for name, operation in (("import", lambda: packages.import_pack(self.root, self.path)),
+                                ("export", self.export)):
+            def hold(folder):
+                handle = (folder / (name + ".zip")).open("rb")
+                handles.append(handle)
+                discard(folder)
+
+            handles = []
+            try:
+                with patch.object(packages, "_discard", side_effect=hold):
+                    with self.assertRaisesRegex(PermissionError, f"重试 pack {name}"):
+                        operation()
+                with self.assertRaisesRegex(PermissionError, f"重试 pack {name}"):
+                    operation()
+                self.assertEqual(original, handles[0].read())
+            finally:
+                for handle in handles:
+                    handle.close()
+            operation()
+            self.assertEqual([], list((self.root / ".work/tmp").iterdir()))
+            self.assertEqual(original, self.path.read_bytes())
+            self.assertEqual(self.details, packages.inspect_pack(self.root, key, verify=True))
+
+    def test_crashed_stages_recovered_separately_after_restart(self):
+        # Process exit bypasses context manager cleanup. No known SHA yet.
+        tmp = self.root / ".work/tmp"
+        unmarked = tmp / "import-0123456789abcdef"
+        unmarked.mkdir()
+        unrelated = unmarked / "import.zip"
+        unrelated.write_bytes(b"untouched")
+        for kind in ("import", "export", "bundle"):
+            code = ("import os,sys; from pathlib import Path; from tools.repository import packages\n"
+                    "with packages.staging(Path(sys.argv[1]), sys.argv[2]) as folder:\n"
+                    "    (folder / (sys.argv[2]+'.zip')).write_bytes(b'partial')\n"
+                    "    os._exit(6)")
+            result = subprocess.run([sys.executable, "-B", "-c", code, self.root, kind],
+                                    cwd=Path(__file__).resolve().parents[2])
+            self.assertEqual(result.returncode, 6)
+        self.assertEqual(4, len(list(tmp.rglob("*.zip"))))
+        with self.assertRaisesRegex(ValueError, "SHA-256"):
+            packages.import_pack(self.root, self.path, expected="0" * 64)
+        self.assertEqual([unrelated], list(tmp.rglob("import.zip")))
+        self.assertEqual(3, len(list(tmp.rglob("*.zip"))))
+        original = self.path.read_bytes()
+        (self.parts["rust"] / "compiler").write_bytes(b"other")
+        with self.assertRaisesRegex(ValueError, "同名"):
+            self.export()
+        self.assertEqual(original, self.path.read_bytes())
+        self.assertEqual(2, len(list(tmp.rglob("*.zip"))))
+        with packages.staging(self.root, "bundle") as stage:
+            self.assertFalse(list(stage.iterdir()))
+        self.assertEqual([unrelated], list(tmp.rglob("*.zip")))
+        self.assertEqual(b"untouched", unrelated.read_bytes())
+
+    def test_stage_owner_required_even_after_publication(self):
+        with patch.object(packages, "_discard", side_effect=PermissionError("busy")):
+            with self.assertRaisesRegex(PermissionError, "已发布"):
+                packages.import_pack(self.root, self.path)
+        key, = packages.list_packs(self.root)
+        self.assertEqual(self.details, packages.inspect_pack(self.root, key, verify=True))
+        record = self.root / ".work/tmp/.pack-import.json"
+        owner = json.loads(record.read_text(encoding="utf-8"))
+        folder = record.parent / owner["name"]
+        sentinel = folder / "import.zip"
+        sentinel.write_bytes(b"untouched")
+        for changed in (dict(owner, inode=owner["inode"]+1), dict(owner, name="../secret")):
+            record.write_text(json.dumps(changed), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                packages.import_pack(self.root, self.path)
+            self.assertEqual(sentinel.read_bytes(), b"untouched")
+        record.write_text(json.dumps(owner), encoding="utf-8")
+        unknown = folder / "other"
+        unknown.write_bytes(b"private")
+        with self.assertRaisesRegex(ValueError, "未知文件"):
+            packages.import_pack(self.root, self.path)
+        self.assertEqual(unknown.read_bytes(), b"private")
+        unknown.unlink()
+        self.assertEqual(packages.import_pack(self.root, self.path), key)
+        self.assertFalse(folder.exists() or record.exists())
+
+    def test_staged_copy_selected_as_input_must_be_saved_before_retry(self):
+        key = packages.import_pack(self.root, self.path)
+        with patch.object(packages, "_discard", side_effect=PermissionError("busy")), self.assertRaises(PermissionError):
+            packages.import_pack(self.root, self.path)
+        staged, = (self.root / ".work/tmp").rglob("import.zip")
+        with self.assertRaisesRegex(ValueError, "另存"):
+            packages.import_pack(self.root, staged)
+        self.assertEqual(self.path.read_bytes(), staged.read_bytes())
+        self.assertEqual(key, packages.import_pack(self.root, self.path))
+        self.assertFalse(staged.exists())
+
+    def test_source_zip_retry_preserves_published_copy(self):
+        from tools.repository import bundles
+
+        archive = packages.create(self.root, {"source": self.parts["rust"]},
+                                  {"target": "local", "components": {"source": {}}}, "source")
+        key = packages.import_pack(self.root, archive)
+        packages.deploy(self.root, key, "source")
+        with patch.object(packages, "_discard", side_effect=PermissionError("busy")):
+            with self.assertRaisesRegex(PermissionError, "重试 pack source"):
+                bundles.source_zip(self.root, key)
+        published = archive.parent / f"source-from-{key[:16]}.zip"
+        original = published.read_bytes()
+        bundles.source_zip(self.root, key)
+        self.assertEqual(original, published.read_bytes())
+        self.assertFalse(list((self.root / ".work/tmp").iterdir()))
+
+    def test_bundle_collection_is_reclaimed_on_next_export(self):
+        import repo
+        from tools.repository import bundles, reports
+
+        (self.root / "Cargo.lock").write_bytes(b"lock")
+        args = repo.parse(["pack", "export", "local", "--components", "faces", "--offline"])
+        tmp = self.root / ".work/tmp"
+        discard = packages._discard
+
+        def collect(root, env, args, part, dest, source):
+            (dest / "collected").write_bytes(b"fixture")
+            return {"version": "test"}
+
+        def block(folder):
+            if (folder / "faces/collected").exists():
+                raise PermissionError("busy")
+            discard(folder)
+
+        with patch.object(bundles.assets, "collect", side_effect=collect), \
+                patch.object(reports, "evidence", return_value={}), patch.object(bundles.vcs, "revision", return_value="unknown"):
+            with patch.object(packages, "_discard", side_effect=block), self.assertRaisesRegex(
+                    PermissionError, "重试 pack export"):
+                bundles.export(self.root, {}, args, None)
+            published = self.root / "resources/exports/local.zip"
+            first = published.read_bytes()
+            self.assertEqual(1, len(list(tmp.rglob("collected"))))
+            bundles.export(self.root, {}, args, None)
+            self.assertEqual(first, published.read_bytes())
+            self.assertFalse(list(tmp.iterdir()))
+
+    @unittest.skipUnless(os.name == "posix", "POSIX 目录权限")
+    def test_read_only_component_directory_can_be_purged_on_posix(self):
+        key = packages.import_pack(self.root, self.path)
+        component = packages.deploy(self.root, key, "rust")
+        outside = self.root / "other"
+        outside.write_bytes(b"outside")
+        os.link(outside, component / "hardlink")
+        before = outside.stat().st_mode
+        component.chmod(0o555)
+        try:
+            packages.purge(self.root, key)
+            packages.purge(self.root, key)
+            self.assertFalse(component.exists())
+            self.assertEqual(before, outside.stat().st_mode)
+            self.assertEqual(b"outside", outside.read_bytes())
+            self.assertTrue(packages.deploy(self.root, key, "rust").is_dir())
+            packages.remove(self.root, key)
+        finally:
+            old = packages._pending(self.root, key)[0] / "old/rust"
+            for folder in (component, old):
+                if folder.is_dir():
+                    folder.chmod(0o755)
+
+    def test_posix_cleanup_adds_owner_write_only_to_directories(self):
+        folder = self.root / "retired"
+        nested = folder / "nested"
+        nested.mkdir(parents=True)
+        leaf = nested / "read-only"
+        leaf.write_bytes(b"fixture")
+        leaf.chmod(0o444)
+        nested.chmod(0o555)
+        try:
+            with patch.object(packages, "os", wraps=os) as platform, patch.object(packages.shutil, "rmtree"):
+                platform.name = "posix"
+                packages._discard(folder)
+            self.assertTrue(nested.stat().st_mode & stat.S_IWUSR)
+            self.assertFalse(leaf.stat().st_mode & stat.S_IWUSR)
+        finally:
+            nested.chmod(0o755)
+            leaf.chmod(0o644)
+
     def test_purge_retry_reclaims_files_already_moved(self):
         key = packages.import_pack(self.root, self.path)
         packages.deploy(self.root, key, "rust")

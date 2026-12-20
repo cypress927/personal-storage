@@ -113,6 +113,7 @@ class WindowsSdkTests(unittest.TestCase):
         host = reports.host_info(self.root, env)
         self.assertEqual(host["sdk"], sdk.VERSION)
         self.assertEqual(host["sdk_nuget"], sdk.NUGET)
+        self.assertEqual(host["sdk_source"], "official")
         self.assertEqual(host["msvc"], self.vc.name)
         self.assertNotIn(str(self.root), json.dumps(host))
         (self.dest / "bin" / sdk.VERSION / "x64/rcdll.dll").unlink()
@@ -154,6 +155,50 @@ class WindowsSdkTests(unittest.TestCase):
         self.assertEqual(env["VCTOOLSVERSION"], self.vc.name)
         self.assertEqual(env["CLOUD_DRIVE_SDK_VERSION"], sdk.NUGET)
 
+    def test_installed_package_replaces_every_developer_sdk_path(self, *_):
+        version = "10.0.26100.0"
+        stale = self.root / "other Kits"
+        env = dict(PATH=str(stale / "bin"), WindowsSdkDir=str(stale),
+                   WindowsSDKVersion=sdk.VERSION, UniversalCRTSdkDir=str(stale), WindowsLibPath=str(stale),
+                   CLOUD_DRIVE_SDK_VERSION=sdk.NUGET, CLOUD_DRIVE_SDK_SOURCE="official")
+        with patch.object(sdk, "msvc_root", side_effect=AssertionError), \
+                patch.object(sdk, "system_sdk", side_effect=AssertionError), \
+                patch.object(sdk, "packaged_sdk", return_value=(version, "installed")) as selected, \
+                patch("tools.repository.windows_msvc.packaged_root", return_value=self.vc), \
+                patch.object(sdk, "check"):
+            environment.bind_build(self.root, env, {"windows-sdk": self.dest, "msvc": self.root})
+        selected.assert_called_once_with(self.dest)
+        self.assertNotIn(str(stale), str(env))
+        self.assertNotIn(sdk.VERSION, str(env))
+        self.assertNotIn("CLOUD_DRIVE_SDK_VERSION", env)
+        for key in ("WINDOWSSDKDIR", "UNIVERSALCRTSDKDIR"):
+            self.assertEqual(env[key], str(self.dest) + "\\")
+        for key in ("WINDOWSSDKVERSION", "WINDOWSSDKLIBVERSION"):
+            self.assertEqual(env[key], version + "\\")
+        self.assertEqual(env["UCRTVERSION"], version)
+        self.assertEqual(env["WINDOWSSDKVERBINPATH"], str(self.dest / "bin" / version) + "\\")
+        self.assertEqual(env["WINDOWSLIBPATH"], env["LIBPATH"].partition(os.pathsep)[2])
+        for key in ("INCLUDE", "LIB", "LIBPATH"):
+            for path in env[key].split(os.pathsep)[1:]:
+                self.assertIn(self.dest, Path(path).parents)
+                self.assertIn(version, Path(path).parts)
+        for key in ("RC", "MT"):
+            self.assertEqual(Path(env[key]), self.dest / "bin" / version / "x64" / (key.lower() + ".exe"))
+        host = reports.host_info(self.root, env)
+        self.assertEqual(host["sdk"], version)
+        self.assertEqual(host["sdk_source"], "installed")
+        self.assertNotIn("sdk_nuget", host)
+
+    def test_unbound_system_environment_does_not_inherit_package_identity(self, *_):
+        stale = dict(CLOUD_DRIVE_SDK_SOURCE="installed", CLOUD_DRIVE_SDK_BIN=str(self.dest),
+                     CLOUD_DRIVE_SDK_VERSION=sdk.NUGET)
+        with patch.object(repo, "WORK", self.root), patch.dict(os.environ, stale):
+            env = repo.build_environment()
+            self.assertFalse(stale.keys() & env.keys())
+            host = reports.host_info(self.root, env)
+            self.assertNotIn("sdk_source", host)
+            self.assertNotIn("sdk_nuget", host)
+
     def test_msvc_only_selects_complete_system_sdk_without_fabricating_nuget_version(self, *_):
         env = dict(PATH="", WINDOWSSDKDIR=str(self.dest), CLOUD_DRIVE_SDK_VERSION="stale")
         version = "10.0.26100.0"
@@ -173,6 +218,7 @@ class WindowsSdkTests(unittest.TestCase):
         self.assertIn(str(self.vc), env["INCLUDE"])
         self.assertIn(version, env["RC"])
         self.assertNotIn("sdk_nuget", reports.host_info(self.root, env))
+        self.assertEqual(reports.host_info(self.root, env)["sdk_source"], "system")
         for invalid in ("10.0.99999.0", "../10.0.26100.0"):
             with self.assertRaisesRegex(ValueError, "SDK"):
                 sdk.system_sdk(dict(env, WINDOWSSDKVERSION=invalid))

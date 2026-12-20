@@ -227,6 +227,64 @@ def _archive(path, *, verify=False, index=False):
         raise ValueError(f"资源包格式错误或内容损坏 {path}") from exc
 
 
+def _stage_owner(folder):
+    info = folder.stat()
+    return {"name": folder.name, "device": info.st_dev, "inode": info.st_ino}
+
+
+def _finish_stage(record, operation, *, current=None, inputs=()):
+    """Retain ownership until the last byte has been removed, even across restarts."""
+    try:
+        owner = load(record)
+    except ValueError as exc:
+        raise ValueError(f"暂存记录损坏，请先核对并另存后移出 {record}") from exc
+    if owner is None and current is None:
+        return
+    name = (owner or {}).get("name")
+    if (not isinstance(name, str) or not re.fullmatch(operation + "-[0-9a-f]{16}", name)
+            or set(owner) != {"name", "device", "inode"}
+            or any(type(owner[key]) is not int for key in ("device", "inode"))
+            or (current is not None and name != current.name)):
+        raise ValueError(f"暂存目录归属不明，请先核对 {record}")
+    folder = record.parent / name
+    try:
+        if validate(folder, True):
+            if owner != _stage_owner(folder):
+                raise ValueError(f"暂存目录已被替换，请先核对 {folder} 和 {record}")
+            if any(path.resolve().is_relative_to(folder.resolve()) for path in inputs):
+                raise ValueError(f"所选材料位于待清理目录 {folder}，请先另存到其他位置并从该位置重试")
+            if operation != "bundle" and any(
+                    p.name != operation + ".zip" or not validate(p, False) for p in folder.iterdir()):
+                raise ValueError(f"暂存目录含未知文件，请先核对 {folder}")
+            _discard(folder)
+        record.unlink()
+    except OSError as exc:
+        command = "export" if operation == "bundle" else operation
+        error = PermissionError if isinstance(exc, PermissionError) else OSError
+        raise error(f"暂存清理未完成 {folder}。已发布的文件保留，解除占用或检查权限后重试 pack {command} · {exc}") from exc
+
+
+@contextmanager
+def staging(root, operation, *, inputs=()):
+    """One stage per operation under the repository lock. Collection wraps export."""
+    if operation not in ("import", "export", "bundle", "source"):
+        raise ValueError("未知的资源包暂存操作")
+    parent = directory(root, ".work", "tmp", create=True)
+    record = parent / f".pack-{operation}.json"
+    _finish_stage(record, operation, inputs=inputs)
+    folder = parent / (operation + "-" + os.urandom(8).hex())
+    folder.mkdir(mode=0o700)
+    try:
+        save_json(record, _stage_owner(folder))
+    except BaseException:
+        folder.rmdir()
+        raise
+    try:
+        yield folder
+    finally:
+        _finish_stage(record, operation, current=folder)
+
+
 def create(root, parts, metadata, name):
     """Write a single portable copy of each distinct object. Never mutate input."""
     _name(name)
@@ -237,8 +295,8 @@ def create(root, parts, metadata, name):
     exists = validate(dest, False)
     contents = {}
     seen = set()
-    with tempfile.TemporaryDirectory(dir=directory(root, ".work", "tmp", create=True)) as scratch:
-        path = Path(scratch) / "export.zip"
+    with staging(root, "export", inputs=parts.values()) as scratch:
+        path = scratch / "export.zip"
         with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as out:
             _write(out, "manifest.json", {"version": 1, "metadata": metadata}, MAX_MANIFEST)
             for key, folder in sorted(parts.items()):
@@ -261,8 +319,8 @@ def import_pack(root, path, expected=None):
         raise ValueError(f"没有找到资源包 {path}")
     if expected is not None:
         _identifier(expected)
-    with tempfile.TemporaryDirectory(dir=directory(root, ".work", "tmp", create=True)) as scratch:
-        copy = Path(scratch) / "import.zip"
+    with staging(root, "import", inputs=[path]) as scratch:
+        copy = scratch / "import.zip"
         with path.open("rb") as src, copy.open("xb") as out:
             _, digest = _transfer(src, out, MAX_BYTES + MAX_INDEX * 2)
         if expected is not None and expected != digest:
@@ -289,6 +347,21 @@ def _stored(root, digest, verify):
 def inspect_pack(root, id, verify=False):
     with _archive(_stored(root, id, verify), verify=verify) as (_, info, _contents):
         return info
+
+
+def copy_pack(root, id, output):
+    """Stream the imported ZIP unchanged, checking the bytes actually copied."""
+    with _stored(root, id, False).open("rb") as source:
+        if _transfer(source, output, MAX_BYTES + MAX_INDEX * 2)[1] != id:
+            raise ValueError(f"资源包已变化，请重新导入原始文件 {id}")
+
+
+def component_index(root, id, component):
+    """Preview the file list without deploying. Deployment checks the package digest."""
+    with _archive(_stored(root, id, False), index=True) as (_, _, contents):
+        if component not in contents:
+            raise ValueError(f"资源包 {id[:12]} 不含 {component}")
+        return contents[component]
 
 
 def list_packs(root):
@@ -368,11 +441,20 @@ def _pending(root, id, *, create=False):
 def _discard(folder):
     # Revalidate on every retry. Clearing a read-only hard link would change
     # attributes outside this tree, so _tree rejects it before any mutation.
-    readonly = [p for p in _tree(folder, deleting=True, include_dirs=True)
-                if os.name == "nt" and not p.stat().st_mode & stat.S_IWRITE]
-    for path in readonly:
-        path.chmod(stat.S_IWRITE)
-    shutil.rmtree(folder)
+    # POSIX unlink requires write and search permission on the directory,
+    # not write permission on its files. Preserve all existing mode bits.
+    changes = []
+    needed = stat.S_IWRITE if os.name == "nt" else stat.S_IWUSR | stat.S_IXUSR
+    try:
+        for path in _tree(folder, deleting=True, include_dirs=True):
+            mode = path.lstat().st_mode
+            if (os.name == "nt" or stat.S_ISDIR(mode)) and mode & needed != needed:
+                changes.append((path, stat.S_IMODE(mode) | needed))
+        for path, mode in changes:
+            path.chmod(mode)
+        shutil.rmtree(folder)
+    except PermissionError as exc:
+        raise PermissionError(f"无法回收 {folder}，解除占用或检查目录权限后重试原操作 · {exc}") from exc
 
 
 def _finish(root, id):

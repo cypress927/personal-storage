@@ -22,6 +22,7 @@ class WindowsAuditTests(unittest.TestCase):
         with patch.object(sys, "path", sys.path.copy()):
             module = runpy.run_path(str(ROOT / "tests/windows_isolated.py"))
         self.tracked, self.audit = module["tracked"], module["audit"]
+        self.canonical = module["canonical"]
         self.control = module["check_control"]
         temp = tempfile.TemporaryDirectory(dir=directory(ROOT, ".work", create=True))
         self.addCleanup(temp.cleanup)
@@ -61,6 +62,12 @@ class WindowsAuditTests(unittest.TestCase):
         self.log("rustc.123-link", self.link, *self.libs, self.std, r"C:\src\probe.abc.rcgu.o")
         self.log("cargo", self.cargo + "build --release", str(ROOT / "Cargo.toml"), str(ROOT / "Cargo.lock"))
         self.log("cargo-rustc.456-link", self.link, *self.libs, self.std, self.app)
+
+    def test_short_drive_maps_only_the_same_checkout(self):
+        with patch.dict(self.canonical.__globals__, SHORT_ROOT="Y:\\S 分\\", REAL_ROOT="C:\\WORK\\S 分\\"):
+            self.assertEqual(self.canonical(r"Y:\S 分\tools\rc.exe"), self.canonical(r"C:\work\S 分\tools\rc.exe"))
+            for other in (r"Y:\S 分2\tools\rc.exe", r"Y:\S 分\..\tools\rc.exe"):
+                self.assertNotEqual(self.canonical(other), self.canonical(r"C:\work\S 分\tools\rc.exe"))
 
     def test_link_evidence_does_not_span_threads_or_command_headers(self):
         self.cold()
@@ -160,12 +167,26 @@ class WindowsAuditTests(unittest.TestCase):
                      self.roots["playwright"] + r"\playwright\index.js")
         with self.assertRaisesRegex(ValueError, "Chromium"):
             self.check("test", ui=True)
-        child = self.log("node.22-chrome-headless-shell.987")
+        child = self.log("node.1-chrome-headless-shell.987")
         child.write_bytes(b"")
         with self.assertRaises(ValueError):
             self.check("test", ui=True)
-        self.log("node.22-chrome-headless-shell.123", f'#Command: "{browser}\\chrome-headless-shell.exe" --headless',
-                 browser + r"\icudtl.dat")
+        def launch(n, location):
+            return self.log(f"node.{n}-chrome-headless-shell",
+                            f'#Command: "{location}\\chrome-headless-shell.exe" --headless',
+                            location + r"\icudtl.dat")
+
+        other_browser = browser.replace("1234", "5678")
+        launch(77, browser)
+        for n in range(3):
+            launch(n, other_browser)
+        with self.assertRaisesRegex(ValueError, "Chromium"):
+            self.check("test", ui=True)
+        launch(0, browser)
+        launch(1, browser)
+        with self.assertRaisesRegex(ValueError, "visual_ui.cjs"):
+            self.check("test", ui=True)
+        launch(2, browser)
         result = self.check("test", ui=True)
         self.assertIn("Chromium 空片段 1 个", result["unobserved"])
         truncated = self.log("cargo-rustc.456-link")
@@ -182,11 +203,41 @@ class WindowsAuditTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.check("test", ui=True)
         other.unlink()
-        browser = browser.replace("1234", "5678")
-        self.log("node.22-chrome-headless-shell.123", f'#Command: "{browser}\\chrome-headless-shell.exe" --headless',
-                 browser + r"\icudtl.dat")
+        launch(1, other_browser)
         with self.assertRaisesRegex(ValueError, "Chromium"):
             self.check("test", ui=True)
+
+    def test_browser_from_unrelated_parent_never_fills_another_task(self):
+        self.log("cargo.1", self.cargo + "build --release", str(ROOT / "Cargo.toml"), str(ROOT / "Cargo.lock"))
+        self.log("cargo.2", self.cargo + "test --release", str(ROOT / "Cargo.toml"), str(ROOT / "Cargo.lock"))
+        browser = self.roots["browser"] + r"\chromium_headless_shell-1234\chrome-headless-shell-win64"
+        for n, name in enumerate(("ui.cjs", "media_ui.cjs", "visual_ui.cjs")):
+            parent = "node" if not n else f"node.{n}"
+            self.log(parent, f'#Command: "{self.roots["node"]}\\bin\\node.exe" tests/{name}',
+                     str(ROOT / "tests" / name), self.roots["playwright"] + r"\playwright\index.js")
+            if n == 2:
+                parent = "node.77"
+            self.log(parent + "-chrome-headless-shell", f'#Command: "{browser}\\chrome-headless-shell.exe"',
+                     browser + r"\icudtl.dat")
+        with self.assertRaisesRegex(ValueError, "visual_ui.cjs"):
+            self.check("test", ui=True)
+        self.log("node.2-chrome-headless-shell", f'#Command: "{browser}\\chrome-headless-shell.exe"',
+                 browser + r"\icudtl.dat")
+        self.assertEqual("passed", self.check("test", ui=True)["status"])
+        legacy = self.roots["browser"] + r"\chromium_headless_shell-1234\chrome-win"
+        self.log("node.1-headless_shell", r'#Command: "C:\other\headless_shell.exe"', r"C:\other\icudtl.dat")
+        with self.assertRaisesRegex(ValueError, "media_ui.cjs"):
+            self.check("test", ui=True)
+        self.log("node.1-chrome-headless-shell").unlink()
+        self.log("node.1-headless_shell", f'#Command: "{legacy}\\headless_shell.exe"', legacy + r"\icudtl.dat")
+        self.log("node.1-headless_shell.987").write_bytes(b"")
+        self.assertEqual("passed", self.check("test", ui=True)["status"])
+
+    def test_orphan_read_before_the_first_header_is_not_discarded(self):
+        self.cold()
+        self.log("rc", r"C:\other\orphan.rc", self.rc, r"C:\src\probe.rc")
+        with self.assertRaises(ValueError):
+            self.check()
 
     def test_corrupt_log_or_missing_log_stops_the_run(self):
         self.cold()

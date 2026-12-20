@@ -10,9 +10,13 @@ from .paths import directory, validate
 ROOT = ("VC", "Tools", "MSVC")
 BIN = windows_sdk.BIN
 SUBTREES = (BIN, "include", "lib/x64")
+LANGUAGE = ("clui.dll", "linkui.dll", "cvtresui.dll")
+VS_NOTICES = ("ThirdPartyNotices.txt", "Redist.txt")
+TOOLSET_NOTICES = (*VS_NOTICES, "LICENSE.txt")
 # Native x64, desktop CRT and STL names from Microsoft.VC.14.52.CRT.Headers.base
 # (VSIX manifest.json). Header extensions alone miss vector and admit private.h.
 # Keep a reviewed list, independent of installer caches and source-supplied lists.
+REVIEWED_VERSION = "14.52.37025"
 HEADERS = frozenset("""
 __msvc_all_public_headers.hpp __msvc_bit_utils.hpp __msvc_chrono.hpp __msvc_cxx_stdatomic.hpp
 __msvc_doom_core.hpp __msvc_filebuf.hpp __msvc_format_ucd_tables.hpp __msvc_formatter.hpp
@@ -61,11 +65,11 @@ REQUIRED = [f"{BIN}/{name}" for name in (
 )] + ["include/iostream", "lib/x64/libcpmt.lib", "lib/x64/libvcruntime.lib", "lib/x64/oldnames.lib"]
 # In addition to the required compiler passes and static CRT, allow desktop
 # import libraries and their debug variants. No PDBs, Store, ASAN or telemetry.
-OPTIONAL = {f"include/{name}" for name in HEADERS}
-OPTIONAL.update(f"lib/x64/{name}.lib" for name in (
+APPROVED = {f"include/{name}" for name in HEADERS}
+APPROVED.update(f"lib/x64/{name}.lib" for name in (
     "libcmtd", "libcpmtd", "libcpmt1", "libcpmtd0", "libcpmtd1", "libvcruntimed",
     "msvcrt", "msvcrtd", "msvcprt", "msvcprtd", "vcruntimed", "delayimp", "legacy_stdio_definitions"))
-OPTIONAL.update(f"{BIN.lower()}/{name}.dll" for name in (
+APPROVED.update(f"{BIN.lower()}/{name}.dll" for name in (
     "mspdb140", "mspdbst", "msvcp140_2", "msvcp140_codecvt_ids", "vcruntime140_threads"))
 NOTICE = """MSVC x64 · 仅限授权的构建设备使用，请先核对适用的 Visual Studio 许可。
 限许可允许的编译、构建、验证及构建过程中的测试。请勿公开、转交第三方或随应用分发。
@@ -79,7 +83,7 @@ https://visualstudio.microsoft.com/license-terms/vs2026-ga-diagnostic-buildtools
 def _language(tools):
     # The locale is installation-specific. Require a complete set in one locale.
     for locale in sorted(tools.iterdir()):
-        files = [locale / name for name in ("clui.dll", "linkui.dll", "cvtresui.dll")]
+        files = [locale / name for name in LANGUAGE]
         if locale.name.isdecimal() and validate(locale, True) and all(validate(p, False) for p in files):
             return files
     raise ValueError("MSVC x64 缺少配套语言文件 clui.dll、linkui.dll 或 cvtresui.dll")
@@ -122,7 +126,7 @@ def verify_package(base, info):
 
 
 def _notices(vc, discover):
-    for name in ("ThirdPartyNotices.txt", "Redist.txt", "LICENSE.txt"):
+    for name in TOOLSET_NOTICES:
         if validate(vc / name, False):
             yield vc / name, Path("Licenses") / name
     # Only VS Installer discovery authorizes looking outside the toolset.
@@ -136,13 +140,42 @@ def _notices(vc, discover):
     if licenses.exists():
         for locale in licenses.iterdir():
             if locale.name.isdecimal() and validate(locale, True):
-                for name in ("ThirdPartyNotices.txt", "Redist.txt"):
+                for name in VS_NOTICES:
                     if validate(locale / name, False):
                         yield locale / name, Path("Licenses") / locale.name / name
 
 
+def extra_files(index):
+    """Compare the original package paths with the scope of a fresh collection."""
+    prefix = "/".join((*ROOT, REVIEWED_VERSION)) + "/"
+    allowed = {"MSVC.txt", *("Licenses/" + name for name in TOOLSET_NOTICES)}
+    allowed.update(prefix + name for name in (*windows_sdk.VC_FILES, *REQUIRED, *APPROVED))
+    tools = prefix + BIN + "/"
+    locales = set()
+    for path in index:
+        parts = path.split("/")
+        if (len(parts) == 3 and parts[0] == "Licenses" and parts[1].isdecimal()
+                and parts[2] in VS_NOTICES):
+            allowed.add(path)
+        if path.startswith(tools):
+            locale = path[len(tools):].partition("/")[0]
+            if locale.isdecimal():
+                locales.add(locale)
+    # _language selects only the first complete locale, even on multilingual hosts.
+    for locale in sorted(locales):
+        files = {tools + locale + "/" + name for name in LANGUAGE}
+        if files.issubset(index):
+            allowed.update(files)
+            break
+    allowed = {name.lower() for name in allowed}
+    return {name: info["size"] for name, info in index.items() if name.lower() not in allowed}
+
+
 def _plan(vc, discover):
     """Decide what may leave this machine before writing the first file."""
+    if vc.name != REVIEWED_VERSION:
+        raise ValueError(f"MSVC 版本目录 {vc.name} 尚未验证采集清单，仅支持 {REVIEWED_VERSION}。"
+                         "可用 build --profile system 在本机构建，或用 --profile 方案名 选择已验证的包")
     target = Path(*ROOT, vc.name)
     files = {item: target / item.relative_to(vc) for item in _check(vc)}
     for subtree in SUBTREES:
@@ -153,11 +186,17 @@ def _plan(vc, discover):
             if item.name.startswith("."):
                 raise ValueError(f"MSVC 工具目录含隐藏文件，请先核对来源 {item}")
             relative = item.relative_to(vc)
-            if relative.as_posix().lower() not in OPTIONAL:
+            if relative.as_posix().lower() not in APPROVED:
                 validate(item, stat.S_ISDIR(item.lstat().st_mode))
             elif validate(item, False):
                 windows_sdk.check_native_file(item, "MSVC")
                 files[item] = target / relative
+    # Existing packages keep their original validation contract. New exports
+    # must include the entire reviewed header set, even for extensionless files.
+    included = {item.name.lower() for item in files if item.parent == vc / "include"}
+    missing = sorted(HEADERS - included)
+    if missing:
+        raise ValueError(f"MSVC {vc.name} 缺少 include/{missing[0]}，请修复此工具组后再提取")
     notices = dict(_notices(vc, discover))
     files.update(notices)
     size = 0

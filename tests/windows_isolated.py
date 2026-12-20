@@ -10,11 +10,16 @@ import sys
 import tempfile
 
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from tools.repository import packages, profiles, reports, windows_sdk
-from tools.repository.paths import directory, program_path
+from tools.repository.paths import directory, program_path, script_path
+
+ROOT = script_path(__file__).parents[1]
+# Tracker and child tools can spell the same selected checkout using either
+# the caller's short drive or its physical path. Map only this checkout.
+SHORT_ROOT = str(ROOT).rstrip("\\").upper() + "\\"
+REAL_ROOT = str(ROOT.resolve()).rstrip("\\").upper() + "\\"
 
 
 def host_tools():
@@ -94,7 +99,10 @@ def canonical(path):
     value = str(path).replace("/", "\\").upper()
     if value.startswith("\\\\?\\UNC\\"):
         value = "\\\\" + value[8:]
-    return ntpath.normpath(value.removeprefix("\\\\?\\"))
+    value = ntpath.normpath(value.removeprefix("\\\\?\\"))
+    if SHORT_ROOT != REAL_ROOT and value.startswith(SHORT_ROOT):
+        return REAL_ROOT + value[len(SHORT_ROOT):]
+    return value
 
 
 def invocations(logs, blocked, *, empty_browser=None):
@@ -118,18 +126,22 @@ def invocations(logs, blocked, *, empty_browser=None):
                     path = image
                 else:
                     if not ntpath.isabs(line) and not line.startswith("/"):
+                        if not image and line.strip():
+                            raise ValueError(f"{log.name} 的读取缺少先行命令头，无法归属")
                         continue
                     path = canonical(line)
                     inputs.add(path)
                 if path.startswith(prefixes):
                     raise ValueError(f"{log.name} 发现本机来源 · {path[:200]}")
+                if not image:
+                    raise ValueError(f"{log.name} 的读取缺少先行命令头，无法归属")
         if image:
             yield log.name.lower(), image, args, inputs
         # A Chromium helper can leave just the UTF-16 BOM, or a zero-byte
         # placeholder. Neither can supply an image, arguments or file reads.
         elif (empty_browser is not None and log.stat().st_size == 0
-              and re.fullmatch(r"python-node\.\d+-chrome-headless-shell\.\d+\.read\.\d+\.tlog", log.name.lower())):
-            empty_browser.append(log.name.lower().partition("-chrome-headless-shell.")[0])
+              and (child := BROWSER_LOG.fullmatch(log.name.lower())) and child[2]):
+            empty_browser.append(child[1])
         elif log.stat().st_size != 2 or log.read_bytes() != b"\xff\xfe":
             raise ValueError(f"{log.name} 缺少可核对的跟踪命令")
 
@@ -143,6 +155,14 @@ def check_control(logs, controls):
 
 
 UI_SCRIPTS = ("ui.cjs", "media_ui.cjs", "visual_ui.cjs")
+# Tracker /k omits the ID of the first instance. Later instances carry
+# the same Node PID in its own logs and those of the Chromium it launched.
+NODE_LOG = re.compile(r"(python-node(?:\.\d+)?)\.read\.\d+\.tlog")
+BROWSER_LOG = re.compile(r"(python-node(?:\.\d+)?)-(?:chrome-headless-shell|headless_shell)(\.\d+)?\.read\.\d+\.tlog")
+
+
+def ui_evidence(script):
+    return f"{script} · Node、Playwright 与 Chromium"
 
 
 def expected(action, ui, portable):
@@ -160,7 +180,7 @@ def expected(action, ui, portable):
     if action == "test":
         checks.add("cargo test")
         if ui:
-            checks.update((*UI_SCRIPTS, "Chromium"))
+            checks.update(map(ui_evidence, UI_SCRIPTS))
     return checks
 
 
@@ -192,7 +212,8 @@ def audit(logs, blocked, record, action, ui=False, *, host_vc=None, summary=None
         browsers = {canonical(shell / name) for name in (
             "chrome-headless-shell-win64/chrome-headless-shell.exe", "chrome-win/headless_shell.exe")}
 
-    seen, browser_parents = set(), set()
+    seen, browser_parents, wrong_browser = set(), set(), set()
+    scripts_by_parent = {}
     empty_browser = [] if action == "test" and ui else None
     for log, image, args, inputs in invocations(logs, blocked, empty_browser=empty_browser):
         files = {ntpath.basename(path) for path in inputs}
@@ -202,13 +223,17 @@ def audit(logs, blocked, record, action, ui=False, *, host_vc=None, summary=None
                 seen.add("cargo " + command.lower())
         if ui and image == node and playwright in inputs:
             seen.add("Node 与 Playwright")
-            for name in UI_SCRIPTS:
-                if canonical(ROOT / "tests" / name) in inputs:
-                    seen.add(name)
-        if (ui and image in browsers and "--TYPE=" not in args
-                and ntpath.join(ntpath.dirname(image), "ICUDTL.DAT") in inputs):
-            seen.add("Chromium")
-            browser_parents.add(log.partition("-chrome-headless-shell.")[0])
+            parent = NODE_LOG.fullmatch(log)
+            if parent:
+                for name in UI_SCRIPTS:
+                    path = canonical(ROOT / "tests" / name)
+                    if path in inputs and canonical(args.strip('"')) in (path, canonical("tests/" + name)):
+                        scripts_by_parent.setdefault(parent[1], set()).add(name)
+        if ui and "--TYPE=" not in args and (child := BROWSER_LOG.fullmatch(log)):
+            if image not in browsers:
+                wrong_browser.add(child[1])
+            elif ntpath.join(ntpath.dirname(image), "ICUDTL.DAT") in inputs:
+                browser_parents.add(child[1])
         if image == rc and "PROBE.RC" in files:
             seen.add("资源编译")
         if image == compiler and "PROBE.CPP" in files:
@@ -233,6 +258,14 @@ def audit(logs, blocked, record, action, ui=False, *, host_vc=None, summary=None
         if std and "-cargo" in log and any(re.fullmatch(r"CLOUD_DRIVE\..+\.O", name) for name in files):
             seen.add("项目链接")
 
+    # Each script needs its own selected browser. Two different scripts
+    # sharing an ambiguous parent cannot borrow a single valid launch.
+    browser_parents.difference_update(wrong_browser)
+    for parent, scripts in scripts_by_parent.items():
+        if len(scripts) == 1 and parent in browser_parents:
+            seen.add(ui_evidence(next(iter(scripts))))
+    if action == "doctor" and browser_parents:
+        seen.add("Chromium")
     required = expected(action, ui, portable)
     optional = {"项目链接", "Rust 链接"} if action == "test" else set()
     if action == "doctor" and ui:

@@ -82,8 +82,9 @@ class MsvcProfileTests(unittest.TestCase):
             profiles.read(self.root, "old")
 
     def test_import_and_repack_use_the_verified_component_without_host_tools(self, *_):
-        (self.source / "cl.exe").write_bytes(b"synthetic")
-        (self.base / "notice").write_bytes(b"keep")
+        (self.source / windows_msvc.BIN).mkdir(parents=True)
+        (self.source / windows_msvc.BIN / "cl.exe").write_bytes(b"synthetic")
+        (self.base / "MSVC.txt").write_bytes(b"keep")
         detail = {"version": self.source.name}
         meta = {"target": profiles.target(), "components": {"msvc": detail}}
         archive = packages.create(self.root, {"msvc": self.base}, meta, "tools")
@@ -105,5 +106,5 @@ class MsvcProfileTests(unittest.TestCase):
                 profiles.resolve(self.root, sources, profiles.WINDOWS)
         repacked = packages.import_pack(self.root, self.root / "resources/exports/again.zip")
         copy = packages.deploy(self.root, repacked, "msvc")
-        self.assertEqual((copy / "notice").read_bytes(), b"keep")
-        self.assertEqual((copy / self.version / "cl.exe").read_bytes(), b"synthetic")
+        self.assertEqual((copy / "MSVC.txt").read_bytes(), b"keep")
+        self.assertEqual((copy / self.version / windows_msvc.BIN / "cl.exe").read_bytes(), b"synthetic")

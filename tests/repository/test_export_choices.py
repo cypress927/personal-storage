@@ -1,4 +1,4 @@
-"""Component inclusion and Rust acquisition have independent controls."""
+"""Component selection, acquisition and network policy have independent controls."""
 from contextlib import redirect_stdout
 import io
 from pathlib import Path
@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 import repo
-from tools.repository import bundles, collect, commands, profiles
+from tools.repository import bundles, collect, commands, packages, profiles, windows_sdk
 
 
 class ExportChoiceTests(unittest.TestCase):
@@ -36,22 +36,65 @@ class ExportChoiceTests(unittest.TestCase):
 
     @patch("platform.machine", return_value="AMD64")
     @patch("platform.system", return_value="Windows")
+    def test_msvc_source_options_only_apply_to_selected_and_compatible_inputs(self, *_):
+        for flags in (("--components", "rust", "--msvc-source", "installed"),
+                      ("--components", "windows-sdk", "--reuse-msvc", "12345678"),
+                      ("--components", "msvc", "--reuse-msvc", "12345678", "--input", "msvc=folder")):
+            with self.subTest(flags=flags), self.assertRaisesRegex(ValueError, "msvc"):
+                bundles.select_parts(self.args(*flags))
+
+    @patch("platform.machine", return_value="AMD64")
+    @patch("platform.system", return_value="Windows")
     def test_sdk_menu_matches_explicit_sources_and_cancellation(self, *_):
         for option, origin, prompt in (("2", "installed", ["D:/Kits 10", "10.0.26100.0"]),
                                         ("3", "official", ["D:/NuGet"])):
-            choices = ["4", "13", "", option, *prompt]
-            if origin == "official":
-                choices += ["sdk", "1", "1", "1"]
+            choices = ["4", "13", "", option, *prompt, "sdk", "1"]
+            choices += ["1"] if origin == "installed" else ["1", "1"]
             with patch("builtins.input", side_effect=choices), redirect_stdout(io.StringIO()) as output:
                 args = repo.parse(commands.export_plan(repo.choose))
             self.assertEqual(args.sdk_source, origin)
             self.assertIn("--sdk-source " + origin, output.getvalue())
             self.assertEqual(args.input, ["windows-sdk=" + prompt[0]])
             self.assertEqual(args.sdk_version, prompt[1] if option == "2" else None)
-            self.assertEqual(args.name, None if origin == "installed" else "sdk")
+            self.assertEqual(args.name, "sdk")
+            self.assertTrue(args.offline)
+            self.assertIn("最终导出", output.getvalue())
             self.assertEqual(bundles.select_parts(args)[0], ["windows-sdk"])
         with patch("builtins.input", side_effect=["4", "13", "", "0"]), redirect_stdout(io.StringIO()):
             self.assertEqual(commands.export_plan(repo.choose), [])
+
+    @patch("platform.machine", return_value="AMD64")
+    @patch("platform.system", return_value="Windows")
+    def test_installed_sdk_menu_composes_with_msvc_and_keeps_final_confirmation(self, *_):
+        choices = ["4", "13 14", "", "2", "", "", "1", "native", "2"]
+        for confirm in ("0", "1"):
+            with patch("builtins.input", side_effect=[*choices, confirm]), redirect_stdout(io.StringIO()) as output:
+                argv = commands.export_plan(repo.choose)
+            self.assertIn("完整", output.getvalue())
+            self.assertNotIn("缺少可下载", output.getvalue())
+            if confirm == "0":
+                self.assertEqual(argv, [])
+                continue
+            args = repo.parse(argv)
+            self.assertEqual(bundles.select_parts(args), (["windows-sdk", "msvc"], {}))
+            self.assertEqual(args.sdk_source, "installed")
+            self.assertTrue(args.with_source and args.offline)
+            self.assertEqual(args.name, "native")
+
+    @patch("platform.machine", return_value="AMD64")
+    @patch("platform.system", return_value="Windows")
+    def test_nameless_installed_preview_is_read_only_and_only_for_the_sdk(self, *_):
+        command = ["pack", "export", "--components", "windows-sdk", "--sdk-source", "installed"]
+        with patch.object(windows_sdk, "check_installed") as check, \
+                patch.object(windows_sdk, "collect", side_effect=AssertionError("collect")), \
+                patch.object(packages, "create", side_effect=AssertionError("archive")), \
+                redirect_stdout(io.StringIO()) as output:
+            bundles.export(repo.ROOT, {}, repo.parse(command), None)
+        check.assert_called_once_with(None, None, {})
+        self.assertIn("不生成 ZIP", output.getvalue())
+        for flags in (["--with-source"], ["--components", "windows-sdk,msvc"]):
+            with self.assertRaisesRegex(ValueError, "文件名"):
+                bundles.select_parts(repo.parse([*command, *flags]))
 
     @patch("platform.machine", return_value="AMD64")
     @patch("platform.system", return_value="Windows")
@@ -62,11 +105,59 @@ class ExportChoiceTests(unittest.TestCase):
             with self.subTest(flags=flags), self.assertRaises(ValueError):
                 bundles.select_parts(self.args(*flags))
         args = self.args("--scope", "ui", "--include", "windows-sdk", "--sdk-source", "installed", "--online")
-        with patch.object(collect, "urlopen", side_effect=AssertionError("network")), \
+        with tempfile.TemporaryDirectory(dir=repo.WORK) as temp, \
+                patch.object(collect, "urlopen", side_effect=AssertionError("network")), \
                 patch.object(profiles, "resolve", side_effect=AssertionError("other components")), \
-                patch("tools.repository.windows_sdk.check_installed", side_effect=ValueError("许可范围"), create=True), \
-                self.assertRaisesRegex(ValueError, "许可范围"), redirect_stdout(io.StringIO()):
-            bundles.export(repo.ROOT, {}, args, None)
+                patch.object(windows_sdk, "collect", side_effect=collect.MissingResource("缺少文件")) as gather, \
+                redirect_stdout(io.StringIO()):
+            root = Path(temp)
+            (root / ".work/tmp").mkdir(parents=True)
+            (root / "Cargo.lock").write_bytes(b"lock")
+            with self.assertRaisesRegex(collect.MissingResource, "缺少文件"):
+                bundles.export(root, {}, args, None)
+            gather.assert_called_once()
+            self.assertFalse(list((root / ".work/tmp").iterdir()))
+            self.assertFalse((root / "resources/exports").exists())
+
+    @patch("platform.machine", return_value="AMD64")
+    @patch("platform.system", return_value="Windows")
+    def test_installed_sdk_export_is_independent_of_active_profile_and_reusable(self, *_):
+        with tempfile.TemporaryDirectory(dir=repo.WORK) as temp, redirect_stdout(io.StringIO()), \
+                patch.object(collect, "urlopen", side_effect=AssertionError("network")), \
+                patch.object(windows_sdk, "msvc_root", side_effect=AssertionError("host MSVC")), \
+                patch.object(windows_sdk, "_kits_root", side_effect=AssertionError("host Kits")):
+            root = Path(temp)
+            (root / ".work/tmp").mkdir(parents=True)
+            (root / "Cargo.lock").write_bytes(b"lock")
+            kits = root / "本机 Kits"
+            version = "10.0.26100.0"
+            for relative in (*windows_sdk._sdk_files(version), f"Licenses/{version}/sdk_license.rtf",
+                             f"Licenses/{version}/sdk_third_party_notices.rtf"):
+                path = kits / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"MZ" + bytes(58) + (64).to_bytes(4, "little") + b"PE\0\0\x64\x86")
+
+            def export(name, *flags):
+                args = repo.parse(["pack", "export", name, "--components", "windows-sdk", *flags])
+                bundles.export(root, {}, args, None)
+                key = packages.import_pack(root, root / f"resources/exports/{name}.zip")
+                return key, packages.inspect_pack(root, key, verify=True)
+
+            profiles.run(root, repo.parse(["env", "save", "closed", "--set", "windows-sdk=off", "--use"]))
+            flags = ("--sdk-source", "installed", "--sdk-version", version, "--input", f"windows-sdk={kits}")
+            key, original = export("local", *flags, "--online")
+            self.assertEqual(profiles.active(root), "closed")
+            self.assertEqual(original["components"]["windows-sdk"]["source"], "installed")
+            self.assertEqual(original["evidence"]["sources"], {"windows-sdk": "explicit"})
+            profiles.run(root, repo.parse(["env", "save", "portable", "--package", key, "--use"]))
+            (kits / f"bin/{version}/x64/rc.exe").unlink()
+            with self.assertRaisesRegex(ValueError, "rc.exe"):
+                export("broken", *flags, "--online")
+            self.assertFalse((root / "resources/exports/broken.zip").exists())
+            _, reused = export("reuse", "--sdk-source", "current", "--offline")
+            self.assertEqual(reused["components"], original["components"])
+            self.assertEqual(reused["evidence"]["sources"], {"windows-sdk": key})
+            self.assertFalse(reused["evidence"]["package_tested"])
 
     @patch("platform.system", return_value="Darwin")
     def test_apple_materials_require_explicit_selection(self, _):

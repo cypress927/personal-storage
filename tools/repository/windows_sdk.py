@@ -1,4 +1,4 @@
-"""Collect the pinned SDK and bind the chosen Windows x64 SDK and MSVC together."""
+"""Collect a Windows Kit or pinned NuGet SDK and bind the selected x64 tools."""
 import json
 import os
 from pathlib import Path
@@ -6,10 +6,12 @@ import re
 import shutil
 import subprocess
 import tempfile
+import xml.etree.ElementTree as ET
 import zipfile
 
 from . import collect as materials
-from .paths import digest, directory, program_path, validate, windows_keys
+from . import packages, windows_kit
+from .paths import digest, directory, load, program_path, save_json, validate, windows_keys
 
 
 # The NuGet servicing revision is not the version in Include, bin and Lib.
@@ -28,7 +30,8 @@ LINKER = "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER"
 BIN = "bin/Hostx64/x64"
 VC_FILES = [f"{BIN}/{name}.exe" for name in ("cl", "link", "lib", "cvtres")] + [
     "include/vector", "include/vcruntime.h", "lib/x64/libcmt.lib", "lib/x64/vcruntime.lib"]
-KIT_VERSION = re.compile(r"10\.0\.[1-9][0-9]{0,5}\.(0|[1-9][0-9]{0,5})")
+KIT_VERSION = windows_kit.VERSION
+KIT_RECORD = ".installed-sdk.json"
 
 
 def _sdk_files(version):
@@ -66,12 +69,39 @@ def metadata():
     return {"source": "official", "version": VERSION, "nuget": NUGET, "sha256": SHA256}
 
 
+def packaged_sdk(base):
+    """Resolve the staged layout, never the developer shell or a nearby Kit."""
+    marker = load(base / KIT_RECORD)
+    if marker is None:
+        check_layout(base, SDK_FILES, "所选 windows-sdk")
+        return VERSION, "official"
+    version = marker.get("version")
+    if (marker.get("source") != "installed" or not isinstance(version, str)
+            or not KIT_VERSION.fullmatch(version) or (base / "offline").exists()):
+        raise ValueError("windows-sdk 安装版来源或版本标记无效，请重新导入原包")
+    _check_kit(base, version)
+    return version, "installed"
+
+
 def verify_package(base, info):
+    marker = load(base / KIT_RECORD)
+    if marker is not None:
+        if info != marker:
+            raise ValueError("windows-sdk 来源或清单与安装版标记不符")
+        version, _ = packaged_sdk(base)
+        files, actual = windows_kit.inventory(base, version)
+        if marker != actual:
+            raise ValueError("windows-sdk 安装版文件或声明与清单不符，请重新导入")
+        for item in packages._tree(base):
+            name = item.relative_to(base).as_posix()
+            if name != KIT_RECORD and name not in files:
+                raise ValueError(f"windows-sdk 有超出所选版本范围的文件 {name}")
+        return
     # Several servicing releases can use the same Include directory. Never
     # report a version just because the native paths happen to match.
     # Before source was recorded the only possible package was the pinned one.
     if info.get("source", "official") != "official":
-        raise ValueError("不支持此 windows-sdk 来源，请使用已验证的官方原包")
+        raise ValueError("windows-sdk 来源无效或缺少安装版标记，请重新导入")
     if any(info.get(key) != value for key, value in metadata().items() if key != "source"):
         raise ValueError(f"windows-sdk 版本或摘要清单不匹配，请使用 NuGet {NUGET} 的配套原包")
     check_layout(base, SDK_FILES, "所选 windows-sdk")
@@ -95,7 +125,11 @@ def _extract(archive, dest):
 
 def collect(dest, source, offline, *, origin="official", version=None, env=None):
     if origin == "installed":
-        return check_installed(source, version, env)
+        root, files, info = _plan_kit(source, version, env)
+        windows_kit.copy_files(root, dest, files)
+        save_json(dest / KIT_RECORD, info)
+        verify_package(dest, info)
+        return info
     if origin != "official" or version is not None:
         raise ValueError("Windows SDK 来源或版本无效，只有已安装版可指定版本")
     if source is None and offline:
@@ -187,7 +221,7 @@ def _kits(source, version, env):
 
 
 def installed_sdk(source=None, version=None, env=None):
-    """Preview exactly one Kit. Never substitute a lower version on an export."""
+    """Resolve exactly one Kit. Never substitute a lower version on an export."""
     root, version, versions = _kits(source, version, env)
     print(f"已安装 Windows SDK · {root} · 候选版本 " + ("、".join(versions) or "无"), flush=True)
     if version is None:
@@ -196,23 +230,39 @@ def installed_sdk(source=None, version=None, env=None):
         version = versions[0]
     print(f"只读预检 · Include/{version} · Lib/{version}/um/x64 · Lib/{version}/ucrt/x64 · bin/{version}/x64",
           flush=True)
-    files = _sdk_files(version) + [f"Licenses/{version}/{name}" for name in (
-        "sdk_license.rtf", "sdk_third_party_notices.rtf")]
-    check_layout(root, files, f"本机 Windows SDK {version}")
-    for name in files:
-        check_native_file(root / name, "Windows SDK")
-    print(f"许可和声明 · {root / 'Licenses' / version} · sdk_license.rtf、sdk_third_party_notices.rtf",
-          flush=True)
+    _check_kit(root, version)
+    print(f"许可和声明 · {root / 'Licenses' / version} · {'、'.join(windows_kit.NOTICES)}", flush=True)
     return root, version
 
 
+def _check_kit(root, version):
+    files = _sdk_files(version) + [f"Licenses/{version}/{name}" for name in windows_kit.NOTICES]
+    check_layout(root, files, f"本机 Windows SDK {version}")
+    for name in files:
+        check_native_file(root / name, "Windows SDK")
+    # Desktop-only installations need not include UAP. The shared root
+    # SDKManifest.xml can describe a newer version on a multi-Kit machine.
+    platform = directory(root, "Platforms", "UAP", version) / "Platform.xml"
+    if validate(platform, False):
+        try:
+            if platform.stat().st_size > 1024 * 1024 or ET.parse(platform).getroot().get("version") != version:
+                raise ValueError(f"Windows SDK 平台清单与目录版本不一致 {platform}")
+        except ET.ParseError as error:
+            raise ValueError(f"无法读取 Windows SDK 平台清单 {platform}") from error
+
+
+def _plan_kit(source, version, env):
+    root, chosen = installed_sdk(source, version, env)
+    files, info = windows_kit.inventory(root, chosen)
+    print(f"完整复制 SDK {chosen} 的已安装文件及共享材料，保留各架构和许可声明。"
+          f"共 {len(files)} 个文件，{info['bytes']:,} 字节。仅供获授权的设备使用。", flush=True)
+    return root, files, info
+
+
 def check_installed(source, version, env):
-    """Fail before preparing other components, even if downloads are enabled."""
-    _, chosen = installed_sdk(source, version, env)
-    # WIN10SDK.RTM.AUG_2018_en-US §1(a) requires complete copies. §1(c)
-    # permits build use but does not identify a separable x64 subset.
-    raise ValueError(f"无法确认 Windows SDK {chosen} 的许可允许单独复制 x64 子集，已停止导出。"
-                     "可用 --sdk-source official 选择官方原包，或保留本机 SDK 搭配包内 MSVC 构建。")
+    """Exercise the same read-only planning step as a named export."""
+    root, _, info = _plan_kit(source, version, env)
+    return root, info["version"]
 
 
 def system_sdk(env):
@@ -250,15 +300,19 @@ def bind(sdk, env, msvc=None):
     for key in DEVELOPER_DIRS:
         if env.get(key):
             env[key] = env[key].strip('"')
+    # Only the pinned original has a NuGet servicing revision. Installed
+    # copies can have the same directory version without being that release.
+    env.pop("CLOUD_DRIVE_SDK_VERSION", None)
     if sdk is None:
         sdk, version = system_sdk(env)
+        origin = "system"
         sdk_label = "本机 Windows SDK"
-        env.pop("CLOUD_DRIVE_SDK_VERSION", None)
     else:
-        check_layout(sdk, SDK_FILES, "所选 windows-sdk")
-        version = VERSION
-        sdk_label = f"包内 Windows SDK · NuGet {NUGET}"
-        env["CLOUD_DRIVE_SDK_VERSION"] = NUGET
+        version, origin = packaged_sdk(sdk)
+        sdk_label = "包内 Windows SDK · 已安装版"
+        if origin == "official":
+            sdk_label = f"包内 Windows SDK · NuGet {NUGET}"
+            env["CLOUD_DRIVE_SDK_VERSION"] = NUGET
     if msvc is None:
         vc = msvc_root(env)
     else:
@@ -288,14 +342,16 @@ def bind(sdk, env, msvc=None):
 
     # VCINSTALLDIR and a matching architecture keep find-msvc-tools on the
     # developer-shell path instead of discovering another UCRT in the registry.
+    winlibs = paths(sdk / "UnionMetadata" / version, sdk / "References" / version)
     env.update(
         PATH=paths(tools, native, *selected, *inherited), VCINSTALLDIR=str(vc.parents[2]) + "\\",
         CLOUD_DRIVE_MSVC_BIN=str(tools), CLOUD_DRIVE_SDK_BIN=str(native),
+        CLOUD_DRIVE_SDK_SOURCE=origin,
         VCTOOLSINSTALLDIR=str(vc) + "\\", VCTOOLSVERSION=vc.name,
         VSCMD_ARG_TGT_ARCH="x64", VSCMD_ARG_HOST_ARCH="x64",
         INCLUDE=paths(vc / "include", *(inc / name for name in ("ucrt", "um", "shared", "winrt", "cppwinrt"))),
         LIB=paths(vc / "lib/x64", lib / "ucrt/x64", lib / "um/x64"),
-        LIBPATH=paths(vc / "lib/x64", sdk / "UnionMetadata" / version, sdk / "References" / version),
+        WINDOWSLIBPATH=winlibs, LIBPATH=paths(vc / "lib/x64", winlibs),
         WINDOWSSDKDIR=str(sdk) + "\\", WINDOWSSDKVERSION=version + "\\", WINDOWSSDKLIBVERSION=version + "\\",
         WINDOWSSDKBINPATH=str(sdk / "bin") + "\\", WINDOWSSDKVERBINPATH=str(native.parent) + "\\",
         UNIVERSALCRTSDKDIR=str(sdk) + "\\", UCRTVERSION=version,

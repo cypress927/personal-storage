@@ -9,7 +9,8 @@ import unittest
 from unittest.mock import patch
 import zipfile
 
-from tools.repository import packages, windows_msvc as msvc, windows_sdk
+import repo
+from tools.repository import bundles, commands, packages, profiles, windows_msvc as msvc, windows_sdk
 from tools.repository.paths import directory
 
 
@@ -39,8 +40,27 @@ class MsvcCollectionTests(unittest.TestCase):
     def toolset(vc):
         for name in (*windows_sdk.VC_FILES, *msvc.REQUIRED):
             write(vc / name, PE)
+        for name in msvc.HEADERS:
+            if not (vc / "include" / name).exists():
+                write(vc / "include" / name)
         for name in ("clui.dll", "linkui.dll", "cvtresui.dll"):
             write(vc / msvc.BIN / "2052" / name, PE)
+
+    def test_unknown_version_cannot_silently_drop_a_new_dependency(self):
+        other = self.vc.with_name("14.53.99999")
+        self.toolset(other)
+        write(other / "include/vector", b"#include <__msvc_vector_helper.hpp>")
+        write(other / "include/__msvc_vector_helper.hpp")
+        with self.assertRaisesRegex(ValueError, "14.53.99999.*清单.*14.52.37025.*本机.*包"):
+            msvc.collect(self.dest, other, {})
+        self.assertFalse(list(self.dest.iterdir()))
+
+    def test_reviewed_version_requires_the_full_header_list(self):
+        write(self.vc / "include/vector", b"#include <xmemory>")
+        (self.vc / "include/xmemory").unlink()
+        with self.assertRaisesRegex(ValueError, "include/xmemory"):
+            msvc.collect(self.dest, self.vc, {})
+        self.assertFalse(list(self.dest.iterdir()))
 
     def test_local_files_are_absent_from_stage_index_and_zip(self):
         extras = ("include/local-settings.ini", "include/private.h", "include/personal",
@@ -84,6 +104,9 @@ class MsvcCollectionTests(unittest.TestCase):
         self.assertEqual((vc / msvc.BIN / "2052/clui.dll").read_bytes(), PE)
         self.assertEqual((self.dest / "Licenses/2052/ThirdPartyNotices.txt").read_bytes(), b"copyright")
         self.assertEqual((self.dest / "Licenses/2052/Redist.txt").read_bytes(), b"redist")
+        index = {p.relative_to(self.dest).as_posix(): {"size": p.stat().st_size}
+                 for p in self.dest.rglob("*") if p.is_file()}
+        self.assertFalse(msvc.extra_files(index))
         self.assertFalse(list(self.dest.rglob("private")))
         self.assertIn("license-terms/", (self.dest / "MSVC.txt").read_text(encoding="utf-8"))
         self.assertIn(str(self.vc), output.getvalue())
@@ -141,6 +164,89 @@ class MsvcCollectionTests(unittest.TestCase):
             repack = packages.create(self.root, {"msvc": deployed}, metadata, "again")
         with zipfile.ZipFile(original) as first, zipfile.ZipFile(repack) as second:
             self.assertEqual(first.read("contents.json"), second.read("contents.json"))
+
+    def old_package(self, other=0):
+        write(self.root / "Cargo.lock")
+        info = msvc.collect(self.dest, self.vc, {})
+        extra = write(msvc.packaged_root(self.dest) / "include/local-settings.ini", b"private")
+        for i in range(other):
+            write(extra.with_name(f"config-{i}.ini"))
+        metadata = {"target": profiles.target(), "components": {"msvc": info}}
+        original = packages.create(self.root, {"msvc": self.dest}, metadata, "old")
+        key = packages.import_pack(self.root, original)
+        profiles.run(self.root, repo.parse(["env", "save", "old", "--package", key, "--use"]))
+        return key, extra.relative_to(self.dest).as_posix()
+
+    @patch("platform.machine", return_value="AMD64")
+    @patch("platform.system", return_value="Windows")
+    def test_reuse_with_extra_files_requires_informed_consent_before_export(self, *_):
+        key, name = self.old_package()
+        args = repo.parse(["pack", "export", "renew", "--components", "msvc", "--offline"])
+        with patch("builtins.input", side_effect=AssertionError("non-interactive")), \
+                redirect_stdout(io.StringIO()) as output, self.assertRaisesRegex(ValueError, "--reuse-msvc"):
+            bundles.export(self.root, {}, args, None)
+        for message in (key, "原样复用", "清单外 1 个文件", "7 字节", name):
+            self.assertIn(message, output.getvalue())
+        self.assertFalse((self.root / "resources/exports/renew.zip").exists())
+        self.assertEqual(profiles.read(self.root)["sources"]["msvc"], key)
+        packages.inspect_pack(self.root, key, verify=True)
+
+    @patch("platform.machine", return_value="AMD64")
+    @patch("platform.system", return_value="Windows")
+    def test_menu_inspection_cancel_reuse_and_recollection_are_temporary(self, *_):
+        key, name = self.old_package(other=5)
+        original = profiles.read(self.root)
+        index = packages.component_index(self.root, key, "msvc")
+        exports = self.root / "resources/exports"
+
+        def menu(*answers):
+            choices = ["3", "4", "14", "", "1", *answers]
+            with patch("builtins.input", side_effect=choices), redirect_stdout(io.StringIO()) as output:
+                argv = commands.package_plan(self.root, repo.choose)
+            self.assertIn(key, output.getvalue())
+            self.assertIn("清单外 6 个文件，共 27 字节", output.getvalue())
+            self.assertIn("--msvc-extras", output.getvalue())
+            return argv, output.getvalue()
+
+        argv, message = menu("3", "0")
+        self.assertFalse(argv)
+        self.assertIn(name, message)
+        self.assertFalse(menu("1", "cancelled", "1", "0")[0])
+        self.assertEqual(list(exports.iterdir()), [exports / "old.zip"])
+        self.assertFalse((packages.deployment(self.root, key) / "msvc").exists())
+        with redirect_stdout(io.StringIO()) as output:
+            bundles.run(self.root, {}, repo.parse(["pack", "show", key, "--msvc-extras"]), None)
+        self.assertIn(name, output.getvalue())
+
+        argv, message = menu("1", "retained", "1", "1")
+        self.assertLess(message.index("清单外 6"), message.index("确认导出"))
+        self.assertEqual(repo.parse(argv).reuse_msvc, key)
+        with patch.object(windows_sdk, "msvc_root", side_effect=AssertionError("unexpected discovery")):
+            bundles.export(self.root, {}, repo.parse(argv), None)
+        kept = packages.import_pack(self.root, exports / "retained.zip")
+        self.assertEqual(packages.component_index(self.root, kept, "msvc"), index)
+
+        write(self.vc / "include/local-settings.ini", b"private")
+        argv, _ = menu("2", "filtered", "1", "1")
+        self.assertEqual(repo.parse(argv).msvc_source, "installed")
+        with patch.object(windows_sdk, "msvc_root", return_value=self.vc) as discover:
+            bundles.export(self.root, {}, repo.parse(argv), None)
+        discover.assert_called_once()
+        fresh = packages.import_pack(self.root, exports / "filtered.zip")
+        files = packages.component_index(self.root, fresh, "msvc")
+        self.assertNotIn(name, files)
+        self.assertFalse(msvc.extra_files(files))
+        with zipfile.ZipFile(exports / "filtered.zip") as archive:
+            self.assertNotIn("objects/" + hashlib.sha256(b"private").hexdigest(), archive.namelist())
+        self.assertEqual(profiles.read(self.root), original)
+        self.assertEqual(packages.component_index(self.root, key, "msvc"), index)
+        packages.inspect_pack(self.root, key, verify=True)
+
+        # An earlier confirmation cannot authorize another package.
+        args = repo.parse(["pack", "export", "wrong", "--components", "msvc", "--reuse-msvc", fresh])
+        with self.assertRaisesRegex(ValueError, "不一致"):
+            bundles.export(self.root, {}, args, None)
+        self.assertFalse((exports / "wrong.zip").exists())
 
     def test_missing_runtime_wrong_machine_and_inconsistent_locales(self):
         for name in ("vcruntime140.dll", "2052/linkui.dll", "c1xx.dll"):

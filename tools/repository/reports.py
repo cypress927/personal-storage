@@ -35,6 +35,18 @@ def _macos_sdk(root, env):
     return _version(probe(root, env, "xcrun", "--show-sdk-version"))
 
 
+def _windows_sdk(host, origin, nuget):
+    # Re-exporting a component must replace any developer shell's identity.
+    host.pop("sdk_source", None)
+    host.pop("sdk_nuget", None)
+    if origin is None and nuget:
+        origin = "official"
+    if origin in ("installed", "official", "system"):
+        host["sdk_source"] = origin
+    if origin == "official" and nuget:
+        host["sdk_nuget"] = _version(nuget)
+
+
 def host_info(root, env):
     system = platform.system()
     host = {"os": system, "version": _version(platform.release()), "target": profiles.target(),
@@ -42,8 +54,8 @@ def host_info(root, env):
     if system == "Windows":
         # An installed SDK is not necessarily the one selected for a build.
         host["version"] = _version(platform.win32_ver()[1])
-        if env.get("CLOUD_DRIVE_SDK_VERSION"):
-            host["sdk_nuget"] = _version(env["CLOUD_DRIVE_SDK_VERSION"])
+        origin = env.get("CLOUD_DRIVE_SDK_SOURCE") if env.get("CLOUD_DRIVE_SDK_BIN") else None
+        _windows_sdk(host, origin, env.get("CLOUD_DRIVE_SDK_VERSION"))
         for key, var, component in (("sdk", "WindowsSDKVersion", "Windows Kits"),
                                     ("msvc", "VCToolsVersion", "MSVC")):
             match = re.search(component + r"[\\/](?:10[\\/]include[\\/])?([\d.]+)",
@@ -117,7 +129,8 @@ def _source(root, env):
                              and d not in ("__pycache__", "node_modules") and validate(base / d, True))
             for filename in sorted(files):
                 if not filename.startswith(".") and filename.endswith(
-                        (".rs", ".sql", ".js", ".cjs", ".py", ".html", ".css", ".json", ".gz")):
+                        (".rs", ".sql", ".js", ".cjs", ".py", ".html", ".css", ".json", ".gz",
+                         "-LICENSE", "LICENSE.md")):
                     add(base / filename)
     lock = root / "Cargo.lock"
     return {"revision": vcs.revision(root, env), "code": h.hexdigest(),
@@ -143,10 +156,45 @@ def _sources(profile, scope):
     return {part: profile["sources"][part] for part in parts}
 
 
-def latest(root):
+def _execution_scope(scope):
+    return isinstance(scope, str) and (scope == "fetch" or RUN.fullmatch(scope))
+
+
+def scopes(root, *, strict=False):
+    """Keep the last execution available even when one of the two writes failed."""
+    folder = directory(root, ".local", "reports")
+
+    def read(name):
+        try:
+            return load(folder / name, {})
+        except (OSError, ValueError) as exc:
+            if strict:  # Never export a pass from a potentially outdated copy.
+                raise
+            print(f"无法读取 {name}，只显示可恢复的执行记录 · {exc}", file=sys.stderr)
+            return {}
+
+    runs = {scope: item for scope, item in read("scopes.json").items()
+            if _execution_scope(scope) and isinstance(item, dict)
+            and item.get("scope") == scope and "phase" not in item and isinstance(item.get("time", ""), str)}
+    last = read("latest.json")
+    if _execution_scope(last.get("scope")) and "phase" not in last and isinstance(last.get("time", ""), str):
+        scope = last["scope"]
+        if last.get("time", "") >= runs.get(scope, {}).get("time", ""):
+            runs[scope] = last
+    return runs
+
+
+def latest(root, scope=None):
     """A preflight or tracker attempt must not masquerade as the previous build."""
     folder = directory(root, ".local", "reports")
-    result = load(folder / "attempt.json") or load(folder / "latest.json")
+    if scope is None:
+        result = load(folder / "attempt.json") or load(folder / "latest.json")
+    else:
+        runs = scopes(root)
+        if scope not in runs:
+            available = "、".join(sorted(runs)) or "暂无"
+            raise ValueError(f"没有该范围的执行记录，已有范围为 {available}")
+        result = runs[scope]
     if result:
         result.setdefault("audit", {"status": UNKNOWN})
     return result
@@ -154,7 +202,8 @@ def latest(root):
 
 def summary(record):
     status = record.get("status")
-    execution = "命令结果未确认" if status is None else f"命令退出码 {status}" if status else "命令通过"
+    action = "预检" if record.get("phase") == "preflight" else "命令"
+    execution = action + ("结果未确认" if status is None else f"失败（退出码 {status}）" if status else "通过")
     labels = {"passed": "通过", "incomplete": "证据不足", "failed": "失败",
               "pending": "尚未完成", "not_run": "未执行"}
     audit = labels.get(record.get("audit", {}).get("status"), "状态未知")
@@ -189,6 +238,16 @@ def pending_audit(root, run):
     return result
 
 
+def _publish(folder, result):
+    try:
+        save_json(folder / "latest.json", result)
+        if validate(folder / "attempt.json", False):
+            (folder / "attempt.json").unlink()
+    except (OSError, ValueError) as exc:
+        print(f"无法更新最近执行记录，改用最近尝试保存 · {exc}", file=sys.stderr)
+        save_json(folder / "attempt.json", result)
+
+
 def finish_audit(root, run, summary):
     folder = directory(root, ".local", "reports")
     result = pending_audit(root, run)
@@ -200,7 +259,7 @@ def finish_audit(root, run, summary):
     if "phase" in result:
         save_json(folder / "attempt.json", result)
     else:
-        save_json(folder / "latest.json", result)
+        _publish(folder, result)
         runs = load(folder / "scopes.json", {})
         scope = result["scope"]
         if runs.get(scope, {}).get("audit") == pending:
@@ -270,22 +329,21 @@ def operation(root, args, command):
 
 def record(root, args, env, profile, versions, status):
     """Keep the latest result per command. A failed retry supersedes the previous pass."""
+    # A reporting failure cannot turn a completed command into a preflight.
+    args.recorded = True
     try:
         folder = directory(root, ".local", "reports", create=True)
         scope = _scope(args)
-        result = {"time": datetime.now(timezone.utc).isoformat(timespec="seconds"), "scope": scope,
+        result = {"time": datetime.now(timezone.utc).isoformat(), "scope": scope,
                   "status": int(status), "network": _network(args), "audit": getattr(args, "audit", {"status": "not_run"}),
                   **_context(root, env),
                   "tools": _tools(versions), "sources": _sources(profile, scope)}
-        save_json(folder / "latest.json", result)
-        if validate(folder / "attempt.json", False):
-            (folder / "attempt.json").unlink()
-        args.recorded = True
-        runs = load(folder / "scopes.json", {})
+        runs = scopes(root)
+        _publish(folder, result)
         runs[scope] = result
         save_json(folder / "scopes.json", runs)
     except (OSError, ValueError) as exc:
-        print(f"操作结果未变，无法保存验证记录 · {exc}", file=sys.stderr)
+        print(f"操作结果未变，无法完整保存验证记录，旧报告不代表本次结果 · {exc}", file=sys.stderr)
 
 
 def _differences(old, scope, context, profile, versions):
@@ -296,8 +354,12 @@ def _differences(old, scope, context, profile, versions):
             changes.append(label)
     if old["sources"] != _sources(profile, scope):
         changes.append("组件来源")
+    host = old["host"]
+    if "sdk_source" not in host and host.get("sdk_nuget"):
+        # Legacy packages only recorded a servicing revision for the official SDK.
+        host = dict(host, sdk_source="official")
     for key, value in context["host"].items():
-        if old["host"].get(key) != value:
+        if host.get(key) != value:
             changes.append(key)
     if versions is not None:
         for key, value in _tools(versions).items():
@@ -309,19 +371,30 @@ def _differences(old, scope, context, profile, versions):
 def compare(root, profile, versions, env=None):
     """Describe what actually passed, without treating a different action as verified."""
     try:
-        old = load(directory(root, ".local", "reports") / "latest.json")
+        recent = latest(root)
+        prefix = ""
+        if recent and "phase" in recent:
+            prefix = f"最近尝试 {recent['time']} · {summary(recent)} · "
+            runs = scopes(root)
+            old = runs.get(recent["scope"]) or max(runs.values(), key=lambda run: run["time"], default=None)
+        else:
+            old = recent
         if not old:
-            return "未验证 · 尚无本机执行记录"
+            return prefix + "未验证 · 尚无本机执行记录"
         scope = old["scope"]
+        if not _execution_scope(scope):
+            raise ValueError("未知执行范围")
+        option = f'"{scope}"' if " " in scope else scope
+        message = prefix + f"上次执行 {old['time']} · {summary(old)} · env report --scope {option}"
         context = _context(root, env)
         changes = _differences(old, scope, context, profile, versions)
         if changes:
-            return "与上次执行有差异 · " + "、".join(changes) + " · 请重新验证"
+            return message + " · 与上次执行有差异 · " + "、".join(changes) + " · 请重新验证"
         if old["status"]:
-            return f"上次 {scope} 失败 · 请查看 env report，修复后重试"
+            return message + " · 修复后重试"
         if scope == "fetch":
-            return "依赖已获取 · 构建未验证"
-        return f"上次 {scope} 通过 · 仅代表该次执行范围"
+            return message + " · 依赖已获取 · 构建未验证"
+        return message + " · 仅代表该次执行范围"
     except (OSError, ValueError, AttributeError, TypeError, KeyError):
         return "未验证 · 无法比对旧记录，可重新执行构建或测试"
 
@@ -337,9 +410,7 @@ def _export_context(context, profile, components):
         sdk = components.get("windows-sdk", {})
         vc = components.get("msvc", {})
         host.update(sdk=_version(sdk.get("version")), msvc=_version(vc.get("version")))
-        host.pop("sdk_nuget", None)
-        if sdk.get("nuget"):
-            host["sdk_nuget"] = _version(sdk["nuget"])
+        _windows_sdk(host, sdk.get("source"), sdk.get("nuget"))
 
 
 def evidence(root, profile, versions=None, env=None, *, components=None):
@@ -349,7 +420,7 @@ def evidence(root, profile, versions=None, env=None, *, components=None):
         _export_context(context, profile, components)
     runs = {}
     try:
-        previous = load(directory(root, ".local", "reports") / "scopes.json", {})
+        previous = scopes(root, strict=True)
         for scope, old in previous.items():
             if (not RUN.fullmatch(scope)
                     or (components is not None and not _sources(profile, scope).keys() <= components.keys())

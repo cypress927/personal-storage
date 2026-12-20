@@ -17,6 +17,17 @@ TOOL_DIRS = {
 }
 
 
+def script_path(filename):
+    """Keep an explicit short Windows drive while still resolving script links."""
+    path = Path(filename).absolute()
+    resolved = path.resolve()
+    if os.name == "nt":
+        drive = Path(path.anchor)
+        if drive.resolve() / path.relative_to(drive) == resolved:
+            return path
+    return resolved
+
+
 def windows_keys(env):
     """Use the same case-insensitive names as Windows os.environ."""
     for key in list(env):

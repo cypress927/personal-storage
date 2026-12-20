@@ -19,10 +19,10 @@ from urllib.request import urlopen
 
 
 sys.dont_write_bytecode = True
-from tools.repository.paths import TOOL_DIRS, ensure, validate
+from tools.repository.paths import TOOL_DIRS, ensure, script_path, validate
 from tools.repository import assets, bundles, commands, environment, profiles, reports, vcs
 
-ROOT = Path(__file__).resolve().parent
+ROOT = script_path(__file__).parent
 WORK = ROOT / ".work"
 TARGET = WORK / "target"
 DIST = ROOT / "dist"
@@ -126,7 +126,8 @@ def build_environment():
         PYTHONDONTWRITEBYTECODE="1", PYTHONIOENCODING="utf-8", NODE_DISABLE_COMPILE_CACHE="1",
         npm_config_cache=str(cache / "npm"),
     )
-    for key in (*TOOL_DIRS, "CARGO_BUILD_TARGET", "CLOUD_DRIVE_SDK_VERSION", "CLOUD_DRIVE_V8", "CLOUD_DRIVE_PLAYWRIGHT",
+    for key in (*TOOL_DIRS, "CARGO_BUILD_TARGET", "CLOUD_DRIVE_SDK_VERSION", "CLOUD_DRIVE_SDK_SOURCE",
+                "CLOUD_DRIVE_V8", "CLOUD_DRIVE_PLAYWRIGHT",
                 "RUSTY_V8_ARCHIVE", "RUSTY_V8_MIRROR", "RUSTY_V8_SRC_BINDING_PATH",
                 "V8_FROM_SOURCE", "V8_FORCE_DEBUG"):
         env.pop(key, None)

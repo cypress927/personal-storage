@@ -82,13 +82,22 @@ def names(root):
     return sorted(p.stem for p in directory(root, ".local", "profiles").glob("*.json"))
 
 
+def _profile_file(root, name, *, create=False):
+    """Use the saved spelling even on case-insensitive file systems."""
+    check_name(name)
+    path = directory(root, ".local", "profiles", create=create) / (name + ".json")
+    exists = validate(path, False)
+    if exists and name not in names(root):
+        raise ValueError("已存在同名方案，请用 env list 查看并使用原名，修改时加 --replace")
+    return path, exists
+
+
 def read(root, name=None):
     if name is None:
         name = active(root)
     if name == "system":
         return system()
-    check_name(name)
-    path = directory(root, ".local", "profiles") / (name + ".json")
+    path, _ = _profile_file(root, name)
     profile = load(path)
     if profile is None:
         raise ValueError(f"找不到方案 {name}，请执行 env list 或 env reset")
@@ -150,11 +159,7 @@ def pairs(items):
 
 def configure(root, args):
     from . import packages
-    check_name(args.name)
-    path = directory(root, ".local", "profiles", create=True) / (args.name + ".json")
-    exists = validate(path, False)
-    if exists and args.name not in names(root):
-        raise ValueError("已存在同名方案，修改原方案请使用原名和 --replace")
+    path, exists = _profile_file(root, args.name, create=True)
     if args.package:
         key = identify(root, args.package)
         parts = packages.inspect_pack(root, key)["components"]
@@ -230,7 +235,7 @@ def run(root, args):
             print(f"  {key:<12} {profile['sources'][key]}")
     elif action == "report":
         from . import reports
-        record = reports.latest(root)
+        record = reports.latest(root, args.scope)
         if not record:
             print("尚未执行预检、构建或测试")
         else:
@@ -239,14 +244,18 @@ def run(root, args):
                 print(reports.summary(record))
             print(json.dumps(record, indent=2, ensure_ascii=False))
     elif action == "delete":
-        check_name(args.name)
-        if args.name == active(root):
+        path, exists = _profile_file(root, args.name)
+        current = active(root)
+        active_path = path.with_name(current + ".json")
+        if current == args.name or (exists and current != "system" and validate(active_path, False)
+                                    and active_path.samefile(path)):
             raise ValueError("请先用 env reset 或 env use 切换当前方案")
         if not args.yes:
             raise ValueError("删除方案请加 --yes，原包不受影响")
-        path = directory(root, ".local", "profiles") / (args.name + ".json")
-        if validate(path, False):
-            path.unlink()
+        if not exists:
+            print(f"方案 {args.name} 已不存在，资源包保留")
+            return 0
+        path.unlink()
         print(f"已移除方案 {args.name}，资源包保留")
     else:
         if action == "save":

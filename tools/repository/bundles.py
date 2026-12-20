@@ -2,11 +2,13 @@
 import json
 from pathlib import Path
 import shutil
-import tempfile
 import zipfile
 
 from . import assets, collect, environment, packages, profiles, vcs
-from .paths import digest, directory, lock_info, validate
+from .paths import check_lock, digest, directory, lock_info, validate
+
+
+MSVC_PREVIEW = 5
 
 
 def select_parts(args):
@@ -31,7 +33,12 @@ def select_parts(args):
         raise ValueError("--rust-source 需要选中 rust，不能同时指定 --input rust=路径")
     if args.sdk_source != "current" and "windows-sdk" not in wanted:
         raise ValueError("--sdk-source 需要选中 windows-sdk")
-    if not args.name and args.sdk_source != "installed":
+    if (args.msvc_source != "current" or args.reuse_msvc is not None) and "msvc" not in wanted:
+        raise ValueError("--msvc-source 和 --reuse-msvc 需要选中 msvc")
+    if args.reuse_msvc is not None and "msvc" in inputs:
+        raise ValueError("--reuse-msvc 不能同时指定 --input msvc=路径")
+    preview = args.sdk_source == "installed" and wanted == {"windows-sdk"} and not args.with_source
+    if not args.name and not preview:
         raise ValueError("请在 pack export 后填写导出文件名，不含 .zip")
     if args.sdk_version is not None:
         from . import windows_sdk
@@ -75,22 +82,7 @@ def info_revision(metadata, part):
     return metadata["components"][part].get("revision")
 
 
-def export(root, env, args, prepare_runtime):
-    from . import reports
-    parts, inputs = select_parts(args)
-    if args.sdk_source == "installed":
-        # Stop before gathering unrelated tools or requesting network access.
-        from . import windows_sdk
-        windows_sdk.check_installed(inputs.get("windows-sdk"), args.sdk_version, env)
-    profile = environment.choose_profile(root, args)
-    if args.sdk_source != "current":
-        profile["sources"]["windows-sdk"] = "system"
-    if args.rust_source in ("installed", "official"):
-        profile["sources"]["rust"] = "system"
-    print("最终导出 · " + "、".join(parts + (["source"] if args.with_source else [])))
-    environment.offline_mode(env, args.offline)
-    for key in ("CLOUD_DRIVE_V8", "CLOUD_DRIVE_PLAYWRIGHT"):
-        env.pop(key, None)
+def _resolve(root, env, profile, parts, inputs):
     required = [key for key in parts if key not in inputs]
     # Re-exporting an already packaged component needs no host collector.
     for part, dependency in (("cargo", "rust"), ("browser", "playwright"), ("playwright", "node")):
@@ -98,19 +90,78 @@ def export(root, env, args, prepare_runtime):
         if (collecting or (part == "browser" and part in inputs)) and dependency not in inputs and dependency not in required:
             required.append(dependency)
     paths, info = profiles.resolve(root, profile["sources"], required)
-    target = profiles.target()
     environment.bind(root, env, paths, system_rust="rust" in required and "rust" not in paths)
     if any(part in paths for part in profiles.APPLE):
         from . import apple_tools
-        apple_tools.bind(paths, env, target, build=False)
+        apple_tools.bind(paths, env, profiles.target(), build=False)
+    return paths, info
+
+
+def review_msvc(root, key, *, full=False):
+    """Show the same MSVC scope in menu preview, CLI export and pack show."""
+    from . import windows_msvc
+    index = packages.component_index(root, key, "msvc")
+    extras = windows_msvc.extra_files(index)
+    print(f"MSVC 复用范围 · 资源包 {key}")
+    for i, path in enumerate(sorted(extras)):
+        if i == MSVC_PREVIEW and not full:
+            print(f"查看全部清单外相对路径请执行 pack show {key} --msvc-extras")
+            break
+        print(f"  {path} · {extras[path]} 字节")
+    print(f"原样复用将包含清单外 {len(extras)} 个文件，共 {sum(extras.values())} 字节。", flush=True)
+    return extras
+
+
+def _select_msvc(root, args, sources):
+    if args.msvc_source == "installed":
+        sources["msvc"] = "system"
+    key = sources["msvc"]
+    if args.reuse_msvc is not None and profiles.identify(root, args.reuse_msvc) != key:
+        raise ValueError("--reuse-msvc 与方案选定的包不一致，请用 env show 核对 msvc 来源")
+    if key in ("system", "off"):
+        return
+    extras = review_msvc(root, key)
+    if extras and args.reuse_msvc is None:
+        raise ValueError(f"尚未确认带走清单外文件。原样复用请加 --reuse-msvc {key}，"
+                         "仅本次从本机重新采集请加 --msvc-source installed")
+
+
+def export(root, env, args, prepare_runtime):
+    from . import reports
+    parts, inputs = select_parts(args)
+    if not args.name:
+        from . import windows_sdk
+        windows_sdk.check_installed(inputs.get("windows-sdk"), args.sdk_version, env)
+        print("本机 Windows SDK 只读预检通过，不生成 ZIP。导出时请在 pack export 后填写文件名。")
+        return
+    profile = environment.choose_profile(root, args)
+    if "msvc" in parts and "msvc" not in inputs:
+        _select_msvc(root, args, profile["sources"])
+    if args.sdk_source == "official":
+        profile["sources"]["windows-sdk"] = "system"
+    if args.rust_source in ("installed", "official"):
+        profile["sources"]["rust"] = "system"
+    print("最终导出 · " + "、".join(parts + (["source"] if args.with_source else [])))
+    environment.offline_mode(env, args.offline)
+    for key in ("CLOUD_DRIVE_V8", "CLOUD_DRIVE_PLAYWRIGHT"):
+        env.pop(key, None)
+    target = profiles.target()
     metadata = {"target": target, "revision": vcs.revision(root, env), **lock_info(root / "Cargo.lock"),
                 "components": {}}
-    with tempfile.TemporaryDirectory(dir=root / ".work/tmp", prefix="bundle-") as scratch:
+    with packages.staging(root, "bundle", inputs=inputs.values()) as scratch:
         stage = Path(scratch)
         output = {}
         if args.with_source:
             output["source"] = stage / "source"
             metadata["components"]["source"] = vcs.snapshot(root, output["source"], env)
+        if args.sdk_source == "installed":
+            # Resolve the Kit exactly once and fail before preparing other tools
+            # or asking for downloads. A selected package cannot override it.
+            parts.remove("windows-sdk")
+            sdk = output["windows-sdk"] = directory(stage, "windows-sdk", create=True)
+            metadata["components"]["windows-sdk"] = tool(
+                root, env, args, "windows-sdk", sdk, inputs.get("windows-sdk"))
+        paths, info = _resolve(root, env, profile, parts, inputs)
         for part in parts:
             print(f"正在准备 {part}", flush=True)
             source = inputs.get(part)
@@ -156,8 +207,7 @@ def export(root, env, args, prepare_runtime):
         effective = {**profile, "sources": {**profile["sources"], **dict.fromkeys(inputs, "explicit")}}
         for part in profiles.WINDOWS:
             if part in output and part not in paths:
-                # Neither the NuGet SDK nor the extracted MSVC subset has
-                # been exercised by a previous system-toolchain build.
+                # A previous system build cannot certify newly collected tools.
                 effective["sources"][part] = "explicit"
         metadata["evidence"] = reports.evidence(root, effective, versions, env, components=metadata["components"])
         print("正在校验并封装，原包和当前方案保持不变", flush=True)
@@ -165,23 +215,50 @@ def export(root, env, args, prepare_runtime):
     print(f"已导出 {path}\nSHA-256  {digest(path)}\n使用 pack import 导入，原文件可单独保存。")
 
 
-def source_zip(root, key):
+def _portable_profile(root, key, source):
+    meta = packages.inspect_pack(root, key)
+    parts = meta["components"]
+    missing = [part for part in profiles.build_parts() if part not in parts]
+    if missing:
+        raise ValueError("请用 --with-source 重组含全部构建组件的包，缺少 " + "、".join(missing))
+    if meta["target"] != profiles.target() or not validate(source / "repo.py", False):
+        raise ValueError("请选择与本机平台匹配且包含 repo.py 的源码与资源组合包")
+    check_lock(source / "Cargo.lock", parts["cargo"])
+    if "msvc" in parts:
+        review_msvc(root, key)
+    return dict(profiles.from_package(key, parts), name="portable", version=profiles.PROFILE_VERSION)
+
+
+def source_zip(root, key, *, portable=False):
     source = packages.deploy(root, key, "source")
-    output = directory(root, "resources", "exports", create=True) / f"source-from-{key[:16]}.zip"
-    with tempfile.TemporaryDirectory(dir=root / ".work/tmp") as temp:
+    profile = _portable_profile(root, key, source) if portable else None
+    prefix = "portable" if portable else "source"
+    output = directory(root, "resources", "exports", create=True) / f"{prefix}-from-{key[:16]}.zip"
+    with packages.staging(root, "source", inputs=[source]) as temp:
         path = Path(temp) / "source.zip"
         with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-            for item in sorted(source.rglob("*")):
-                if item.is_file():
-                    entry = zipfile.ZipInfo(item.relative_to(source).as_posix())
-                    entry.external_attr = item.stat().st_mode << 16
-                    entry.compress_type = zipfile.ZIP_DEFLATED
-                    with archive.open(entry, "w") as dst, item.open("rb") as src:
-                        shutil.copyfileobj(src, dst)
+            for item in packages._tree(source):
+                name = item.relative_to(source).as_posix()
+                vcs._guard(name)
+                entry = zipfile.ZipInfo(name)
+                entry.external_attr = item.stat().st_mode << 16
+                entry.compress_type = zipfile.ZIP_DEFLATED
+                with archive.open(entry, "w") as dst, item.open("rb") as src:
+                    shutil.copyfileobj(src, dst)
+            if portable:
+                print(f"正在复制完整原包 {key}，只在新目录中启用离线方案 portable", flush=True)
+                archive.writestr(zipfile.ZipInfo(".local/profiles/portable.json"), json.dumps(profile))
+                archive.writestr(zipfile.ZipInfo(".local/settings.json"), json.dumps({"active": "portable"}))
+                entry = zipfile.ZipInfo(f"resources/packages/{key}.zip")
+                with archive.open(entry, "w", force_zip64=True) as dst:
+                    packages.copy_pack(root, key, dst)
         if validate(output, False) and digest(path) != digest(output):
             raise ValueError(f"已存在不同文件，请先移走 {output}")
         path.replace(output)
-    print(f"已取出源码 {output}")
+    if portable:
+        print(f"已另存离线仓库 {output}\nSHA-256  {digest(output)}\n请解压到空目录，再执行 repo.py env show 核对来源。")
+    else:
+        print(f"已取出源码 {output}")
 
 
 def run(root, env, args, prepare_runtime):
@@ -209,6 +286,9 @@ def run(root, env, args, prepare_runtime):
     else:
         key = profiles.identify(root, args.id)
         if op == "show":
+            if args.msvc_extras:
+                review_msvc(root, key, full=True)
+                return 0
             if args.interactive:
                 print(f"资源包 {key}\nsource_runs 只记录来源环境，接收端验证请查看 env report")
             print(json.dumps(packages.inspect_pack(root, key), indent=2, ensure_ascii=False))
@@ -216,7 +296,7 @@ def run(root, env, args, prepare_runtime):
             packages.inspect_pack(root, key, verify=True)
             print("包和文件的摘要校验通过，构建与测试结果请另看 env report")
         elif op == "source":
-            source_zip(root, key)
+            source_zip(root, key, portable=args.portable)
         else:
             if not args.yes:
                 raise ValueError("清理部署或删除原包请加 --yes")

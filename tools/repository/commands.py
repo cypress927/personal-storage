@@ -22,7 +22,8 @@ def add_parsers(actions):
     env = actions.add_parser("env", help="选择、修改环境及查看实测结果")
     sub = env.add_subparsers(dest="operation", required=True)
     sub.add_parser("list", help="列出方案")
-    sub.add_parser("report", help="最近一次构建或测试的实测条件与结果")
+    report = sub.add_parser("report", help="查看最近一次尝试或指定范围的实际执行结果")
+    report.add_argument("--scope", help='查看该范围最近的执行结果，例如 build 或 "test --ui"。省略时显示最近尝试，含预检')
     sub.add_parser("show", help="查看来源").add_argument("name", nargs="?")
     sub.add_parser("use", help="切换方案").add_argument("name")
     sub.add_parser("reset", help="恢复本机模式，保留具名方案和所有包")
@@ -51,12 +52,16 @@ def add_parsers(actions):
                         ("source", "将组合包中的源码单独取出为普通源码 ZIP")):
         item = sub.add_parser(name, help=title)
         item.add_argument("id", help="完整 SHA-256 或至少 8 位的唯一前缀")
+        if name == "show":
+            item.add_argument("--msvc-extras", action="store_true", help="仅查看 MSVC 复用时清单外的全部相对路径和大小")
+        if name == "source":
+            item.add_argument("--portable", action="store_true", help="同时保留完整原包，在解开的新目录中启用离线方案")
         if name in ("purge", "remove"):
             item.add_argument("--yes", action="store_true")
     export = sub.add_parser("export", help="从当前方案收集资源到 resources/exports")
     windows = "windows-sdk" in profiles.native_parts()
     export.add_argument("name", nargs="?" if windows else None, help="导出文件名，不含 .zip" +
-                        ("，只核对 installed 时可以省略" if windows else ""))
+                        ("。仅选本机安装版 Windows SDK 时可省略名称进行只读预检" if windows else ""))
     group = export.add_mutually_exclusive_group()
     group.add_argument("--scope", choices=profiles.SCOPES, default="build", help="构建、含界面回归、含模型和助手")
     group.add_argument("--components", help="按逗号指定组件，可选 " + ", ".join(profiles.available_components()))
@@ -66,12 +71,17 @@ def add_parsers(actions):
         include_help += "。预设不含 Apple 工具，按需添加 --include clt,macos-sdk"
     if windows:
         include_help += "。预设不含 Windows 工具，按需添加 --include windows-sdk,msvc"
-        input_help += "。windows-sdk 默认指向含两份 .nupkg 和 sdk_license.rtf 的目录，installed 时指定 Kits 根目录。msvc 指向 VC/Tools/MSVC/版本号"
+        input_help += ("。windows-sdk 默认指向含两份 .nupkg 和 sdk_license.rtf 的目录，"
+                       "installed 时指定含 Include、Lib 和 bin 的 Kits 根目录。msvc 指向 VC/Tools/MSVC/版本号")
         export.add_argument("--sdk-source", choices=("current", "installed", "official"), default="current",
-                            help="沿用方案，system 使用固定官方原包。installed 只检查本机 Kits，裁剪范围未确认时停止。official 指定固定 NuGet 原包")
-        export.add_argument("--sdk-version", help="仅在检查 installed 时指定安装目录版本，例如 10.0.26100.0")
+                            help="current 沿用方案，system 使用固定官方原包。installed 完整提取本机已安装的 SDK，不下载。official 指定固定 NuGet 原包")
+        export.add_argument("--sdk-version", help="仅用于 installed，指定 SDK 安装目录版本，例如 10.0.26100.0")
+        msvc = export.add_mutually_exclusive_group()
+        msvc.add_argument("--msvc-source", choices=("current", "installed"), default="current",
+                          help="current 沿用方案，installed 仅本次从本机按清单重新采集 MSVC")
+        msvc.add_argument("--reuse-msvc", metavar="ID", help="确认原样复用方案中指定包的 MSVC，包含全部清单外文件")
     else:
-        export.set_defaults(sdk_source="current", sdk_version=None)
+        export.set_defaults(sdk_source="current", sdk_version=None, msvc_source="current", reuse_msvc=None)
     export.add_argument("--include", action="append", help=include_help)
     export.add_argument("--exclude", action="append", help="从导出范围取消指定组件，用英文逗号分隔")
     export.add_argument("--rust-source", choices=("current", "installed", "official"), default="current",
@@ -99,13 +109,22 @@ def select_package(root, choose, part=None):
 
 
 def profile_plan(root, choose):
-    action = pick(choose, "环境与验证", ["show", "use", "save", "edit", "reset", "delete", "report"],
+    action = pick(choose, "环境与验证", ["show", "use", "save", "edit", "reset", "delete", "report", "scope"],
                   ["查看当前方案和每项来源", "选择已保存方案", "创建或复制方案", "修改已有方案",
-                   "恢复本机模式，保留所有方案和资源", "删除一个未使用方案", "查看最近一次实测报告"])
+                   "恢复本机模式，保留所有方案和资源", "删除一个未使用方案", "查看最近一次尝试（含预检）",
+                   "按范围查看最近一次执行结果"])
     if not action:
         return []
     if action in ("show", "report"):
         return ["env", action]
+    if action == "scope":
+        from . import reports
+        scopes = sorted(reports.scopes(root))
+        if not scopes:
+            print("尚无本机执行记录")
+            return []
+        scope = pick(choose, "选择执行范围", scopes)
+        return ["env", "report", "--scope", scope] if scope else []
     if action == "reset":
         return ["env", "reset"] if choose("下次使用本机工具，允许联网补齐依赖。", {"1": "恢复"}) == "1" else []
     if action in ("edit", "use", "delete"):
@@ -168,11 +187,21 @@ def profile_plan(root, choose):
 
 
 def package_plan(root, choose):
-    op = pick(choose, "离线资源包", ["list", "import", "export", "show", "verify", "source", "purge", "remove"],
+    op = pick(choose, "离线资源包", ["list", "import", "export", "show", "verify", "source", "purge", "remove", "portable"],
               ["查看已导入包和导出文件", "导入 ZIP", "导出当前环境或指定组件", "查看来源与验证条件",
-               "校验整包", "单独取出源码 ZIP", "清理部署副本，保留原包", "删除未被引用的原包和部署"])
+               "校验整包", "单独取出源码 ZIP", "清理部署副本，保留原包", "删除未被引用的原包和部署",
+               "把源码和完整原包另存为可直接解开的离线仓库 ZIP"])
     if not op:
         return []
+    if op == "portable":
+        from . import bundles, packages
+        key = select_package(root, choose, "source")
+        if not key:
+            return []
+        if "msvc" in packages.inspect_pack(root, key)["components"]:
+            bundles.review_msvc(root, key)
+        print("将完整保留所选包，含全部附加文件。只在新解开的目录中启用 portable 离线方案。")
+        return ["pack", "source", key, "--portable"] if choose("请只使用可信原包", {"1": "另存仓库"}) == "1" else []
     args = ["pack", op]
     if op == "list":
         return args
@@ -184,7 +213,7 @@ def package_plan(root, choose):
         sha = input("整包 SHA-256，留空仅校验内部一致性 > ").strip()
         return [*args, path] + (["--sha256", sha] if sha else [])
     if op == "export":
-        return export_plan(choose)
+        return export_plan(choose, root)
     else:
         key = select_package(root, choose)
         if not key:
@@ -201,7 +230,7 @@ def package_plan(root, choose):
     return args if choose("确认本次操作？", {"1": "执行"}) == "1" else []
 
 
-def export_plan(choose):
+def export_plan(choose, root=None):
     scope = pick(choose, "先选起点，再按需增减组件", ["build", "ui", "full", "custom"],
                  ["构建与接口测试", "加界面回归", "再加模型和助手", "从空列表选择"])
     if not scope:
@@ -212,8 +241,8 @@ def export_plan(choose):
                     "Playwright 模块", "Chromium 无头浏览器", "人脸模型", "图文模型",
                     "视频解码", "语音工具与模型", "网络助手", "显式提供的测试样本")
     native = {"clt": "本项目使用的 Apple 命令行开发工具，不含 SDK", "macos-sdk": "macOS SDK",
-              "windows-sdk": "Windows SDK x64 · 复用资源包、核对安装版或使用官方原包",
-              "msvc": "MSVC x64 · 从本机提取编译器、链接器、头文件和库，不含 SDK"}
+              "windows-sdk": "Windows SDK · 复用资源包、完整提取本机安装版或使用官方原包",
+              "msvc": "MSVC x64 · 复用资源包或从本机提取编译器、链接器、头文件和库，不含 SDK"}
     descriptions += tuple(native[key] for key in profiles.native_parts())
     for i, (key, label) in enumerate(zip(components, descriptions), 1):
         mark = "选" if key in selected else "  "
@@ -240,28 +269,27 @@ def export_plan(choose):
         print("请先核对微软 SDK 许可 https://aka.ms/WinSDKLicenseURL 。仅供获授权设备使用。")
         sdk = pick(choose, "Windows SDK 来源", ["current", "installed", "official"],
                    ["沿用方案，已选包直接复用，system 使用固定官方原包",
-                    "核对本机已安装的 Kits，裁剪许可尚未确认，会停止导出",
+                    "完整提取本机已安装的 SDK，不下载",
                     "指定固定官方原包，使用本地目录或按联网策略获取"])
         if not sdk:
             return []
         args.extend(["--sdk-source", sdk])
         if sdk != "current":
-            hint = ("已安装的 Kits 根目录，留空查找本机" if sdk == "installed" else
+            hint = ("含 Include、Lib 和 bin 的 Kits 根目录，留空查找本机" if sdk == "installed" else
                     "含两份 .nupkg 和 sdk_license.rtf 的目录，留空按联网策略获取")
             folder = input(hint + " > ").strip().strip('"')
             if folder:
                 args.extend(["--input", "windows-sdk=" + folder])
         if sdk == "installed":
-            version = input("SDK 目录版本，留空采用当前选择或最高版本 > ").strip()
+            print("将复制所选 SDK 的全部已安装架构、共享文件及许可声明。仓库仍只构建 Windows x64。")
+            default = "目录内最高版本" if folder else "开发者终端指定的版本，否则取最高版本"
+            version = input(f"SDK 目录版本，留空采用{default} > ").strip()
             if version:
                 args.extend(["--sdk-version", version])
-            # No other material, filename or network choice is needed to
-            # inspect a local SDK whose export scope cannot be established.
-            print("仅核对已安装的 SDK，不导出文件 ·", *args[2:])
-            return ["pack", "export", *args, "--offline"]
     if "msvc" in selected:
+        from . import windows_msvc
         print("请先核对本机 Visual Studio 许可和目标设备的使用授权，勿公开分发 MSVC 工具。")
-        print("本机来源只提取已安装的 x64 工具组，不下载或运行安装程序。")
+        print(f"本机采集清单适用于 x64 工具组 {windows_msvc.REVIEWED_VERSION}，不下载或运行安装程序。")
     inputs = set()
     others = [part for part in parts if part != "windows-sdk"]
     if others:
@@ -276,6 +304,19 @@ def export_plan(choose):
             if path:
                 args.extend(["--input", f"{key}={path}"])
                 inputs.add(key)
+    if root is not None and "msvc" in selected and "msvc" not in inputs:
+        from . import bundles
+        key = profiles.read(root)["sources"]["msvc"]
+        if key not in ("system", "off"):
+            extras = bundles.review_msvc(root, key)
+            options = {"1": "原样复用，包括全部清单外文件", "2": "仅本次从本机按清单重新采集"}
+            if len(extras) > bundles.MSVC_PREVIEW:
+                options["3"] = "查看全部清单外相对路径和大小"
+            while (mode := choose("本次 MSVC 来源", options)) == "3":
+                bundles.review_msvc(root, key, full=True)
+            if mode == "0":
+                return []
+            args.extend(["--reuse-msvc", key] if mode == "1" else ["--msvc-source", "installed"])
     rust = None
     if "rust" in selected and "rust" not in inputs:
         rust = pick(choose, "Rust 将在仓库内直接运行，接收方无需预装",
@@ -293,7 +334,7 @@ def export_plan(choose):
         return []
     if source == "2":
         args.append("--with-source")
-    if selected == {"msvc"}:
+    if selected == {"msvc"} or (sdk == "installed" and selected.issubset(profiles.WINDOWS)):
         args.append("--offline")
     elif rust == "official":
         policy = choose("完整发行包需要联网，离线方案仍禁止下载。", {"1": "允许联网获取"})

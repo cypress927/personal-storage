@@ -1,13 +1,14 @@
-"""The installed Kits preview must never download, export or switch sources."""
+"""An installed SDK travels intact without downloads or host discovery."""
 from contextlib import redirect_stdout
 import hashlib
 import io
+import json
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from tools.repository import collect, windows_sdk as sdk
+from tools.repository import collect, packages, profiles, windows_sdk as sdk
 from tools.repository.paths import directory
 
 
@@ -51,13 +52,96 @@ class InstalledSdkTests(unittest.TestCase):
         env = {"WINDOWSSDKDIR": str(self.kits), "WINDOWSSDKVERSION": OLD + "\\"}
         self.assertEqual(sdk.installed_sdk(env=env), (self.kits, OLD))
 
-    def test_unknown_copy_scope_is_a_hard_stop_even_when_online(self):
+    def test_complete_selected_kit_survives_source_removal_and_repair(self):
+        shared = ("SDKManifest.xml", "DesignTime/CommonConfiguration/test.props",
+                  "bin/10.0.14393.0/x86/GenXBF.dll", "bin/10.0.17134.0/x64/genxbf.dll",
+                  "Redist/D3D/x86/tool.dll",
+                  "Catalogs/test.cat", "Remote/x64/工具.cab", "UnionMetadata/Facade/Windows.winmd")
+        for path in shared:
+            write(self.kits / path, b"shared")
+        for version in (OLD, NEW):
+            for name in ("Include/{}/winrt/optional.h", "Lib/{}/um/arm64/test.lib", "bin/{}/x86/help.txt",
+                         "References/{}/test.xml", "Source/{}/ucrt/test.c", "Extension SDKs/WindowsDesktop/{}/test"):
+                write(self.kits / name.format(version), version.encode())
+        write(self.kits / "personal.txt", b"private")
+        write(self.kits / "Include/private/notes.txt", b"private")
+        write(self.kits / "unrelated/secret.txt", b"private")
         with patch.object(collect, "_archive", side_effect=AssertionError("download")):
-            for offline in (False, True):
-                with self.assertRaisesRegex(ValueError, "许可") as error:
-                    sdk.collect(self.dest, self.kits, offline, origin="installed", version=OLD)
-                self.assertNotIsInstance(error.exception, collect.MissingResource)
-                self.assertIn(OLD, str(error.exception))
+            info = sdk.collect(self.dest, self.kits, False, origin="installed", version=OLD)
+        self.assertEqual((info["source"], info["version"]), ("installed", OLD))
+        self.assertNotIn("nuget", info)
+        self.assertEqual(sdk.packaged_sdk(self.dest), (OLD, "installed"))
+        expected = {p.relative_to(self.kits).as_posix(): p.read_bytes()
+                    for p in self.kits.rglob("*") if p.is_file() and
+                    (OLD in p.parts or p.relative_to(self.kits).as_posix() in shared)}
+        self.assertEqual(len(expected), info["files"])
+        actual = {p.relative_to(self.dest).as_posix(): p.read_bytes() for p in self.dest.rglob("*")
+                  if p.is_file() and p.name != ".installed-sdk.json"}
+        self.assertEqual(expected, actual)
+        meta = {"target": profiles.target(), "components": {"windows-sdk": info}}
+        archive = packages.create(self.root, {"windows-sdk": self.dest}, meta, "local")
+        receiver = self.root / "离线 副本"
+        receiver.mkdir()
+        key = packages.import_pack(receiver, archive)
+        for p in self.kits.rglob("*"):
+            if p.is_file():
+                p.unlink()
+        with patch.object(sdk, "_kits_root", side_effect=AssertionError("discovery")):
+            deployed = packages.deploy(receiver, key, "windows-sdk")
+            sdk.verify_package(deployed, info)
+            dll = deployed / f"bin/{OLD}/x64/rcdll.dll"
+            dll.unlink()
+            with self.assertRaisesRegex(ValueError, "rcdll.dll"):
+                sdk.verify_package(deployed, info)
+            packages.deploy(receiver, key, "windows-sdk")
+            self.assertEqual(dll.read_bytes(), PE)
+            sdk.verify_package(deployed, info)
+
+    def test_identity_not_inferred_from_host_or_untrusted_metadata(self):
+        info = sdk.collect(self.dest, self.kits, True, origin="installed")
+        for edit in ({"version": OLD}, {"source": "official"}, {"nuget": sdk.NUGET}, {"files": 1}):
+            with self.subTest(edit=edit), self.assertRaises(ValueError):
+                sdk.verify_package(self.dest, dict(info, **edit))
+        marker = self.dest / ".installed-sdk.json"
+        marker.write_text(json.dumps(dict(info, version="../" + NEW)))
+        with self.assertRaises(ValueError):
+            sdk.packaged_sdk(self.dest)
+        marker.unlink()
+        with self.assertRaises(ValueError):
+            sdk.verify_package(self.dest, info)
+
+    def test_packaged_kit_checks_scope_and_notice_contents(self):
+        info = sdk.collect(self.dest, self.kits, True, origin="installed")
+        extra = self.dest / "Include" / OLD / "other.h"
+        write(extra, b"other")
+        with self.assertRaisesRegex(ValueError, "范围"):
+            sdk.verify_package(self.dest, info)
+        extra.unlink()
+        write(self.dest / "Licenses" / NEW / "sdk_license.rtf", b"other")
+        with self.assertRaisesRegex(ValueError, "声明"):
+            sdk.verify_package(self.dest, info)
+
+    def test_platform_must_match_selected_version_and_hidden_material_stops_copy(self):
+        platform = self.kits / "Platforms/UAP" / NEW / "Platform.xml"
+        write(platform, f'<ApplicationPlatform version="{OLD}" />'.encode())
+        with self.assertRaisesRegex(ValueError, "版本不一致"):
+            sdk.collect(self.dest, self.kits, True, origin="installed")
+        write(platform, f'<ApplicationPlatform version="{NEW}" />'.encode())
+        write(self.kits / "Include" / NEW / ".private", b"secret")
+        with self.assertRaisesRegex(ValueError, "隐藏"):
+            sdk.collect(self.dest, self.kits, True, origin="installed")
+        self.assertFalse(list(self.dest.iterdir()))
+
+    def test_unrelated_version_and_reparse_point_inside_shared_material(self):
+        write(self.kits / "DesignTime/ok", b"ok")
+        try:
+            (self.kits / "DesignTime/extra").symlink_to(self.root, target_is_directory=True)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) == 1314:
+                self.skipTest("此 Windows 账号无创建符号链接权限")
+            raise
+        with self.assertRaisesRegex(ValueError, "链接"):
+            sdk.collect(self.dest, self.kits, True, origin="installed")
         self.assertFalse(list(self.dest.iterdir()))
 
     def test_incomplete_chosen_or_latest_kit_does_not_select_another(self):
