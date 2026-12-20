@@ -14,7 +14,12 @@ from urllib.request import build_opener, HTTPRedirectHandler
 from zipfile import BadZipFile, ZipFile
 
 sys.dont_write_bytecode = True
-from rclone import ROOT, digest, regular, verify
+if __package__:
+    from .rclone import ROOT, digest, regular, verify
+    from .repository.environment import speech_cmake
+else:
+    from rclone import ROOT, digest, regular, verify
+    from repository.environment import speech_cmake
 
 
 VERSION = "8.1.3-2"
@@ -71,9 +76,8 @@ def fetch(target, url, expected, local):
 
 
 def compile_speech(staged, exe, args):
-    cmake = shutil.which("cmake")
-    if not cmake:
-        raise ValueError("构建 whisper-cli 需要本机 CMake 和 C++ 编译器，详见 docs/视频分析工具.md")
+    cmake = speech_cmake(os.environ)
+    print(f"构建语音工具 · CMake · {cmake}", flush=True)
     archive = staged / "whisper.tar.gz"
     fetch(archive, SOURCE_URL, SOURCE_SHA, args.from_archive)
     fetch(staged / "ggml-base.bin", MODEL_URL, MODEL_SHA, args.from_model)

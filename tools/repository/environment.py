@@ -48,6 +48,25 @@ def binary(folder, name):
     return str(path)
 
 
+def speech_cmake(env):
+    """Use the same CMake discovery for preparation and standalone whisper builds."""
+    try:
+        return program_path(env, "cmake")
+    except FileNotFoundError:
+        pass
+    if profiles.native_parts() == profiles.WINDOWS:
+        from . import windows_msvc, windows_sdk
+        vs = windows_msvc.installation_root(windows_sdk.msvc_root(env))
+        if vs:
+            folder = directory(vs, "Common7", "IDE", "CommonExtensions", "Microsoft", "CMake", "CMake", "bin")
+            exe = folder / "cmake.exe"
+            if validate(exe, False) and os.access(exe, os.X_OK):
+                return str(exe)
+        raise ValueError("未找到 CMake。请在 Visual Studio Installer 中检查「用于 Windows 的 C++ CMake 工具」，"
+                         "或将 CMake 加入 PATH 后重新启动仓库工具")
+    raise ValueError("构建语音工具需要 CMake 和 C++ 编译器，请安装 CMake 并确认可从 PATH 运行")
+
+
 def _system_rust(env, toolchain):
     """Discover the user's tools only when this operation needs system Rust."""
     rustup = Path(env.get("RUSTUP_HOME") or Path.home() / ".rustup")

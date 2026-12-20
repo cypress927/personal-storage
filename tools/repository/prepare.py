@@ -136,8 +136,8 @@ def _preflight(root, env, target, offline, prepare_runtime):
             if not sources[part]:
                 if offline:
                     raise ValueError(f"缺少通过校验的 {part}，请检查 .work/media/{assets.folder(part)}/")
-                if part == "speech" and not shutil.which("cmake", path=env.get("PATH", "")):
-                    raise ValueError("构建语音工具需要 CMake 和 C++ 编译器，请先安装 CMake")
+                if part == "speech":
+                    print(f"语音工具预检 · CMake · {environment.speech_cmake(env)}", flush=True)
 
     if profiles.native_parts() == profiles.WINDOWS:
         from . import windows_msvc, windows_sdk

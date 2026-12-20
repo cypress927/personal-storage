@@ -2,12 +2,14 @@
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from tools.repository import assets, collect, environment, prepare, profiles, windows_sdk
+from tools import media
+from tools.repository import assets, collect, environment, prepare, profiles, windows_msvc, windows_sdk
 from tools.repository.paths import directory
 
 
@@ -59,6 +61,61 @@ class PreparationTests(unittest.TestCase):
         self.assertFalse(list(self.stage.iterdir()))
         self.net.assert_not_called()
         capture.assert_not_called()
+
+    def visual_studio_cmake(self):
+        self.mock(profiles, "target", return_value="x86_64-pc-windows-msvc")
+        vs = self.root / "Microsoft Visual Studio/18/Community"
+        vc = vs / "VC/Tools/MSVC/14.52.37025"
+        for name in windows_sdk.VC_FILES:
+            write(vc / name, "MSVC")
+        write(vs / "VC/Auxiliary/Build/Microsoft.VCToolsVersion.default.txt", vc.name)
+        cmake = vs / "Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin/cmake.exe"
+        write(cmake, "CMake")
+        cmake.chmod(0o755)
+        return vs, vc, cmake
+
+    def test_windows_preflight_finds_visual_studio_cmake_outside_path(self):
+        vs, _, cmake = self.visual_studio_cmake()
+        self.env["PROGRAMFILES(X86)"] = str(self.root)
+        write(self.root / "Microsoft Visual Studio/Installer/vswhere.exe", "vswhere")
+        self.mock(windows_sdk.subprocess, "run", return_value=Mock(returncode=0, stdout=str(vs).encode()))
+        target = profiles.target()
+        self.mock(environment, "required_tools", return_value={"target": target, "rustc": "release: 1.100.1"})
+        self.mock(collect, "_run", return_value="24.22.3 win32 x64")
+        self.mock(assets, "local_source", return_value=None)
+        self.mock(windows_sdk, "installed_sdk", return_value=(self.root / "Kit", "10.0.26100.0"))
+        self.mock(windows_msvc, "_plan")
+        before = self.env.copy()
+        prepare._preflight(self.root, self.env, target, False, self.runtime)
+        self.assertEqual(self.env, before)
+        self.assertEqual(Path(environment.speech_cmake(self.env)), cmake)
+        cmake.unlink()
+        with self.assertRaisesRegex(ValueError, "用于 Windows 的 C\\+\\+ CMake 工具"):
+            prepare._preflight(self.root, self.env, target, False, self.runtime)
+        # An already verified helper needs no build tools.
+        with patch.object(assets, "local_source", return_value=self.root):
+            prepare._preflight(self.root, self.env, target, False, self.runtime)
+
+    def test_speech_configure_and_build_use_absolute_cmake_from_selected_vs(self):
+        _, vc, cmake = self.visual_studio_cmake()
+        self.env["VCTOOLSINSTALLDIR"] = str(vc)
+        self.mock(media, "fetch")
+        self.mock(media.tarfile, "open")
+        run = self.mock(media.subprocess, "run")
+        write(self.stage / "build/bin/Release/whisper-cli.exe", "built")
+        with patch.dict(os.environ, self.env):
+            media.compile_speech(self.stage, Path("whisper-cli.exe"), Mock())
+        self.assertEqual([call.args[0][:2] for call in run.call_args_list],
+                         [[str(cmake), "-S"], [str(cmake), "--build"]])
+
+    def test_cmake_on_path_wins_without_querying_visual_studio(self):
+        self.mock(profiles, "target", return_value="x86_64-pc-windows-msvc")
+        self.mock(windows_sdk, "msvc_root", side_effect=AssertionError("unexpected VS probe"))
+        cmake = self.root / "bin" / ("cmake.exe" if os.name == "nt" else "cmake")
+        write(cmake, "CMake")
+        cmake.chmod(0o755)
+        self.env["PATH"] = str(cmake.parent)
+        self.assertEqual(environment.speech_cmake(self.env), str(cmake))
 
     def test_install_exact_playwright_in_scratch_without_global_or_project_settings(self):
         node = self.stage / "node"

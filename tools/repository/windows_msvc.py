@@ -125,17 +125,25 @@ def verify_package(base, info):
     return vc
 
 
+def installation_root(vc):
+    """Only a standard VC/Tools/MSVC/<version> layout identifies a VS instance."""
+    if not vc.is_absolute() or tuple(p.lower() for p in vc.parts[-4:-1]) != ("vc", "tools", "msvc"):
+        return None
+    vs = vc.parents[3]
+    if vs == Path(vs.anchor) or not validate(vs, True):
+        return None
+    directory(vs, *vc.parts[-4:-1])
+    return vs
+
+
 def _notices(vc, discover):
     for name in TOOLSET_NOTICES:
         if validate(vc / name, False):
             yield vc / name, Path("Licenses") / name
-    # Only VS Installer discovery authorizes looking outside the toolset.
-    if not discover or tuple(p.lower() for p in vc.parts[-4:-1]) != ("vc", "tools", "msvc"):
+    # Only VS Installer discovery authorizes collecting notices outside the toolset.
+    vs = installation_root(vc) if discover else None
+    if not vs:
         return
-    vs = vc.parents[3]
-    if vs == Path(vs.anchor) or not validate(vs, True):
-        return
-    directory(vs, *vc.parts[-4:-1])
     licenses = directory(vs, "Licenses")
     if licenses.exists():
         for locale in licenses.iterdir():
