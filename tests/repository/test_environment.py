@@ -68,7 +68,7 @@ class EnvironmentTests(unittest.TestCase):
         self.action("save", "portable", "--package", key)
         path = self.root / ".local/profiles/portable.json"
         old = json.loads(path.read_text(encoding="utf-8"))
-        for k in ("clt", "macos-sdk"):
+        for k in profiles.NATIVE:
             old["sources"].pop(k, None)
         path.write_text(json.dumps(old), encoding="utf-8")
         profile = profiles.read(self.root, "portable")
@@ -101,9 +101,10 @@ class EnvironmentTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "不兼容"):
             profiles.resolve(self.root, profiles.read(self.root)["sources"], ["macos-sdk"])
 
+    @patch("platform.machine", return_value="AMD64")
     @patch("platform.system", return_value="Windows")
-    def test_non_apple_targets_never_resolve_apple_parts(self, _):
-        self.assertEqual(profiles.build_parts(), profiles.BUILD)
+    def test_non_apple_targets_never_resolve_apple_parts(self, *_):
+        self.assertEqual(profiles.build_parts(), profiles.BUILD + ("windows-sdk", "msvc"))
         with self.assertRaisesRegex(ValueError, "macOS"):
             self.action("save", "win", "--set", "macos-sdk=system")
         with self.assertRaisesRegex(ValueError, "macOS"):

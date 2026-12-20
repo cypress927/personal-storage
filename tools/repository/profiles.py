@@ -8,16 +8,20 @@ BUILD = ("rust", "cargo", "v8")
 UI = ("node", "playwright", "browser")
 MEDIA = ("faces", "clip", "ffmpeg", "speech", "rclone")
 APPLE = ("clt", "macos-sdk")
+WINDOWS = ("windows-sdk", "msvc")
+NATIVE = APPLE + WINDOWS
 BASE_COMPONENTS = BUILD + UI + MEDIA + ("fixtures",)
-COMPONENTS = BASE_COMPONENTS + APPLE
+COMPONENTS = BASE_COMPONENTS + NATIVE
 REAL = {"media": ("ffmpeg", "faces", "clip"), "vision": ("fixtures", "ffmpeg", "faces", "clip"),
         "webdav": ("rclone",), "all": ("fixtures", "ffmpeg", "faces", "clip", "rclone")}
 SCOPES = {"build": BUILD, "ui": BUILD + UI, "full": BUILD + UI + MEDIA}
 POLICIES = {"offline": "只用本地资源", "ask": "缺少时询问", "allow": "可联网补齐"}
-PLATFORM_SPECIFIC = {"rust", "v8", "node", "browser", "ffmpeg", "speech", "rclone", *APPLE}
+PLATFORM_SPECIFIC = {"rust", "v8", "node", "browser", "ffmpeg", "speech", "rclone", *NATIVE}
 
 
 def native_parts():
+    if target() == "x86_64-pc-windows-msvc":
+        return WINDOWS
     return APPLE if platform.system() == "Darwin" else ()
 
 
@@ -31,8 +35,10 @@ def available_components():
 
 
 def check_platform(parts):
-    if not native_parts() and set(APPLE).intersection(parts):
+    if native_parts() != APPLE and set(APPLE).intersection(parts):
         raise ValueError("clt 和 macos-sdk 仅可在 macOS 上选用")
+    if native_parts() != WINDOWS and set(WINDOWS).intersection(parts):
+        raise ValueError("windows-sdk 和 msvc 仅可在 Windows x64 MSVC 上选用")
 
 
 def target():
@@ -56,7 +62,7 @@ def system():
 def from_package(key, parts):
     """Packages without native tools retain their original system dependency."""
     check_platform(parts)
-    sources = {part: "system" if part in APPLE else "off" for part in COMPONENTS}
+    sources = {part: "system" if part in NATIVE else "off" for part in COMPONENTS}
     for part in COMPONENTS:
         if part in parts:
             sources[part] = key
@@ -86,8 +92,11 @@ def read(root, name=None):
     if profile is None:
         raise ValueError(f"找不到方案 {name}，请执行 env list 或 env reset")
     sources = profile.get("sources")
-    if isinstance(sources, dict) and set(sources) == set(BASE_COMPONENTS):
-        sources.update(dict.fromkeys(APPLE, "system"))
+    # Only migrate known layouts. Never replace a lost explicit choice in a
+    # damaged profile with a silent fallback to host tools.
+    legacy = (set(BASE_COMPONENTS), set(BASE_COMPONENTS + APPLE), set(COMPONENTS) - {"msvc"})
+    if isinstance(sources, dict) and set(sources) in legacy:
+        sources.update(dict.fromkeys(set(NATIVE).difference(sources), "system"))
     if (profile.get("name") != name or profile.get("network") not in tuple(POLICIES)
             or not isinstance(sources, dict) or set(sources) != set(COMPONENTS)
             or not all(isinstance(i, str) and re.fullmatch(r"system|off|[0-9a-f]{64}", i)
@@ -187,6 +196,12 @@ def resolve(root, sources, components):
                     raise ValueError("Cargo.lock 已变化，请更换依赖包或明确改用 cargo=system")
                 details[part] = info
             paths.update(packages.deploy_many(root, key, parts))
+            if "windows-sdk" in parts:
+                from . import windows_sdk
+                windows_sdk.verify_package(paths["windows-sdk"], details["windows-sdk"])
+            if "msvc" in parts:
+                from . import windows_msvc
+                windows_msvc.verify_package(paths["msvc"], details["msvc"])
         except (ValueError, OSError) as error:
             raise ValueError(f"资源包 {key[:12]} 无法提供 {', '.join(parts)}，{error}。可重新导入或切换方案") from error
     return paths, details

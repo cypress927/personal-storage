@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import stat
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -158,11 +159,15 @@ class PackageTests(unittest.TestCase):
         packages.deploy(self.root, digest, "v8")
         self.assertEqual(dest.read_bytes(), payload)
 
-    @unittest.skipIf(os.name == "nt", "Creating symlinks requires special Windows privileges")
     def test_protected_paths(self):
         secret = self.root / "secret"
         secret.write_bytes(b"never touch")
-        (self.parts["rust"] / "evil").symlink_to(secret)
+        try:
+            (self.parts["rust"] / "evil").symlink_to(secret)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) == 1314:
+                self.skipTest("此 Windows 账号无创建符号链接权限")
+            raise
         with self.assertRaises(ValueError):
             self.export()
         digest = packages.import_pack(self.root, self.path)
@@ -174,8 +179,76 @@ class PackageTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             packages.deploy(self.root, digest, "rust")
         self.assertEqual(secret.read_bytes(), b"never touch")
-        (self.root / ".work" / "environments").rename(self.root / "outside")
-        (self.root / ".work" / "environments").symlink_to(self.root / "outside", target_is_directory=True)
+        other = self.root / "other"
+        (other / ".work").mkdir(parents=True)
+        (other / ".work/environments").symlink_to(self.root / ".work/environments", target_is_directory=True)
         with self.assertRaises(ValueError):
-            packages.purge(self.root, digest)
+            packages.purge(other, digest)
         self.assertEqual(secret.read_bytes(), b"never touch")
+
+    @unittest.skipUnless(os.name == "nt", "Windows 目录联接")
+    def test_junction_cannot_redirect_deployment_or_purge(self):
+        digest = packages.import_pack(self.root, self.path)
+        # Deploy outside the checkout from the start. Moving a just-written
+        # directory can fail while a Windows indexer still holds a handle.
+        other = self.root / "other"
+        other.mkdir()
+        packages.import_pack(other, self.path)
+        rust = packages.deploy(other, digest, "rust")
+        base = self.root / ".work/environments"
+        cmd = Path(os.environ["SystemRoot"]) / "System32/cmd.exe"
+        subprocess.run([cmd, "/d", "/c", "mklink", "/j", r".work\environments", r"other\.work\environments"],
+                       cwd=self.root, capture_output=True, check=True)
+        self.assertTrue(base.samefile(other / ".work/environments"))
+        with self.assertRaisesRegex(ValueError, "重解析点"):
+            packages.purge(self.root, digest)
+        with self.assertRaisesRegex(ValueError, "重解析点"):
+            packages.deploy(self.root, digest, "rust")
+        self.assertEqual((rust / "compiler").read_bytes(), b"rust")
+
+    @unittest.skipUnless(os.name == "nt", "Windows 短部署路径")
+    def test_short_paths_still_check_full_ownership_and_purge_legacy_deployments(self):
+        key = packages.import_pack(self.root, self.path)
+        deployed = packages.deploy(self.root, key, "rust")
+        prefix = deployed.parent.name
+        self.assertLess(len(prefix), len(key))
+        conflict = prefix + ("0" if key[-1] != "0" else "1") * (len(key) - len(prefix))
+        with self.assertRaisesRegex(ValueError, "归属"):
+            packages.deployment(self.root, conflict, create=True)
+        with self.assertRaisesRegex(ValueError, "归属"):
+            packages.purge(self.root, conflict)
+        self.assertEqual((deployed / "compiler").read_bytes(), b"rust")
+        old = self.root / ".work/environments" / key
+        old.mkdir()
+        packages.purge(self.root, key)
+        self.assertFalse(old.exists() or deployed.exists())
+
+    @unittest.skipUnless(os.name == "nt", "Windows 文件占用和只读属性")
+    def test_busy_deployment_can_be_retried_and_read_only_files_purged(self):
+        digest = packages.import_pack(self.root, self.path)
+        binary = packages.deploy(self.root, digest, "rust") / "compiler"
+        binary.write_bytes(b"bad")
+        with binary.open("rb"), self.assertRaises(PermissionError):
+            packages.deploy(self.root, digest, "rust")
+        self.assertEqual(binary.read_bytes(), b"bad")
+        packages.deploy(self.root, digest, "rust")
+        self.assertEqual(binary.read_bytes(), b"rust")
+        binary.chmod(stat.S_IREAD)
+        packages.purge(self.root, digest)
+        self.assertFalse(binary.exists())
+        self.assertEqual(packages.inspect_pack(self.root, digest, verify=True), self.details)
+
+    def test_never_clear_read_only_flag_on_an_external_hard_link(self):
+        digest = packages.import_pack(self.root, self.path)
+        binary = packages.deploy(self.root, digest, "rust") / "compiler"
+        external = self.root / "external"
+        external.write_bytes(b"private")
+        binary.unlink()
+        os.link(external, binary)
+        external.chmod(stat.S_IREAD)
+        with self.assertRaisesRegex(ValueError, "硬链接"):
+            packages.deploy(self.root, digest, "rust")
+        with self.assertRaisesRegex(ValueError, "硬链接"):
+            packages.purge(self.root, digest)
+        self.assertEqual(external.read_bytes(), b"private")
+        self.assertFalse(external.stat().st_mode & stat.S_IWRITE)

@@ -10,14 +10,13 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import stat
 import tempfile
 import unicodedata
 import zipfile
 import zlib
 
-from .paths import digest as _hash, directory, validate
+from .paths import digest as _hash, directory, load, save_json, validate
 
 
 MAX_FILES = 250_000
@@ -65,7 +64,7 @@ def _tree(folder, *, deleting=False):
             validate(current / name, True)
         for name in sorted(names):
             path = current / name
-            validate(path, False)
+            validate(path, False, deleting=deleting)
             yield path
 
 
@@ -96,7 +95,7 @@ def _file(path, *, archive=None, seen=None):
         if archive is not None and digest not in seen:
             seen.add(digest)
             name = "objects/" + digest
-            if path.suffix.lower() in (".gz", ".tgz", ".xz", ".zip"):
+            if path.suffix.lower() in (".gz", ".tgz", ".xz", ".zip", ".nupkg"):
                 # Already compressed, including the large V8 and Rust downloads.
                 name = zipfile.ZipInfo(name)
             with archive.open(name, "w", force_zip64=True) as obj:
@@ -304,7 +303,35 @@ def list_packs(root):
 def _ready(folder, files):
     # Validate all descendants before undertaking any repair or removal.
     present = {path.relative_to(folder).as_posix(): path for path in _tree(folder, deleting=True)}
-    return files.keys() == present.keys() and all(_file(p) == files[name] for name, p in present.items())
+    if files.keys() != present.keys():
+        return False
+
+    def matches(name):
+        return _file(present[name]) == files[name]
+
+    # On Windows, opening tens of thousands of SDK and vendor files serially
+    # dominates repeat builds. Bound pending work and still hash every byte.
+    if os.name == "nt" and len(files) >= 512:
+        from concurrent.futures import ThreadPoolExecutor
+        names = list(present)
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            return all(all(pool.map(matches, names[i:i + 512])) for i in range(0, len(names), 512))
+    return all(map(matches, present))
+
+
+def deployment(root, id, *, create=False):
+    """Keep native Windows tools below MAX_PATH without shortening identity."""
+    _identifier(id)
+    if os.name != "nt":
+        return directory(root, ".work", "environments", id, create=create)
+    folder = directory(root, ".work", "environments", id[:20], create=create)
+    if folder.exists():
+        marker = folder / ".package.json"
+        if create and not any(folder.iterdir()):
+            save_json(marker, {"sha256": id})
+        if load(marker) != {"sha256": id}:
+            raise ValueError(f"部署目录归属不明或编号前缀冲突，请先检查 {folder}")
+    return folder
 
 
 def deploy_many(root, id, components):
@@ -315,7 +342,7 @@ def deploy_many(root, id, components):
         missing = [key for key in selected if key not in contents]
         if missing:
             raise ValueError("资源包缺少组件 " + "、".join(missing))
-        base = directory(root, ".work", "environments", id, create=True)
+        base = deployment(root, id, create=True)
         for key in selected:
             dest = paths[key] = base / key
             files = contents[key]
@@ -345,11 +372,17 @@ def deploy(root, id, component):
 
 def purge(root, id):
     """Discard only the deployment. No original or selection is removed."""
-    folder = directory(root, ".work", "environments", _identifier(id))
-    if folder.exists():
+    # Also discard any pre-shortening Windows deployment of this exact ID.
+    folders = {deployment(root, id), directory(root, ".work", "environments", id)}
+    existing = [folder for folder in folders if folder.exists()]
+    for folder in existing:
         for _ in _tree(folder, deleting=True):
             pass
-        shutil.rmtree(folder)
+    for folder in existing:
+        # As in deployment repair, move the validated tree before cleanup.
+        # TemporaryDirectory can remove read-only Windows files.
+        with tempfile.TemporaryDirectory(dir=directory(root, ".work", "tmp", create=True)) as scratch:
+            os.replace(folder, Path(scratch) / "old")
 
 
 def remove(root, id):

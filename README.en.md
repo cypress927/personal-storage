@@ -38,7 +38,7 @@ Use the SHA-256 ID printed during import. To mix local Rust with the selected pa
 | --- | --- | --- | --- |
 | macOS | Local or packaged Command Line Tools and macOS SDK | `python3 repo.py build` | `./dist/cloud-drive` |
 | Linux | C/C++ compilers and system development headers | `python3 repo.py build` | `./dist/cloud-drive` |
-| Windows PowerShell | Rust MSVC toolchain, Visual Studio C++ Build Tools and Windows SDK | `py -3 repo.py build` | `.\dist\cloud-drive.exe` |
+| Windows PowerShell (x64) | Rust, [MSVC](docs/构建.md#便携-msvc) and the [Windows SDK](docs/构建.md#windows-sdk) can each come from a pack or the host. Use `--include windows-sdk,msvc` for licensed build devices only. | `py -3 repo.py build` | `.\dist\cloud-drive.exe` |
 
 Open [http://127.0.0.1:7878/](http://127.0.0.1:7878/) and create the administrator account. Upload a file or photo to get started. **The interface is in Simplified Chinese.** This guide includes the Chinese labels for key controls.
 
@@ -377,6 +377,6 @@ Use `--offline` with cached dependencies. Browser tests need Node.js, Playwright
 
 Standard verification runs without optional media models. The [model guide](docs/照片分析模型.md#来源与复测) explains separate tests for real downloads and inference.
 
-**Scope and compatibility.** Development and testing for this version use Apple Silicon macOS. Native Linux and Windows builds of this version remain unverified. The app loads each account’s directory, version and photo metadata into the browser, which suits personal collections. Cross-device sync, automatic phone backups and automatic upgrades are outside this release.
+**Scope and compatibility.** This version has been built and tested natively on Apple Silicon macOS and Windows x64. Native Linux builds remain unverified. The app loads each account’s directory, version and photo metadata into the browser, which suits personal collections. Cross-device sync, automatic phone backups and automatic upgrades are outside this release.
 
 Further documentation in Chinese includes the [product design principles](docs/面向人类的产品设计原则.md), the [0.6.0 redesign](docs/面向人类的产品重设计.md), [build instructions](docs/构建.md), the [design document](docs/网盘设计方案.md), an [offline HTML copy](docs/网盘设计方案.html), [background tasks and match navigation](docs/后台任务与搜索定位.md) and the [photo model guide](docs/照片分析模型.md). The design document distinguishes shipped features from future plans.

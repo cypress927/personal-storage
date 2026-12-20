@@ -201,6 +201,6 @@ module.exports=async ({page,url,shot,root})=>{
   }finally{
     await page.evaluate(()=>document.documentElement.style.removeProperty('font-size'));
     await page.setViewportSize(viewport);
-    fs.rmSync(directory,{recursive:true,force:true})
+    await require('./ui_cleanup.cjs').removeScratch(directory);
   }
 };

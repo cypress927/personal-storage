@@ -409,7 +409,7 @@ def guide(*, compact=False):
 
 def doctor(args):
     print(f"主机 {platform.system()} {platform.machine()} · Python {platform.python_version()}")
-    print("Windows 需 MSVC 和 Windows SDK，macOS 需本机或资源包中的 CLT 与 SDK，Linux 需 C/C++ 编译器与开发头文件。")
+    print("Windows x64 的 MSVC 和 SDK、macOS 的 CLT 和 SDK 可分别来自本机或包。Linux 需 C/C++ 编译器与开发头文件。")
     profile = profiles.read(ROOT, args.profile)
     print(profiles.summary(profile))
     env = build_environment()
@@ -422,6 +422,7 @@ def doctor(args):
     print("所选工具 · " + " · ".join(f"{k} {v}" for k, v in host.items() if k in ("sdk", "msvc", "CC", "CXX", "linker", "libc")))
     environment.offline_mode(env, True)
     versions = environment.required_tools(ROOT, env, args.ui, args.ui)
+    environment.check_target(paths, versions)
     for name, value in versions.items():
         if isinstance(value, dict):
             value = " · ".join(f"{k} {v}" for k, v in value.items() if v)

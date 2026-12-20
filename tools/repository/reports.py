@@ -41,6 +41,8 @@ def host_info(root, env):
     if system == "Windows":
         # An installed SDK is not necessarily the one selected for a build.
         host["version"] = _version(platform.win32_ver()[1])
+        if env.get("CLOUD_DRIVE_SDK_VERSION"):
+            host["sdk_nuget"] = _version(env["CLOUD_DRIVE_SDK_VERSION"])
         for key, var, component in (("sdk", "WindowsSDKVersion", "Windows Kits"),
                                     ("msvc", "VCToolsVersion", "MSVC")):
             match = re.search(component + r"[\\/](?:10[\\/]include[\\/])?([\d.]+)",

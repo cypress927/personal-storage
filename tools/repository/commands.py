@@ -3,8 +3,9 @@ from . import profiles, vcs
 
 
 def package_defaults():
-    if "clt" in profiles.native_parts():
-        return "缺少的 clt 和 macos-sdk 沿用本机，其他缺项关闭"
+    native = profiles.native_parts()
+    if native:
+        return "缺少的 " + " 和 ".join(native) + " 沿用本机，其他缺项关闭"
     return "缺少的组件关闭"
 
 
@@ -58,13 +59,17 @@ def add_parsers(actions):
     group.add_argument("--scope", choices=profiles.SCOPES, default="build", help="构建、含界面回归、含模型和助手")
     group.add_argument("--components", help="按逗号指定组件，可选 " + ", ".join(profiles.available_components()))
     include_help = "在预设范围中添加组件，用英文逗号分隔"
+    input_help = "指定已有目录或官方发行材料，可重复"
     if "clt" in profiles.native_parts():
         include_help += "。预设不含 Apple 工具，按需添加 --include clt,macos-sdk"
+    if "windows-sdk" in profiles.native_parts():
+        include_help += "。预设不含 Windows 工具，按需添加 --include windows-sdk,msvc。SDK 取自 NuGet，MSVC 仅从本机提取或复用已有包"
+        input_help += "。windows-sdk 指向含两份 .nupkg 和 sdk_license.rtf 的目录，msvc 指向 VC/Tools/MSVC/版本号"
     export.add_argument("--include", action="append", help=include_help)
     export.add_argument("--exclude", action="append", help="从导出范围取消指定组件，用英文逗号分隔")
     export.add_argument("--rust-source", choices=("current", "installed", "official"), default="current",
                         help="默认沿用方案，本机 Rust 直接提取。installed 强制提取本机，official 下载本机同版发行包")
-    export.add_argument("--input", action="append", metavar="组件=路径", help="指定已有目录或官方发行材料，可重复")
+    export.add_argument("--input", action="append", metavar="组件=路径", help=input_help)
     export.add_argument("--with-source", action="store_true", help="附带当前干净 Git 提交的源码")
     selection(export)
 
@@ -194,8 +199,11 @@ def export_plan(choose):
     components = profiles.available_components()
     descriptions = ("Rust 工具链", "Cargo 依赖源码", "V8 静态库", "Node 与可用的 npm",
                     "Playwright 模块", "Chromium 无头浏览器", "人脸模型", "图文模型",
-                    "视频解码", "语音工具与模型", "网络助手", "显式提供的测试样本",
-                    "本项目使用的 Apple 命令行开发工具，不含 SDK", "macOS SDK")
+                    "视频解码", "语音工具与模型", "网络助手", "显式提供的测试样本")
+    native = {"clt": "本项目使用的 Apple 命令行开发工具，不含 SDK", "macos-sdk": "macOS SDK",
+              "windows-sdk": "Windows SDK x64 · 微软 NuGet 原包，不含 MSVC",
+              "msvc": "MSVC x64 · 从本机提取编译器、链接器、头文件和库，不含 SDK"}
+    descriptions += tuple(native[key] for key in profiles.native_parts())
     for i, (key, label) in enumerate(zip(components, descriptions), 1):
         mark = "选" if key in selected else "  "
         print(f"  {i:>2} [{mark}] {key} · {label}")
@@ -215,13 +223,21 @@ def export_plan(choose):
     parts = [key for key in components if key in selected]
     if selected.intersection(profiles.APPLE):
         print("包含 Apple 开发资源，请仅在有权使用的 macOS 设备上自用。")
+    if "windows-sdk" in selected:
+        print("请先阅读并接受微软 SDK 许可 https://aka.ms/WinSDKLicenseURL 。仅供获授权设备使用。")
+        print("本机来源将按联网策略获取固定版本原包，不复制已安装的 Windows Kits。")
+    if "msvc" in selected:
+        print("请先核对本机 Visual Studio 许可和目标设备的使用授权，勿公开分发 MSVC 工具。")
+        print("本机来源只提取已安装的 x64 工具组，不下载或运行安装程序。")
     mode = choose("材料来源", {"1": "沿用当前方案", "2": "为部分组件指定本地路径"})
     if mode == "0":
         return []
     args = ["--components", ",".join(parts)]
     inputs = set()
     if mode == "2":
-        hints = {"clt": "CommandLineTools 目录", "macos-sdk": "MacOSX.sdk 目录"}
+        hints = {"clt": "CommandLineTools 目录", "macos-sdk": "MacOSX.sdk 目录",
+                 "windows-sdk": "含两份 .nupkg 和 sdk_license.rtf 的目录",
+                 "msvc": "MSVC 工具组版本目录（VC/Tools/MSVC/版本号）"}
         for key in parts:
             path = input(f"{key} {hints.get(key, '本地材料路径')}，留空沿用方案 > ").strip().strip('"')
             if path:
@@ -244,13 +260,16 @@ def export_plan(choose):
         return []
     if source == "2":
         args.append("--with-source")
-    if rust == "official":
+    if selected == {"msvc"}:
+        args.append("--offline")
+    elif rust == "official":
         policy = choose("完整发行包需要联网，离线方案仍禁止下载。", {"1": "允许联网获取"})
         if policy == "0":
             return []
         args.append("--online")
     else:
-        policy = choose("Rust 提取不联网。其他组件缺少时如何处理？", {"1": "仅用本地", "2": "按方案允许联网"})
+        local = "本机 Rust 和 MSVC" if "msvc" in selected else "Rust"
+        policy = choose(local + " 提取不联网。其他组件缺少时如何处理？", {"1": "仅用本地", "2": "按方案允许联网"})
         if policy == "0":
             return []
         args.append("--offline" if policy == "1" else "--online")

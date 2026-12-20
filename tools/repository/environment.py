@@ -9,6 +9,9 @@ import tempfile
 from . import profiles
 from .paths import directory, load, program_path, save, validate
 
+MSVC_FLAGS = "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS"
+STATIC_CRT = "-Ctarget-feature=+crt-static"
+
 
 class MissingRuntime(ValueError):
     pass
@@ -92,6 +95,14 @@ def bind(root, env, paths, *, suite=False):
 
 def bind_build(root, env, paths, *, suite=False):
     bind(root, env, paths, suite=suite)
+    if any(key in paths for key in profiles.WINDOWS):
+        from . import windows_sdk
+        windows_sdk.bind(paths.get("windows-sdk"), env, paths.get("msvc"))
+        windows_sdk.check(env)
+    if profiles.target() == "x86_64-pc-windows-msvc":
+        # The pinned V8 library requests LIBCMT. Match it in Rust and cc-rs
+        # (SQLite, aws-lc) instead of mixing the dynamic and static CRTs.
+        env.setdefault(MSVC_FLAGS, STATIC_CRT)
     if any(key in paths for key in profiles.APPLE):
         from . import apple_tools
         apple_tools.bind(paths, env, profiles.target())
@@ -159,7 +170,14 @@ def link_probe(root, env):
     """Check that rustc can find its standard library and the native linker."""
     with tempfile.TemporaryDirectory(dir=env["TMPDIR"], prefix="link-") as scratch:
         output = Path(scratch) / ("probe.exe" if os.name == "nt" else "probe")
-        check = subprocess.run([executable(env, "rustc"), "--crate-name", "probe", "-", "-o", str(output)],
+        flags = []
+        if profiles.target() == "x86_64-pc-windows-msvc":
+            from . import windows_sdk
+            if env.get(windows_sdk.LINKER):
+                flags += ["-C", "linker=" + env[windows_sdk.LINKER]]
+            if env.get(MSVC_FLAGS) == STATIC_CRT and not (env.get("RUSTFLAGS") or env.get("CARGO_ENCODED_RUSTFLAGS")):
+                flags.append(STATIC_CRT)
+        check = subprocess.run([executable(env, "rustc"), *flags, "--crate-name", "probe", "-", "-o", str(output)],
                                cwd=root, env=env, input=b"fn main() {}", capture_output=True)
         if check.returncode:
             detail = check.stderr.decode("utf-8", "replace").strip()
@@ -186,6 +204,12 @@ def dependencies(root, args, env, versions):
         offline_mode(env, True)
 
 
+def check_target(paths, versions):
+    """A local rustc can also be paired with a packaged Windows toolset."""
+    if ("rust" in paths or set(paths).intersection(profiles.WINDOWS)) and versions["target"] != profiles.target():
+        raise ValueError("所选 rustc 的主机目标与资源包平台不一致")
+
+
 def preflight(root, args, env, prepare_runtime, *, suite=False):
     profile = choose_profile(root, args)
     ui = getattr(args, "ui", False)
@@ -196,8 +220,7 @@ def preflight(root, args, env, prepare_runtime, *, suite=False):
     offline_mode(env, args.offline)
     bind_build(root, env, paths, suite=suite)
     versions = required_tools(root, env, suite, ui)
-    if "rust" in paths and versions["target"] != profiles.target():
-        raise ValueError("包中 rustc 的主机目标与平台不一致")
+    check_target(paths, versions)
     if "v8" in paths:
         env["CLOUD_DRIVE_V8"] = str(paths["v8"])
     try:

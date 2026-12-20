@@ -42,6 +42,9 @@ def tool(root, env, args, part, dest, source):
         from . import apple_sdk
         return apple_sdk.collect(dest, source)
     target = profiles.target()
+    if part == "msvc":
+        # There is no automatic installer or download fallback for MSVC.
+        return collect.collect(part, root, dest, env, target, True, source)
     if part == "rust":
         official = args.rust_source == "official"
         if official and not environment.permission(args, "官方 Rust 完整发行包"):
@@ -96,6 +99,9 @@ def export(root, env, args, prepare_runtime):
             source = inputs.get(part)
             if part in paths:
                 dest, record = paths[part], info[part]
+                if part == "msvc":
+                    from . import windows_msvc
+                    print(windows_msvc.NOTICE, flush=True)
                 if part in profiles.MEDIA and not assets.check(root, env, dest, part):
                     raise ValueError(f"所选包中的 {part} 不符合当前项目清单")
                 if part == "v8":
@@ -129,6 +135,11 @@ def export(root, env, args, prepare_runtime):
         versions = {"rustc" if k == "rust" else k: v for k, v in metadata["components"].items()
                     if k in ("rust", "node", "playwright", "browser")}
         effective = {**profile, "sources": {**profile["sources"], **dict.fromkeys(inputs, "explicit")}}
+        for part in profiles.WINDOWS:
+            if part in output and part not in paths:
+                # Neither the NuGet SDK nor the extracted MSVC subset has
+                # been exercised by a previous system-toolchain build.
+                effective["sources"][part] = "explicit"
         metadata["evidence"] = reports.evidence(root, effective, versions, env)
         print("正在校验并封装，原包和当前方案保持不变", flush=True)
         path = packages.create(root, output, metadata, args.name)

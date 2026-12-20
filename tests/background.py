@@ -1,4 +1,5 @@
 """End-to-end offline checks. No app page, model downloads or OCR client."""
+from contextlib import closing
 import secrets
 import sqlite3
 import subprocess
@@ -71,7 +72,9 @@ def check(binary):
         other.action("logout")
         api.action("logout")
         # Observe committed state directly, without any active session.
-        with sqlite3.connect(db) as c:
+        # A connection context only ends a transaction. Windows restore also
+        # needs the test's file handles to be closed before replacing the DB.
+        with closing(sqlite3.connect(db)) as c:
             wait(lambda: c.execute("SELECT body FROM content_index").fetchall(), lambda rows: rows == [("other",)])
         api.action("login", **owner)
         assert not hits()
@@ -98,7 +101,7 @@ def check(binary):
         print("通过：无人登录时建索引、跨重启暂停、账号隔离、失败手动重试、真实图片文字框")
 
         # A temporary source read failure during rebuild cannot remove a good result.
-        with sqlite3.connect(db) as c:
+        with closing(sqlite3.connect(db)) as c:
             key=c.execute("SELECT object FROM versions WHERE id=?",(api.node(doc)["current"],)).fetchone()[0]
         source=root/"objects"/key
         parked=source.with_suffix(".parked")
@@ -121,7 +124,7 @@ def check(binary):
         assert len(hits())==1
         archive=api.action("backup")["name"]
         api.action("clearIndex",engine="ocr",epoch=api.state()["indexEpoch"])
-        with sqlite3.connect(db) as c:
+        with closing(sqlite3.connect(db)) as c:
             assert c.execute("SELECT count(*) FROM ocr_layout").fetchone()[0]==0
     subprocess.run([binary,"--restore",archive],cwd=binary.parent,check=True,timeout=30)
     with server(binary) as api:

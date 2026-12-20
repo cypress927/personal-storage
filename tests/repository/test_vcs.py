@@ -25,7 +25,11 @@ class VersionTests(unittest.TestCase):
         self.root = here / "测试 checkout"
         self.root.mkdir()
         (self.root / ".work").mkdir()
-        env = patch.dict(os.environ, HOME=str(here), GIT_CONFIG_NOSYSTEM="1",
+        # Never inherit the caller's Git overrides. On Windows a restored empty
+        # GIT_CONFIG_VALUE_n may disappear while GIT_CONFIG_COUNT survives.
+        clean = {k: v for k, v in os.environ.items()
+                 if not k.startswith("GIT_") or k in ("GIT_EXEC_PATH", "GIT_TEMPLATE_DIR")}
+        env = patch.dict(os.environ, clean, clear=True, HOME=str(here), GIT_CONFIG_NOSYSTEM="1",
                          GIT_CONFIG_GLOBAL=os.devnull, GIT_ALLOW_PROTOCOL="file",
                          TMPDIR=str(here), TMP=str(here), TEMP=str(here))
         env.start()
@@ -121,13 +125,18 @@ class VersionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.action("push")
 
-    @unittest.skipIf(os.name == "nt", "Windows 目录链接权限由系统设置决定")
     def test_export_rejects_links(self):
-        (self.root / "resources").symlink_to(self.root.parent, target_is_directory=True)
+        try:
+            (self.root / "resources").symlink_to(self.root.parent, target_is_directory=True)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) == 1314:
+                self.skipTest("此 Windows 账号无创建符号链接权限")
+            raise
         with self.assertRaises(ValueError):
             self.action("export")
         self.assertFalse((self.root.parent / "exports").exists())
         (self.root / "resources").unlink()
+        self.git("config", "core.symlinks", "true")
         (self.root / "unexpected").symlink_to("../outside")
         self.git("add", "unexpected")
         self.git("commit", "-qm", "link")

@@ -143,10 +143,11 @@ def _sha(text, filename):
 def _archive(dest, source, url=None, expected=None):
     filename = source.name if source else url.rsplit("/", 1)[1]
     target = dest / "offline" / filename
-    target.parent.mkdir()
+    target.parent.mkdir(exist_ok=True)
     if source:
-        sidecar = _file(source.parent, filename + ".sha256")
-        expected = _sha(sidecar.read_text(encoding="utf-8"), filename)
+        if not expected:
+            sidecar = _file(source.parent, filename + ".sha256")
+            expected = _sha(sidecar.read_text(encoding="utf-8"), filename)
         if source.stat().st_size > MAX_ARCHIVE:
             raise ValueError("离线安装包过大")
         _copy(source, target)
@@ -483,6 +484,12 @@ def collect(component, root, dest, env, target, offline, source=None):
             raise ValueError(f"本地资源不存在 {source}")
     if component == "rust":
         return _rust(root, dest, env, target, offline, source)
+    if component == "windows-sdk":
+        from . import windows_sdk
+        return windows_sdk.collect(dest, source, offline)
+    if component == "msvc":
+        from . import windows_msvc
+        return windows_msvc.collect(dest, source, env)
     if component == "cargo":
         return _vendor(root, dest, env, offline, source)
     if component == "node":

@@ -211,10 +211,4 @@ async function reachable(target){
 })().catch(async error=>{
   console.error(error);process.exitCode=1;
   if(page)console.error((await page.locator('body').innerText()).slice(-1200))
-}).finally(async()=>{
-  if(browser)await browser.close();
-  if(server&&server.exitCode===null&&server.signalCode===null){
-    const exited=once(server,'exit');server.kill();await exited
-  }
-  fs.rmSync(root,{force:true,recursive:true,maxRetries:5})
-});
+}).finally(()=>require('./ui_cleanup.cjs').closeInstance(root,browser,server));

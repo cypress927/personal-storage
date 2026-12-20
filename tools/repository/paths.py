@@ -7,7 +7,7 @@ import stat
 import tempfile
 
 
-def validate(path, directory):
+def validate(path, directory, *, deleting=False):
     """Check without following symlinks, including Windows junctions."""
     try:
         info = path.lstat()
@@ -22,6 +22,10 @@ def validate(path, directory):
             raise ValueError(f"目录类型异常或为挂载点，已停止操作 {path}")
     elif not stat.S_ISREG(info.st_mode):
         raise ValueError(f"不是普通文件，已停止操作 {path}")
+    elif deleting and info.st_nlink > 1 and not info.st_mode & stat.S_IWRITE:
+        # TemporaryDirectory may clear read-only attributes to remove a file.
+        # That would also change every other hard link to it.
+        raise ValueError(f"发现只读硬链接，已停止清理 {path}")
     return True
 
 

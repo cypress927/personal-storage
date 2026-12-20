@@ -200,8 +200,4 @@ const shot = async (name,source=page)=>{
 })().catch(async e=>{
   console.error(e);process.exitCode=1;
   if(page){console.error((await page.locator("body").innerText()).slice(-750));await shot("error")}
-}).finally(async()=>{
-  if(browser)await browser.close();
-  if(server.exitCode===null){server.kill("SIGINT");await once(server,"exit")}
-  fs.rmSync(root,{recursive:true,force:true});
-});
+}).finally(()=>require("./ui_cleanup.cjs").closeInstance(root,browser,server,"SIGINT"));
