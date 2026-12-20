@@ -134,7 +134,7 @@ def collect(dest, source, offline, *, origin="official", version=None, env=None)
         raise ValueError("Windows SDK 来源或版本无效，只有已安装版可指定版本")
     if source is None and offline:
         raise materials.MissingResource(
-            "离线时请指定 --input windows-sdk=原包目录，需 " + "、".join(SHA256))
+            "离线时请提供本机 Windows SDK 原包目录，需 " + "、".join(SHA256))
     if source is not None:
         source = Path(source).absolute()
         if ".." in source.parts or not validate(source, True):

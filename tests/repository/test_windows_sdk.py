@@ -1,7 +1,5 @@
-"""Windows SDK opt-in, offline collection and child-only MSVC selection."""
-from contextlib import redirect_stdout
+"""Windows SDK offline collection and child-only MSVC selection."""
 import hashlib
-import io
 import json
 import os
 from pathlib import Path
@@ -12,7 +10,7 @@ from unittest.mock import patch
 import zipfile
 
 import repo
-from tools.repository import bundles, commands, environment, packages, profiles, reports, windows_sdk as sdk
+from tools.repository import environment, packages, profiles, reports, windows_sdk as sdk
 
 
 @patch("platform.machine", return_value="AMD64")
@@ -27,40 +25,11 @@ class WindowsSdkTests(unittest.TestCase):
         self.dest.mkdir()
         self.vc = self.root / "VC/Tools/MSVC/14.52.37025"
 
-    def test_selection_and_old_profiles(self, *_):
-        for scope in profiles.SCOPES:
-            args = repo.parse(["pack", "export", "plain", "--scope", scope])
-            self.assertNotIn("windows-sdk", bundles.select_parts(args)[0])
-        with patch("builtins.input", side_effect=["4", "13", "", "1", "sdk", "1", "1", "1"]), \
-                redirect_stdout(io.StringIO()) as output:
-            args = repo.parse(commands.export_plan(repo.choose))
-        self.assertIn("Windows SDK", output.getvalue())
-        self.assertNotIn("Apple", output.getvalue())
-        self.assertEqual(bundles.select_parts(args)[0], ["windows-sdk"])
-        profile = profiles.from_package("a" * 64, profiles.BUILD)
-        self.assertEqual(profile["sources"].pop("windows-sdk"), "system")
-        self.assertEqual(profile["sources"].pop("msvc"), "system")
-        profile.update(name="old")
-        path = self.root / ".local/profiles/old.json"
-        path.parent.mkdir(parents=True)
-        path.write_text(json.dumps(profile), encoding="utf-8")
-        sources = profiles.read(self.root, "old")["sources"]
-        self.assertEqual(sources["windows-sdk"], "system")
-        with self.assertRaisesRegex(ValueError, "未启用 windows-sdk"):
-            profiles.resolve(self.root, {"windows-sdk": "off"}, ["windows-sdk"])
-        for system, arch in (("Linux", "AMD64"), ("Darwin", "arm64"), ("Windows", "ARM64")):
-            with patch("platform.system", return_value=system), patch("platform.machine", return_value=arch):
-                self.assertNotIn("windows-sdk", profiles.available_components())
-                with self.assertRaisesRegex(ValueError, "Windows x64"):
-                    profiles.pairs(["windows-sdk=path"])
-
     def test_no_implicit_download_or_local_kits_fallback(self, *_):
-        args = repo.parse(["pack", "export", "sdk", "--components", "windows-sdk", "--offline"])
-        args.ask = False
         with patch("tools.repository.collect.urlopen") as download:
             for source in (None, self.root):
                 with self.assertRaisesRegex(ValueError, "windows-sdk|nupkg|sdk_license"):
-                    bundles.tool(self.root, {}, args, "windows-sdk", self.dest, source)
+                    sdk.collect(self.dest, source, offline=True)
             download.assert_not_called()
 
     def test_only_locked_archives_and_license_are_used(self, *_):
@@ -234,25 +203,16 @@ class WindowsSdkTests(unittest.TestCase):
         self.assertIn("linker=" + env[sdk.LINKER], run.call_args.args[0])
         self.assertIn(env[environment.MSVC_FLAGS], run.call_args.args[0])
 
-    def test_incomplete_native_tools_stop_before_clean_even_with_a_system_toolchain(self, *_):
+    def test_incomplete_native_payload_cannot_select_system_tools(self, *_):
         (self.dest / "empty").touch()
-        archive = packages.create(self.root, {"windows-sdk": self.dest, "msvc": self.dest}, {
-            "target": profiles.target(), "components": {"windows-sdk": sdk.metadata(), "msvc": {}}}, "broken")
-        key = packages.import_pack(self.root, archive)
-        old = self.root / "dist" / repo.PROGRAM
-        old.parent.mkdir()
-        old.write_bytes(b"previous release")
-        with patch.object(repo, "ROOT", self.root), patch.object(repo, "WORK", self.root / ".work"), \
-                patch.object(repo, "TARGET", self.root / ".work/target"), patch.object(repo, "DIST", old.parent), \
-                patch.object(repo, "clean") as clean, patch("subprocess.run") as run:
+        snapshot = packages.create(self.root, {"windows-sdk": self.dest, "msvc": self.dest}, {
+            "target": profiles.target(), "components": {"windows-sdk": sdk.metadata(), "msvc": {}}})
+        sources = dict.fromkeys(profiles.WINDOWS, snapshot.stem)
+        with patch.object(sdk, "system_sdk", side_effect=AssertionError("host SDK")), \
+                patch.object(sdk, "msvc_root", side_effect=AssertionError("host MSVC")):
             for component, message in (("windows-sdk", "windows-sdk.*Windows.h"), ("msvc", "msvc.*工具组版本")):
-                args = repo.parse(["env", "save", component, "--set", component + "=" + key, "--use"])
-                profiles.run(self.root, args)
                 with self.subTest(component=component), self.assertRaisesRegex(ValueError, message):
-                    repo.compile_action(repo.parse(["build", "--offline"]))
-            clean.assert_not_called()
-            run.assert_not_called()
-        self.assertEqual(old.read_bytes(), b"previous release")
+                    profiles.resolve(self.root, sources, [component])
 
     def test_same_native_directory_does_not_certify_a_different_servicing_release(self, *_):
         info = dict(sdk.metadata(), nuget="10.0.28000.1")

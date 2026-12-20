@@ -1,4 +1,5 @@
 """Bind selected components to a single child environment, before cleanup."""
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -24,25 +25,10 @@ def choose_profile(root, args):
     network = selected["network"]
     if getattr(args, "offline", False) or os.getenv("CARGO_NET_OFFLINE", "").lower() in ("1", "true"):
         network = "offline"
-    elif getattr(args, "online", False) and network == "ask":
-        network = "allow"
     args.network_mode = network
     args.offline = network != "allow"
-    args.ask = network == "ask" and getattr(args, "interactive", False)
     print(profiles.summary({**selected, "network": network}), flush=True)
     return selected
-
-
-def permission(args, resource):
-    if not args.offline:
-        return True
-    if args.ask:
-        answer = input(f"{resource} 需要联网获取，仅允许本次获取？[y/N] > ")
-        allowed = answer.strip().lower() in ("y", "yes")
-        if allowed:
-            args.network_granted = True
-        return allowed
-    return False
 
 
 def offline_mode(env, offline):
@@ -237,14 +223,10 @@ def dependencies(root, args, env, versions):
         result = subprocess.run([*cmd, "--offline"], cwd=root, env=env, stderr=subprocess.PIPE)
         if not result.returncode:
             return
-        if env["CARGO_HOME"] == str(root / ".work/vendor-home") or not permission(args, "Cargo 依赖"):
-            message = result.stderr.decode("utf-8", "replace").replace("\r\n", "\n").strip()
-            raise ValueError(f"离线依赖预检失败，原产物保留。请补齐依赖或切换方案\n{message}")
-        offline_mode(env, False)
+        message = result.stderr.decode("utf-8", "replace").replace("\r\n", "\n").strip()
+        raise ValueError(f"离线依赖预检失败，原产物保留。请补齐依赖或切换环境\n{message}")
     if subprocess.run(cmd, cwd=root, env=env).returncode:
         raise ValueError("Cargo 依赖预检失败，原产物保留，请检查 Cargo.lock 和资源来源")
-    if args.offline:
-        offline_mode(env, True)
 
 
 def check_target(paths, versions, info=None):
@@ -269,12 +251,32 @@ def preflight(root, args, env, prepare_runtime, *, suite=False):
     check_target(paths, versions, info)
     if "v8" in paths:
         env["CLOUD_DRIVE_V8"] = str(paths["v8"])
-    try:
-        prepare_runtime(env, args.offline)
-    except MissingRuntime:
-        if "v8" in paths or not permission(args, "V8 静态库"):
-            raise
-        prepare_runtime(env, False)
-    if args.action in ("build", "verify") or args.ask:
+    prepare_runtime(env, args.offline)
+    if args.action in ("build", "verify") or getattr(args, "full", False):
         dependencies(root, args, env, versions)
     return profile, versions
+
+
+@contextmanager
+def browser_session(profile, env, versions):
+    """Playwright writes a host-specific empty marker on the first launch."""
+    if profile["name"] == "system" or "browser" not in versions:
+        yield
+        return
+    cache = Path(env["PLAYWRIGHT_BROWSERS_PATH"])
+    revision = versions["browser"]["revision"]
+    if not re.fullmatch("[0-9]+", revision) or not validate(cache, True):
+        raise ValueError("无法核对 Chromium 的展开目录")
+    shell = "chromium_headless_shell-" + revision
+    marker = directory(cache, shell) / "DEPENDENCIES_VALIDATED"
+    if validate(marker, False):
+        raise ValueError("浏览器目录已有主机校验标记，请清理部署副本后重试")
+    try:
+        yield
+    finally:
+        # Never delete a directory, link, hard link, or arbitrary user content.
+        if validate(cache, True) and validate(cache / shell, True) and validate(marker, False):
+            info = marker.lstat()
+            if info.st_size or info.st_nlink != 1:
+                raise ValueError("浏览器校验标记异常，请检查部署副本后重试")
+            marker.unlink()

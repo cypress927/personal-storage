@@ -1,0 +1,302 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>个人网盘 · 仓库工具</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%23454cdb'/%3E%3Cpath fill='white' d='M8 23a5 5 0 0 1 0-10 8 8 0 0 1 16 1 4.5 4.5 0 0 1 0 9Z'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/app.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" class="symbols" aria-hidden="true">
+  <symbol id="box" viewBox="0 0 24 24"><path d="m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5M12 12v10M7.5 4.5l9 5"/></symbol>
+  <symbol id="layers" viewBox="0 0 24 24"><path d="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5"/></symbol>
+  <symbol id="code" viewBox="0 0 24 24"><path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/></symbol>
+  <symbol id="branch" viewBox="0 0 24 24"><circle cx="6" cy="18" r="3"/><circle cx="18" cy="6" r="3"/><path d="M6 3v12c0-6 12 0 12-6"/></symbol>
+  <symbol id="bin" viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15m-9 4v7m4-7v7"/></symbol>
+  <symbol id="power" viewBox="0 0 24 24"><path d="M12 2v10M7 5a9 9 0 1 0 10 0"/></symbol>
+  <symbol id="rotate" viewBox="0 0 24 24"><path d="M20 4v6h-6M4 20v-6h6M4 10a8.2 8.2 0 0 1 16 0M4 14a8.2 8.2 0 0 0 16 0"/></symbol>
+  <symbol id="monitor" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M12 17v4m-4 0h8"/></symbol>
+  <symbol id="folder" viewBox="0 0 24 24"><path d="M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM3 10h18"/></symbol>
+  <symbol id="play" viewBox="0 0 24 24"><path fill="currentColor" d="m6 4 13 8-13 8z"/></symbol>
+  <symbol id="shield" viewBox="0 0 24 24"><path d="m12 2 8 3v6q0 7-8 11-8-4-8-11V5zM8 11l3 3 5-5"/></symbol>
+  <symbol id="terminal" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="m6 9 3 3-3 3m6 0h5"/></symbol>
+  <symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></symbol>
+  <symbol id="import" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M3 15v5h18v-5"/></symbol>
+  <symbol id="export" viewBox="0 0 24 24"><path d="M12 15V3m-5 5 5-5 5 5M3 15v5h18v-5"/></symbol>
+  <symbol id="next" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+</svg>
+
+<header>
+  <div class="brand">
+    <svg viewBox="0 0 38 38" aria-hidden="true">
+      <rect fill="#4c54db" width="38" height="38" rx="11"/>
+      <path fill="#fff" d="M11 28a6.2 6.2 0 0 1-1.6-12.2 9.4 9.4 0 0 1 18.3.7A5.8 5.8 0 0 1 27 28Z"/>
+      <path d="M10 25q4-6 9-3t9-3q-2 7-10 7Z" fill="#858bfa"/>
+    </svg>
+    <strong>个人网盘</strong><span>仓库工具</span>
+  </div>
+  <div class="header-actions">
+    <button id="status" class="quiet" aria-controls="activity" title="查看最近一次操作">
+      <span id="signal"></span><span id="status-text" role="status">正在连接</span>
+      <svg class="icon" aria-hidden="true"><use href="#next"/></svg>
+    </button>
+    <button class="quiet" id="refresh"><svg class="icon" aria-hidden="true"><use href="#rotate"/></svg>刷新</button>
+    <button class="quiet" data-action="exit"><svg class="icon" aria-hidden="true"><use href="#power"/></svg>退出</button>
+  </div>
+</header>
+<noscript>仓库工具需要浏览器启用 JavaScript，也可以在终端中使用 repo.py。</noscript>
+<p id="loading" role="status">正在读取仓库…</p>
+<div id="problem" role="alert" hidden>
+  <p id="problem-text"></p>
+  <button id="retry">重新连接</button>
+</div>
+
+<div id="workspace" hidden>
+  <aside>
+    <nav aria-label="仓库工具">
+      <button data-page="build" aria-current="page"><svg class="icon" aria-hidden="true"><use href="#box"/></svg>构建项目</button>
+      <button data-page="environments"><svg class="icon" aria-hidden="true"><use href="#layers"/></svg>环境管理</button>
+      <button data-page="developer"><svg class="icon" aria-hidden="true"><use href="#code"/></svg>开发者工具</button>
+      <button data-page="git"><svg class="icon" aria-hidden="true"><use href="#branch"/></svg>Git 信息</button>
+      <button data-page="cleanup"><svg class="icon" aria-hidden="true"><use href="#bin"/></svg>清理</button>
+    </nav>
+    <div class="repository">
+      <h2><svg class="icon" aria-hidden="true"><use href="#folder"/></svg>当前仓库</h2>
+      <p id="root"></p>
+      <span id="version"></span>
+    </div>
+  </aside>
+  <main>
+    <div class="content">
+      <div class="title">
+        <h1 id="title" tabindex="-1">构建项目</h1>
+        <span><svg class="icon" aria-hidden="true"><use href="#monitor"/></svg><span id="platform"></span></span>
+      </div>
+      <div id="warning" class="notice" hidden></div>
+
+      <section data-view="build">
+        <div class="panel hero">
+          <svg class="illustration" aria-hidden="true" viewBox="0 0 330 214" fill="none">
+            <defs>
+              <pattern id="grid" width="64" height="32" patternUnits="userSpaceOnUse">
+                <path d="m0 16 32-16 32 16-32 16Z" stroke="#b7c2f5" stroke-width=".8"/>
+              </pattern>
+              <linearGradient id="edge"><stop stop-color="#8f9afa"/><stop offset=".5" stop-color="#6770e4"/><stop offset=".51" stop-color="#4e51ce"/><stop offset="1" stop-color="#393db3"/></linearGradient>
+              <linearGradient id="surface" x2="1" y2="1"><stop stop-color="#9caaff"/><stop offset="1" stop-color="#4b52e0"/></linearGradient>
+              <g id="slab">
+                <path d="M-68 0v12q0 4 6 7l54 27q8 4 16 0l54-27q6-3 6-7V0Z" fill="url(#edge)"/>
+                <path d="M-62-6-8-33q8-4 16 0L62-6q12 6 0 12L8 33q-8 4-16 0L-62 6q-12-6 0-12Z" stroke="#e2e8ff"/>
+                <path d="m-55 15 17 8" stroke="#fff" stroke-width="2.8" stroke-linecap="round"/>
+              </g>
+            </defs>
+            <rect width="330" height="214" fill="url(#grid)" opacity=".46"/>
+            <path d="m250 98 38-19v-15l30-15M75 166l32-16M32 96l42-21 22 11m155 56 38 19" stroke="#99a4ef" stroke-width="1.5"/>
+            <g fill="#a6b0fb" stroke="#fff" stroke-width="2">
+              <circle cx="32" cy="96" r="5"/><circle cx="75" cy="166" r="5"/><circle cx="289" cy="161" r="5"/><circle cx="318" cy="49" r="5"/>
+            </g>
+            <g transform="translate(177 127)">
+              <path d="M-81 27 0-14l81 41L0 68Z" fill="#4d58d6" opacity=".11"/>
+              <use href="#slab" fill="#d6dcff"/>
+              <use href="#slab" y="-28" fill="#f6f7ff"/>
+              <use href="#slab" y="-57" fill="url(#surface)"/>
+              <path transform="translate(1 -58) scale(1 .55) rotate(45)" fill="white" d="M-19 14a10 10 0 0 1-2-20 16 16 0 0 1 31-1A11 11 0 1 1 13 14Z"/>
+            </g>
+          </svg>
+          <p class="caption">当前环境</p>
+          <div class="line">
+            <h2 class="environment-name"></h2>
+            <button class="link" data-page="environments">切换环境<svg class="icon" aria-hidden="true"><use href="#next"/></svg></button>
+          </div>
+          <p id="build-info"></p>
+          <div class="actions">
+            <button class="primary" data-action="build"><svg class="icon" aria-hidden="true"><use href="#play"/></svg>构建发布版</button>
+            <button data-action="doctor"><svg class="icon" aria-hidden="true"><use href="#shield"/></svg>检查环境</button>
+          </div>
+          <p class="note">构建前会清理旧编译产物和 dist 中的程序，保留数据、模型和助手。</p>
+        </div>
+        <div class="panel">
+          <div class="line">
+            <h2><svg class="icon" aria-hidden="true"><use href="#folder"/></svg>构建产物</h2>
+            <span id="built" class="badge"></span>
+          </div>
+          <div class="field-row path">
+            <code id="program"></code>
+            <button class="quiet" data-copy="program"><svg class="icon" aria-hidden="true"><use href="#copy"/></svg>复制路径</button>
+          </div>
+          <details>
+            <summary>如何启动和停止网盘</summary>
+            <ol>
+              <li>构建完成后，在仓库根目录的终端运行 <code id="command"></code>。</li>
+              <li>保持终端打开，访问 <code>http://127.0.0.1:7878/</code>。首次使用请创建管理员。</li>
+              <li>在终端按 Ctrl+C，等到安全停止再移动程序或升级。升级前请备份同级的 data 目录。</li>
+            </ol>
+            <p>退出仓库工具不会关闭已启动的网盘。</p>
+          </details>
+        </div>
+      </section>
+
+      <section data-view="environments" hidden>
+        <form class="panel" id="import-form">
+          <h2><svg class="icon" aria-hidden="true"><use href="#import"/></svg>导入完整环境</h2>
+          <p>仅使用可信来源的 ZIP。整包校验通过后自动切换，失败时保留原环境。</p>
+          <label for="archive">本机 ZIP 路径</label>
+          <div class="field-row">
+            <input id="archive" name="path" placeholder="粘贴文件路径，包括文件名和 .zip" required autocomplete="off" spellcheck="false">
+            <select id="exports" aria-label="选择已导出的 ZIP" hidden></select>
+          </div>
+          <details>
+            <summary>核对 SHA-256 摘要（可选）</summary>
+            <input name="sha256" aria-label="SHA-256 摘要" placeholder="粘贴提供者给出的 64 位摘要" autocomplete="off" spellcheck="false">
+          </details>
+          <div class="actions">
+            <button type="submit" class="primary">导入并使用</button>
+            <button type="button" class="link" data-page="build">返回构建项目<svg class="icon" aria-hidden="true"><use href="#next"/></svg></button>
+          </div>
+        </form>
+        <div class="panel">
+          <h2><svg class="icon" aria-hidden="true"><use href="#layers"/></svg>本机环境</h2>
+          <div id="packages"></div>
+          <template id="environment">
+            <article>
+              <div class="field-row">
+                <div>
+                  <div class="line"><h3></h3><span class="badge positive">使用中</span></div>
+                  <p class="note"></p>
+                </div>
+                <div class="line">
+                  <button data-action="verify">校验</button>
+                  <button data-action="use">切换使用</button>
+                </div>
+              </div>
+              <details>
+                <summary>详情与清理</summary>
+                <p class="meta"></p>
+                <p class="error"></p>
+                <div class="actions">
+                  <button data-action="purge">清理部署副本</button>
+                  <button class="danger" data-action="remove">删除环境</button>
+                </div>
+                <p class="note active-hint">请先切换到其他环境，再删除当前环境。</p>
+              </details>
+            </article>
+          </template>
+        </div>
+      </section>
+
+      <section data-view="developer" hidden>
+        <div class="panel">
+          <div class="field-row">
+            <div>
+              <h2>局部测试</h2>
+              <p>使用<span class="environment-name"></span>。局部测试不改变导出资格。</p>
+            </div>
+            <button data-page="environments">切换环境</button>
+          </div>
+          <form id="test-form" class="actions">
+            <select name="suite" aria-label="局部测试范围">
+              <option value="rust">Rust 单元测试</option>
+              <option value="check">检查编译目标</option>
+              <option value="all">Rust 与接口测试</option>
+              <option value="ui">含浏览器界面的回归测试</option>
+            </select>
+            <input id="filter" name="filter" aria-label="Rust 测试名称" placeholder="按名称筛选（可选）" autocomplete="off" maxlength="160">
+            <button type="submit">运行局部测试</button>
+          </form>
+        </div>
+        <div class="panel">
+          <h2><svg class="icon" aria-hidden="true"><use href="#box"/></svg>交付完整环境</h2>
+          <div class="step">
+            <h3>准备开发环境</h3>
+            <p>收集本机工具并下载缺少的依赖。仅需准备一次，成功后自动切换。</p>
+            <p id="native-notice" class="note"></p>
+            <details><summary>查看本平台所需资源</summary><p id="components"></p></details>
+            <div class="actions">
+              <button data-action="prepare">准备完整环境</button>
+              <label class="check"><input type="checkbox" id="offline">只用本地资源</label>
+            </div>
+          </div>
+          <div class="step">
+            <h3>全面测试</h3>
+            <p id="full-info"></p>
+            <p class="note">重建测试目录，保留 dist 中的程序。重新测试会使之前的导出资格失效。</p>
+            <div class="actions"><button data-action="full">运行全面测试</button></div>
+          </div>
+          <form id="export-form" class="step">
+            <h3>导出完整环境</h3>
+            <p id="reason"></p>
+            <label for="name">文件名</label>
+            <div class="field-row">
+              <div class="suffix"><input id="name" name="name" required autocomplete="off" spellcheck="false"><span>.zip</span></div>
+              <button class="primary" type="submit"><svg class="icon" aria-hidden="true"><use href="#export"/></svg>导出完整环境</button>
+            </div>
+            <p class="note">保存到 resources/exports/，不覆盖同名的不同内容。请单独保管源码。</p>
+            <p class="meta" id="report"></p>
+          </form>
+        </div>
+        <details class="panel">
+          <summary>构建调试版</summary>
+          <p>清理旧编译产物并替换 dist 中的程序，与发布版使用相同的运行数据。</p>
+          <div class="actions"><button data-action="debug">构建调试版</button></div>
+        </details>
+      </section>
+
+      <section data-view="git" hidden>
+        <div class="panel">
+          <h2><svg class="icon" aria-hidden="true"><use href="#branch"/></svg>本地 Git 信息</h2>
+          <p>只读取当前仓库，结果显示在下方的操作记录中。</p>
+          <div class="actions">
+            <button data-action="git-status">工作区状态</button>
+            <button data-action="git-log">最近提交</button>
+            <button data-action="git-branches">分支列表</button>
+          </div>
+        </div>
+      </section>
+
+      <section data-view="cleanup" hidden>
+        <div class="panel">
+          <h2>构建与缓存</h2>
+          <p>保留网盘数据、模型、助手和完整环境。</p>
+          <article class="field-row">
+            <div><h3>编译产物</h3><p>包含 .work/target/ 和 dist 中的程序。清理后需要重新构建。</p></div>
+            <button class="danger" data-action="clean">清理编译产物</button>
+          </article>
+          <article class="field-row">
+            <div><h3>依赖缓存</h3><p>清除托管的 Cargo 和 V8 缓存。使用本机工具时可能需要重新下载。</p></div>
+            <button class="danger" data-action="clean-cache">清理依赖缓存</button>
+          </article>
+          <article class="field-row">
+            <div><h3>完整环境与部署副本</h3><p>在环境的「详情与清理」中逐个管理。</p></div>
+            <button data-page="environments">环境管理</button>
+          </article>
+        </div>
+      </section>
+
+      <section id="activity" tabindex="-1" class="panel">
+        <div class="field-row">
+          <div class="line">
+            <h2><svg class="icon" aria-hidden="true"><use href="#terminal"/></svg>操作记录</h2>
+            <span class="badge" id="result">暂无操作</span>
+          </div>
+          <button class="quiet" data-copy="log" disabled><svg class="icon" aria-hidden="true"><use href="#copy"/></svg>复制日志</button>
+        </div>
+        <pre id="log" tabindex="0" aria-label="最近一次操作的输出" hidden></pre>
+        <p id="empty">执行操作后，这里会显示进度和结果。</p>
+      </section>
+    </div>
+  </main>
+</div>
+
+<dialog aria-labelledby="question" aria-describedby="effect">
+  <h2 id="question"></h2>
+  <p id="effect"></p>
+  <div class="actions">
+    <button id="cancel" autofocus>取消</button>
+    <button class="danger" id="confirm">确认</button>
+  </div>
+</dialog>
+<p id="copy-feedback" role="status"></p>
+</body>
+</html>

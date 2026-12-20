@@ -1,6 +1,6 @@
 """Immutable offline packages. Callers hold the repository lock for mutations.
 
-Only the two JSON records and raw objects named by SHA-256 are read from ZIP.
+Only the JSON records and raw objects named by SHA-256 are read from ZIP.
 A file name in a component is always relative to its own new, empty directory.
 An archive never supplies installation commands or links.
 """
@@ -208,7 +208,7 @@ def _archive(path, *, verify=False, index=False):
     try:
         with zipfile.ZipFile(path) as archive:
             entries = archive.infolist()
-            if len(entries) > MAX_FILES + 2 or len(entries) != len(set(archive.namelist())):
+            if len(entries) > MAX_FILES + 3 or len(entries) != len(set(archive.namelist())):
                 raise ValueError("资源包内有过多或重复的 ZIP 条目")
             if any(e.orig_filename != e.filename or e.flag_bits & 0x61
                    or e.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
@@ -218,13 +218,23 @@ def _archive(path, *, verify=False, index=False):
             if not isinstance(info, dict) or type(info.get("version")) is not int or info["version"] != 1:
                 raise ValueError("无法识别资源包版本，请使用匹配的仓库工具")
             components = _components(info.get("metadata"))
+            metadata = info["metadata"]
+            if "validation" in metadata:
+                raise ValueError("验证记录应独立于材料清单")
+            if "validation.json" in archive.namelist():
+                record = _read(archive, "validation.json", MAX_MANIFEST)
+                if not isinstance(record, dict):
+                    raise ValueError("环境验证记录无效")
+                metadata["validation"] = record
             contents = None
             if verify or index:
                 contents = _read(archive, "contents.json", MAX_INDEX)
                 sizes = _objects(contents, components)
+                if "validation" in metadata and metadata["validation"].get("materials") != _materials(archive):
+                    raise ValueError("全面测试记录与包内材料不一致")
                 expected = {"objects/" + digest: size for digest, size in sizes.items()}
                 actual = {e.filename: e.file_size for e in entries
-                          if e.filename not in ("manifest.json", "contents.json")}
+                          if e.filename not in ("manifest.json", "contents.json", "validation.json")}
                 if actual != expected:
                     raise ValueError("资源包内的对象与清单不符")
                 if verify:
@@ -238,8 +248,7 @@ def _archive(path, *, verify=False, index=False):
 _STAGE_COMMANDS = {
     "import": "pack import",
     "export": "pack export",
-    "bundle": "pack export",
-    "source": "pack source",
+    "bundle": "env prepare",
     "git": "git export",
 }
 
@@ -302,14 +311,13 @@ def staging(root, operation, *, inputs=()):
         _finish_stage(record, operation, current=folder)
 
 
-def create(root, parts, metadata, name):
+def create(root, parts, metadata, name=None):
     """Write a single portable copy of each distinct object. Never mutate input."""
-    _name(name)
+    if name is not None:
+        _name(name)
     components = _components(metadata)
     if parts.keys() != components:
         raise ValueError("导出的组件与清单不一致")
-    dest = directory(root, "resources", "exports", create=True) / (name + ".zip")
-    exists = validate(dest, False)
     contents = {}
     seen = set()
     with staging(root, "export", inputs=parts.values()) as scratch:
@@ -322,15 +330,63 @@ def create(root, parts, metadata, name):
                     files[p.relative_to(folder).as_posix()] = _file(p, archive=out, seen=seen)
             _objects(contents, components)
             _write(out, "contents.json", contents, MAX_INDEX)
-        if exists:
-            if _hash(dest) != _hash(path):
-                raise ValueError(f"同名导出文件已有不同内容，请改用其他名称 {dest}")
-        else:
-            os.replace(path, dest)
+        if name is None:
+            key = _hash(path)
+            dest = directory(root, "resources", "packages", create=True) / (key + ".zip")
+            if not validate(dest, False) or _hash(dest) != key:
+                os.replace(path, dest)
+            return dest
+        return _publish(root, path, name)
+
+
+def _publish(root, path, name):
+    dest = directory(root, "resources", "exports", create=True) / (_name(name) + ".zip")
+    if validate(dest, False):
+        if _hash(dest) != _hash(path):
+            raise ValueError(f"同名导出文件已有不同内容，请改用其他名称 {dest}")
+    else:
+        os.replace(path, dest)
     return dest
 
 
-def import_pack(root, path, expected=None):
+def _materials(archive):
+    # Bind both the component versions and every file to the recorded run.
+    value = hashlib.sha256()
+    for name in ("manifest.json", "contents.json"):
+        value.update(hashlib.sha256(archive.read(name)).digest())
+    return value.hexdigest()
+
+
+def check_snapshot(root, key, *, require_deployed=False):
+    """Recheck bytes used during the test. Never repair them during validation."""
+    with _archive(_stored(root, key, True), index=True) as (archive, _, contents):
+        base = deployment(root, key)
+        for part, files in contents.items():
+            if validate(base / part, True):
+                if not _ready(base / part, files):
+                    raise ValueError(f"{part} 展开文件与原包不一致，请用 pack purge {key} --yes 后重试")
+            elif require_deployed:
+                raise ValueError(f"全面测试期间缺少 {part} 的展开副本，请重新测试")
+        return _materials(archive)
+
+
+def publish_verified(root, key, name, record):
+    """Append the result to a checked copy. Do not recollect or recompress inputs."""
+    _name(name)
+    with staging(root, "export") as stage:
+        path = stage / "export.zip"
+        with path.open("xb") as writer:
+            copy_pack(root, key, writer)
+        with zipfile.ZipFile(path, "a") as archive:
+            if "validation.json" in archive.namelist():
+                raise ValueError("此包已经是交付包，请直接使用原文件")
+            if record.get("materials") != _materials(archive):
+                raise ValueError("全面测试记录与包内材料不一致")
+            _write(archive, "validation.json", record, MAX_MANIFEST)
+        return _publish(root, path, name)
+
+
+def import_pack(root, path, expected=None, *, check=None):
     path = Path(path)
     if not validate(path, False):
         raise ValueError(f"没有找到资源包 {path}")
@@ -342,8 +398,9 @@ def import_pack(root, path, expected=None):
             _, digest = _transfer(src, out, MAX_BYTES + MAX_INDEX * 2)
         if expected is not None and expected != digest:
             raise ValueError("资源包与提供的 SHA-256 不一致")
-        with _archive(copy, verify=True):
-            pass
+        with _archive(copy, verify=True) as (_, metadata, _contents):
+            if check is not None:
+                check(metadata)
         dest = directory(root, "resources", "packages", create=True) / (digest + ".zip")
         if not validate(dest, False) or _hash(dest) != digest:
             os.replace(copy, dest)
@@ -535,7 +592,7 @@ def deploy_many(root, id, components):
             if validate(dest, True):
                 if not _ready(dest, files):
                     raise ValueError(f"{key} 展开文件与原包不一致，已停止。请用 pack purge {id} --yes "
-                                     "清理该包的部署副本后重试，原包和方案保留")
+                                     "清理该包的部署副本后重试，原包和当前选择保留")
                 continue
             with _exchange(root, id, key) as scratch:
                 fresh = scratch / "new"

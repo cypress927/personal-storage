@@ -13,6 +13,11 @@ impl Instance {
         Self(root)
     }
 
+    fn media() -> Self {
+        let assets = std::env::var("CLOUD_DRIVE_TEST_ASSETS").ok();
+        Self::new(assets.as_deref().unwrap_or(".work/media"))
+    }
+
     fn ffmpeg(&self) -> std::process::Command {
         let executable = if cfg!(windows) {
             "ffmpeg.exe"
@@ -104,7 +109,7 @@ fn delayed_video_track_uses_playback_timestamps_not_just_the_duration() {
 #[test]
 #[ignore = "Requires python3 -B repo.py media --install --directory .work/media"]
 fn real_visual_scan_matches_displayed_frame_at_boundaries_and_drops_all_temps() -> Result<()> {
-    let app = Instance::new(".work/media");
+    let app = Instance::media();
     let root = &app.0;
     let path = root.join("objects/movie");
     // 1 fps. Red at 0 and 1, green from 2, blue from 3 until the end.
@@ -293,7 +298,7 @@ fn missing_tools_non_objects_and_failed_cleanup_have_closed_boundaries() {
 #[test]
 #[ignore = "Requires python3 -B tools/media.py --directory .work/media"]
 fn real_decoding_discards_frames_even_if_inference_fails() -> Result<()> {
-    let app = Instance::new(".work/media");
+    let app = Instance::media();
     let root = &app.0;
     assert!(available(root, false));
     let path = root.join("objects/movie");

@@ -12,7 +12,11 @@ from .paths import digest, directory, validate
 
 MODELS = ("faces", "clip")
 HELPERS = {"ffmpeg": ("ffmpeg", "ffprobe"), "speech": ("whisper-cli",), "rclone": ("rclone",)}
-SAMPLES = ("astronaut.png", "chelsea.png")
+SAMPLE_DIGESTS = {
+    "astronaut.png": "88431cd9653ccd539741b555fb0a46b61558b301d4110412b5bc28b5e3ea6cb5",
+    "chelsea.png": "596aa1e7cb875eb79f437e310381d26b338a81c2da23439704a73c4651e8c4bb",
+}
+SAMPLES = tuple(SAMPLE_DIGESTS)
 
 
 def names(root, part):
@@ -54,26 +58,29 @@ def copy_files(root, source, dest, part):
         shutil.copy(source / name, dest / name)
 
 
+def local_source(root, env, part):
+    """Use the same allowlist for the up-front inventory and collection."""
+    for subpath in ((".work", "media"), (), ("dist",)):
+        base = directory(root, *subpath)
+        source = base / folder(part)
+        if validate(source, True) and check(root, env, base, part):
+            return source
+    return None
+
+
 def collect(root, env, args, part, dest, source=None):
     if part == "fixtures":
-        if not source:
-            raise ValueError("请用 --input fixtures=目录 明确提供 astronaut.png 和 chelsea.png")
-        copy_files(root, source, dest, part)
-        return {"version": "1"}
+        raise ValueError("测试样本需要先准备或导入完整环境")
+    source = source or local_source(root, env, part)
     if source:
         copy_files(root, source, directory(dest, folder(part), create=True), part)
     else:
-        for base in [root, root / "dist", root / ".work/media"]:
-            if check(root, env, base, part):
-                copy_files(root, base / folder(part), directory(dest, folder(part), create=True), part)
-                break
-        else:
-            if not environment.permission(args, part):
-                raise ValueError(f"本地缺少或未通过校验的 {part}，请用 --input {part}=目录 或允许联网获取")
-            cmd = ([sys.executable, "-B", "tools/models.py", "install", part, "--directory", str(dest)]
-                   if part in MODELS else helper_command(dest, part))
-            if subprocess.run(cmd, cwd=root, env=env).returncode:
-                raise ValueError(f"{part} 获取失败，请按上方提示修复后重试")
+        if args.offline:
+            raise ValueError(f"本地缺少或未通过校验的 {part}，请允许联网后重新准备")
+        cmd = ([sys.executable, "-B", "tools/models.py", "install", part, "--directory", str(dest)]
+               if part in MODELS else helper_command(dest, part))
+        if subprocess.run(cmd, cwd=root, env=env).returncode:
+            raise ValueError(f"{part} 获取失败，请按上方提示修复后重试")
     if not check(root, env, dest, part):
         raise ValueError(f"{part} 与项目固定清单不匹配，请检查指定目录")
     spec = "models.json" if part in MODELS else ("rclone.py" if part == "rclone" else "media.py")
@@ -86,8 +93,14 @@ def stage(root, env, args, parts, base):
     for part in parts:
         if part not in paths:
             if part == "fixtures":
-                raise ValueError("请为 fixtures 选择已导入的样本包")
-            collect(root, env, args, part, base)
+                raise ValueError("请先用 env prepare 准备完整环境，或用 pack import 导入已验证的环境")
+            if getattr(args, "real", None):
+                source = local_source(root, env, part)
+                if not source:
+                    raise ValueError(f"本机缺少 {part}，请先用 env prepare 准备材料或导入完整环境")
+                collect(root, env, args, part, base, source)
+            else:
+                collect(root, env, args, part, base)
         elif part == "fixtures":
             copy_files(root, paths[part], base, part)
         else:

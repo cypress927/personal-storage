@@ -1,8 +1,10 @@
-"""Named selections contain policy and immutable package IDs, never local paths."""
+"""Select a whole environment. Only deploy the parts needed by the operation."""
+from datetime import datetime
 import platform
 import re
 
-from .paths import check_lock, directory, load, save_json, validate
+from . import packages
+from .paths import check_lock, directory, load, save_json
 
 BUILD = ("rust", "cargo", "v8")
 UI = ("node", "playwright", "browser")
@@ -13,11 +15,8 @@ NATIVE = APPLE + WINDOWS
 BASE_COMPONENTS = BUILD + UI + MEDIA + ("fixtures",)
 COMPONENTS = BASE_COMPONENTS + NATIVE
 REAL = {"media": ("ffmpeg", "faces", "clip"), "vision": ("fixtures", "ffmpeg", "faces", "clip"),
-        "webdav": ("rclone",), "all": ("fixtures", "ffmpeg", "faces", "clip", "rclone")}
-SCOPES = {"build": BUILD, "ui": BUILD + UI, "full": BUILD + UI + MEDIA}
-POLICIES = {"offline": "只用本地资源", "ask": "缺少时询问", "allow": "可联网补齐"}
+        "webdav": ("rclone",), "all": ("fixtures",) + MEDIA}
 PLATFORM_SPECIFIC = {"rust", "v8", "node", "browser", "ffmpeg", "speech", "rclone", *NATIVE}
-PROFILE_VERSION = 1
 
 
 def native_parts():
@@ -27,7 +26,6 @@ def native_parts():
 
 
 def build_parts():
-    """Local build requirements differ from the opt-in export presets."""
     return BUILD + native_parts()
 
 
@@ -50,94 +48,80 @@ def target():
                          "Linux": "unknown-linux-gnu"}.get(os_name, os_name.lower())
 
 
-def check_name(name):
-    if (not isinstance(name, str) or not re.fullmatch(r"\w[\w-]{0,47}", name)
-            or re.fullmatch(r"system|package|con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]", name, re.I)):
-        raise ValueError("方案名请用 1 到 48 个汉字、字母、数字、下划线或短横线，避免系统保留名")
+FULL = "test --full"
+
+
+def validate_record(record, meta):
+    def sha(value):
+        return isinstance(value, str) and packages.SHA.fullmatch(value)
+
+    source = record.get("source") if isinstance(record, dict) else None
+    if (not isinstance(source, dict) or not sha(source.get("code")) or source.get("lock") != meta["lock"]
+            or not sha(record.get("materials")) or not sha(record.get("snapshot"))
+            or record.get("scope") != FULL or type(record.get("status")) is not int or record["status"] != 0
+            or record.get("network") != "offline" or "source_after" in record
+            or not isinstance(record.get("host"), dict) or record["host"].get("target") != meta["target"]
+            or not isinstance(record.get("tools"), dict) or record["tools"].get("target") != meta["target"]
+            or record.get("sources") != dict.fromkeys(meta["components"], record["snapshot"])):
+        raise ValueError("完整环境的全面测试记录无效，请使用通过全面测试的交付包")
+    try:
+        datetime.fromisoformat(record["time"])
+    except (KeyError, ValueError, TypeError) as exc:
+        raise ValueError("全面测试记录缺少有效时间") from exc
+
+
+def check_environment(root, meta, *, importing=False):
+    if type(meta.get("environment")) is not int or meta["environment"] != 1 or not isinstance(meta.get("components"), dict):
+        raise ValueError(meta.get("error") or "不支持此资源包，请使用通过全面测试的完整环境 ZIP")
+    if meta.get("target") != target():
+        raise ValueError(f"平台不匹配，该环境为 {meta.get('target')}，需要 {target()}")
+    parts = meta["components"]
+    diff = set(available_components()).symmetric_difference(parts)
+    if diff:
+        raise ValueError("完整环境中的组件与要求不符 · " + "、".join(sorted(diff)))
+    check_lock(root / "Cargo.lock", meta)
+    check_lock(root / "Cargo.lock", parts["cargo"])
+    revision = parts["playwright"].get("revision")
+    if not revision or revision != parts["browser"].get("revision"):
+        raise ValueError("Playwright 和 Chromium 版本不匹配，请重新准备环境")
+    if "validation" in meta:
+        validate_record(meta["validation"], meta)
+    elif importing:
+        raise ValueError("这是开发者准备的快照，缺少全面测试记录，请导入正式导出的完整环境")
 
 
 def system():
     return {"name": "system", "network": "allow", "sources": dict.fromkeys(COMPONENTS, "system")}
 
 
-def from_package(key, parts):
-    """Packages without native tools retain their original system dependency."""
-    check_platform(parts)
-    sources = {part: "system" if part in NATIVE else "off" for part in COMPONENTS}
-    for part in COMPONENTS:
-        if part in parts:
-            sources[part] = key
-    return {"network": "offline", "sources": sources}
-
-
 def active(root):
     path = directory(root, ".local") / "settings.json"
     name = load(path, {"active": "system"}).get("active")
-    if name != "system":
-        check_name(name)
+    if name != "system" and (not isinstance(name, str) or not re.fullmatch("[0-9a-f]{64}", name)):
+        raise ValueError("当前环境设置已失效，请用 env reset 恢复本机环境或重新导入整包")
     return name
 
 
-def names(root):
-    return sorted(p.stem for p in directory(root, ".local", "profiles").glob("*.json"))
-
-
-def _profile_file(root, name, *, create=False):
-    """Use the saved spelling even on case-insensitive file systems."""
-    check_name(name)
-    path = directory(root, ".local", "profiles", create=create) / (name + ".json")
-    exists = validate(path, False)
-    if exists and name not in names(root):
-        raise ValueError("已存在同名方案，请用 env list 查看并使用原名，修改时加 --replace")
-    return path, exists
+def activate(root, key):
+    save_json(directory(root, ".local", create=True) / "settings.json", {"active": key})
+    print("已切换到本机环境" if key == "system" else f"已启用完整环境 {key} · 离线使用")
 
 
 def read(root, name=None):
-    if name is None:
-        name = active(root)
+    name = active(root) if name is None else name
     if name == "system":
         return system()
-    path, _ = _profile_file(root, name)
-    profile = load(path)
-    if profile is None:
-        raise ValueError(f"找不到方案 {name}，请执行 env list 或 env reset")
-    sources = profile.get("sources")
-    if "version" in profile:
-        version = profile.pop("version")
-        if type(version) is not int or version != PROFILE_VERSION:
-            raise ValueError(f"不支持方案 {name} 的格式版本，可用 env reset 恢复本机方案")
-    elif isinstance(sources, dict):
-        # A legacy SDK-only profile cannot be distinguished from an unversioned
-        # profile that lost its MSVC key. Preserve the historical host default.
-        legacy = (BASE_COMPONENTS, BASE_COMPONENTS + APPLE, BASE_COMPONENTS + APPLE + ("windows-sdk",))
-        if any(sources.keys() == set(keys) for keys in legacy):
-            missing = set(NATIVE).difference(sources)
-            sources.update(dict.fromkeys(missing, "system"))
-            defaults = [part for part in native_parts() if part in missing]
-            if defaults:
-                print(f"旧方案 {name} 未记录 {'、'.join(defaults)}，沿用本机。请用 env show 核对来源。")
-    if (profile.get("name") != name or profile.get("network") not in tuple(POLICIES)
-            or not isinstance(sources, dict) or set(sources) != set(COMPONENTS)
-            or not all(isinstance(i, str) and re.fullmatch(r"system|off|[0-9a-f]{64}", i)
-                       for i in sources.values())):
-        raise ValueError(f"方案 {name} 格式异常，可用 env reset 后重新保存")
-    return profile
+    key = name if re.fullmatch("[0-9a-f]{64}", name) else identify(root, name)
+    check_environment(root, packages.inspect_pack(root, key))
+    return {"name": key, "network": "offline", "sources": dict.fromkeys(COMPONENTS, key)}
 
 
 def summary(profile):
-    label = f"环境 {profile['name']} · {POLICIES[profile['network']]}"
-    for part in native_parts():
-        source = profile["sources"][part]
-        label += f" · {part}=" + {"system": "本机", "off": "关闭"}.get(source, source[:12])
-    return label
-
-
-def references(root, key):
-    return [name for name in names(root) if key in read(root, name)["sources"].values()]
+    label = "本机" if profile["name"] == "system" else "完整环境 " + profile["name"][:12]
+    return label + (" · 仅用本地资源" if profile["network"] == "offline" else " · 可联网获取依赖")
 
 
 def identify(root, prefix):
-    from . import packages
     if not re.fullmatch("[0-9a-f]{8,64}", prefix):
         raise ValueError("请输入资源包 SHA-256 或至少 8 位的唯一前缀")
     matches = [key for key in packages.list_packs(root) if key.startswith(prefix)]
@@ -146,123 +130,34 @@ def identify(root, prefix):
     return matches[0]
 
 
-def pairs(items):
-    result = {}
-    for item in items or ():
-        part, _, value = item.partition("=")
-        if part not in COMPONENTS or not value or part in result:
-            raise ValueError("请为每个组件指定一个来源，例如 rust=system")
-        result[part] = value
-    check_platform(result)
-    return result
-
-
-def configure(root, args):
-    from . import packages
-    path, exists = _profile_file(root, args.name, create=True)
-    if args.package:
-        key = identify(root, args.package)
-        parts = packages.inspect_pack(root, key)["components"]
-        profile = from_package(key, parts)
-    else:
-        profile = read(root, args.base or (args.name if exists else "system"))
-    profile["name"] = args.name
-    if args.network:
-        profile["network"] = args.network
-    for part, source in pairs(args.overrides).items():
-        if source not in ("off", "system"):
-            source = identify(root, source)
-            if part not in packages.inspect_pack(root, source)["components"]:
-                raise ValueError(f"所选包不包含 {part}")
-        profile["sources"][part] = source
-    if exists and not args.replace:
-        if read(root, args.name) != profile:
-            raise ValueError("修改原方案请加 --replace，或使用新名称")
-        print(f"{summary(profile)} · 已是指定配置")
-        return
-    save_json(path, dict(profile, version=PROFILE_VERSION))
-    print(f"已保存方案 · {summary(profile)}")
-
-
 def resolve(root, sources, components):
     """Only open packages for requested parts. Never substitute another source."""
-    from . import packages
     components = tuple(components)
     check_platform(components)
-    groups = {}
-    paths, details = {}, {}
-    for part in components:
-        key = sources[part]
-        if key == "off":
-            raise ValueError(f"方案未启用 {part}，请用 env save 修改来源或选择其他方案")
-        if key != "system":
-            groups.setdefault(key, []).append(part)
-    for key, parts in groups.items():
-        print(f"正在校验和准备 {key[:12]} · " + "、".join(parts), flush=True)
-        try:
-            meta = packages.inspect_pack(root, key)
-            for part in parts:
-                info = meta["components"].get(part)
-                if not isinstance(info, dict):
-                    raise ValueError(f"缺少 {part}")
-                if part in PLATFORM_SPECIFIC and meta.get("target") != target():
-                    raise ValueError(f"{part} 与本机不兼容，包为 {meta.get('target')}，需要 {target()}")
-                if part == "cargo":
-                    info = check_lock(root / "Cargo.lock", info)
-                details[part] = info
-            paths.update(packages.deploy_many(root, key, parts))
-            if "windows-sdk" in parts:
-                from . import windows_sdk
-                windows_sdk.verify_package(paths["windows-sdk"], details["windows-sdk"])
-            if "msvc" in parts:
-                from . import windows_msvc
-                windows_msvc.verify_package(paths["msvc"], details["msvc"])
-        except (ValueError, OSError) as error:
-            raise ValueError(f"资源包 {key[:12]} 无法提供 {', '.join(parts)}，{error}") from error
+    ids = {sources[part] for part in components}
+    if not ids or ids == {"system"}:
+        return {}, {}
+    if len(ids) != 1:
+        raise ValueError("同一操作只能使用一个完整环境")
+    key = ids.pop()
+    print(f"正在校验和准备 {key[:12]} · " + "、".join(components), flush=True)
+    try:
+        meta = packages.inspect_pack(root, key)
+        details = {}
+        for part in components:
+            info = meta["components"].get(part)
+            if not isinstance(info, dict):
+                raise ValueError(f"缺少 {part}")
+            if part in PLATFORM_SPECIFIC and meta.get("target") != target():
+                raise ValueError(f"{part} 与本机不兼容，包为 {meta.get('target')}，需要 {target()}")
+            details[part] = check_lock(root / "Cargo.lock", info) if part == "cargo" else info
+        paths = packages.deploy_many(root, key, components)
+        if "windows-sdk" in paths:
+            from . import windows_sdk
+            windows_sdk.verify_package(paths["windows-sdk"], details["windows-sdk"])
+        if "msvc" in paths:
+            from . import windows_msvc
+            windows_msvc.verify_package(paths["msvc"], details["msvc"])
+    except (ValueError, OSError) as error:
+        raise ValueError(f"资源包 {key[:12]} 无法提供 {', '.join(components)}，{error}") from error
     return paths, details
-
-
-def run(root, args):
-    action = args.operation
-    if action == "list":
-        current = active(root)
-        for name in ["system", *names(root)]:
-            print("→" if name == current else " ", name)
-    elif action == "show":
-        profile = read(root, args.name)
-        print(summary(profile))
-        for key in available_components():
-            print(f"  {key:<12} {profile['sources'][key]}")
-    elif action == "report":
-        from . import reports
-        record = reports.latest(root, args.scope)
-        if not record:
-            print("尚未执行预检、构建或测试")
-        else:
-            import json
-            if args.interactive:
-                print(reports.summary(record))
-            print(json.dumps(record, indent=2, ensure_ascii=False))
-    elif action == "delete":
-        path, exists = _profile_file(root, args.name)
-        current = active(root)
-        active_path = path.with_name(current + ".json")
-        if current == args.name or (exists and current != "system" and validate(active_path, False)
-                                    and active_path.samefile(path)):
-            raise ValueError("请先用 env reset 或 env use 切换当前方案")
-        if not args.yes:
-            raise ValueError("删除方案请加 --yes，原包不受影响")
-        if not exists:
-            print(f"方案 {args.name} 已不存在，资源包保留")
-            return 0
-        path.unlink()
-        print(f"已移除方案 {args.name}，资源包保留")
-    else:
-        if action == "save":
-            configure(root, args)
-            if not args.use:
-                return 0
-        profile = system() if action == "reset" else read(root, args.name)
-        save_json(directory(root, ".local", create=True) / "settings.json", {"active": profile["name"]})
-        print("当前" + summary(profile))
-    return 0

@@ -80,19 +80,8 @@ class VersionTests(unittest.TestCase):
     def test_export_and_snapshot_are_independent_of_user_files(self):
         self.assertEqual(vcs.revision(self.root), self.sha)
         self.assertEqual(vcs.revision(self.root / ".work"), "unknown")
-        dest = self.root / ".work" / "source"
-        dest.mkdir()
         (self.root / "local.env").write_bytes(b"token")
-        self.assertEqual(vcs.snapshot(self.root, dest)["version"], self.sha)
-        self.assertEqual(list(dest.iterdir()), [dest / "程序"])
-        self.assertEqual((dest / "程序").read_bytes(), b"original")
-        if os.name != "nt":
-            self.assertTrue(os.access(dest / "程序", os.X_OK))
         self.script.write_bytes(b"private")
-        other = self.root / ".work" / "second"
-        other.mkdir()
-        with self.assertRaises(ValueError):
-            vcs.snapshot(self.root, other)
         for _ in range(2):
             self.assertEqual(self.action("export"), 0)
         path = self.root / "resources" / "exports" / f"source-{self.sha}.zip"
@@ -148,22 +137,6 @@ class VersionTests(unittest.TestCase):
         self.assertEqual(self.action("export"), 0)
         self.assertFalse(archive.parent.exists())
         self.assertEqual((self.root / "user.zip").read_bytes(), b"keep")
-
-    def test_combined_export_retry_reclaims_only_owned_source_archive(self):
-        import repo
-        from tools.repository import bundles, reports
-
-        def fixture(root, env, args, part, dest, source):
-            (dest / "collected").write_bytes(b"fixture")
-            return {"version": "fixture"}
-
-        (self.root / "Cargo.lock").write_bytes(b"lock")
-        args = repo.parse(["pack", "export", "local", "--components", "faces", "--with-source", "--offline"])
-        with patch.object(bundles.assets, "collect", side_effect=fixture), \
-                patch.object(reports, "evidence", return_value={}):
-            self.check_source_retry(lambda: bundles.export(self.root, os.environ.copy(), args, None), "pack export")
-        with zipfile.ZipFile(self.root / "resources/exports/local.zip") as archive:
-            self.assertIn('"程序"', archive.read("contents.json").decode())
 
     def test_protected_files_and_refs(self):
         (self.root / "resources").mkdir()
@@ -262,10 +235,3 @@ class VersionTests(unittest.TestCase):
         self.script.unlink()
         self.assertEqual(self.action("stage", "程序"), 0)
         self.assertEqual(self.git("ls-files"), "")
-
-    def test_menu_confirmation(self):
-        self.assertEqual(vcs.plan(lambda *_: "0"), [])
-        self.assertEqual(vcs.plan(lambda *_: "1"), ["git", "status"])
-        with patch("builtins.input", return_value="origin"):
-            self.assertEqual(vcs.plan(unittest.mock.Mock(side_effect=["15", "0"])), [])
-            self.assertEqual(vcs.plan(unittest.mock.Mock(side_effect=["15", "1"])), ["git", "push", "origin"])

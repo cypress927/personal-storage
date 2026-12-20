@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import stat
 import tempfile
@@ -15,6 +16,15 @@ TOOL_DIRS = {
     "CLOUD_DRIVE_MSVC_BIN": ("cl", "link", "lib"),
     "CLOUD_DRIVE_SDK_BIN": ("rc", "mt"),
 }
+
+
+def project_version(root):
+    manifest = root / "Cargo.toml"
+    if not validate(manifest, False):
+        return ""
+    package = manifest.read_text(encoding="utf-8").split("[dependencies]")[0]
+    match = re.search(r'^version\s*=\s*"([^"]+)"', package, re.M)
+    return match[1] if match else ""
 
 
 def script_path(filename):
@@ -105,7 +115,7 @@ def check_lock(path, info):
     if expected != current["lock"]:
         if "lock_format" in info or expected not in (
                 digest(path), hashlib.sha256(_text_bytes(path).replace(b"\n", b"\r\n")).hexdigest()):
-            raise ValueError("Cargo.lock 已变化，请更换依赖包或明确改用 cargo=system")
+            raise ValueError("Cargo.lock 已变化，请更换完整环境或用 env reset 切换到本机")
     return {**info, **current, "version": current["lock"][:12]}
 
 

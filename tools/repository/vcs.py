@@ -6,7 +6,6 @@ from pathlib import Path
 import re
 import stat
 import subprocess
-import tempfile
 import zipfile
 
 from . import packages
@@ -59,36 +58,6 @@ def add_parser(actions):
             sub.add_argument("-m", "--message", required=True, help="提交说明")
 
 
-def plan(choose):
-    options = {str(i): title for i, title in enumerate(ACTIONS.values(), 1)}
-    key = choose("版本管理 · 远端操作使用 Git 已有的身份验证", options)
-    if key == "0":
-        return []
-    action = list(ACTIONS)[int(key) - 1]
-    args = ["git", action]
-    if action in READ:
-        return args
-    if action in REMOTE:
-        args.append(input("已配置的远端名称 [origin] > ").strip() or "origin")
-    if action in REF:
-        label = "本地分支名" if action in ("create", "switch") else "分支、标签或提交号"
-        args.append(input(label + "，留空取消 > ").strip())
-    if action in ("stage", "unstage"):
-        args.append(input("仓库相对文件路径，留空取消 > ").strip())
-    if action == "commit":
-        print("用 Git 暂存指定文件，选择“查看将要提交的改动”可核对范围。不会自动暂存。")
-        args.extend(["-m", input("提交说明，留空取消 > ").strip()])
-    if action == "export":
-        print("保存到 resources/exports/。未提交的内容不会进入快照。")
-    if not args[-1]:
-        return []
-    if args[-1].startswith("-"):
-        print("请提供不以短横线开头的名称或说明。")
-        return []
-    detail = ACTIONS[action] + " " + " ".join(args[2:])
-    return args if choose("请核对本次操作 · " + detail, {"1": "执行"}) == "1" else []
-
-
 def _git(root, *args, env=None, **kwargs):
     if not (root / ".git").exists():
         raise ValueError("当前目录没有独立的 Git 仓库。请在完整的 Git 检出目录使用版本管理。")
@@ -138,13 +107,10 @@ def _tree(root, sha, env=None):
 
 
 @contextmanager
-def _archive(root, env=None, *, bundle=None):
+def _archive(root, env=None):
     sha = _read(root, "rev-parse", "--verify", "HEAD", env=env)
     _tree(root, sha, env)
-    # Keep a combined export's scratch files under its existing ownership
-    # record so retrying either command cannot discard the other's work.
-    scratch = packages.staging(root, "git") if bundle is None else tempfile.TemporaryDirectory(dir=bundle)
-    with scratch as folder:
+    with packages.staging(root, "git") as folder:
         path = Path(folder) / "git.zip"
         with path.open("xb") as output:
             if _git(root, "archive", "--format=zip", sha, env=env, stdout=output).returncode:
@@ -154,25 +120,6 @@ def _archive(root, env=None, *, bundle=None):
                 if stat.S_ISLNK(member.external_attr >> 16):
                     raise ValueError(f"源码归档不能包含符号链接 {member.filename}")
         yield sha, path
-
-
-def snapshot(root, dest, env=None):
-    """Collect committed sources for a combined package matching the active lockfile."""
-    parts = dest.relative_to(root / ".work").parts
-    if not parts or ".." in parts:
-        raise ValueError("源码组件仅在 .work/ 中准备")
-    directory(root, ".work", *parts, create=True)
-    if any(dest.iterdir()):
-        raise ValueError("源码组件需要空目录")
-    if _read(root, "status", "--porcelain", "--untracked-files=no", env=env):
-        raise ValueError("已跟踪文件有改动。提交后再导出含源码的环境，或用 git export 单独导出当前提交。")
-    with _archive(root, env, bundle=dest.parent) as (sha, path), zipfile.ZipFile(path) as archive:
-        for member in archive.infolist():
-            packages.check_resource_dirs(member.filename.split("/")[:-1], member.filename)
-            file = Path(archive.extract(member, dest))
-            if not member.is_dir() and (member.external_attr >> 16) & 0o111:
-                file.chmod(0o755)
-    return {"version": sha}
 
 
 def _export(root):

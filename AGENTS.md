@@ -58,6 +58,7 @@
 - 传输、校验、保存分开。逻辑配额按引用计量，物理去重不改变配额。关闭索引保留结果，清除另行确认，整站备份包含已有索引。详见[后台任务与搜索定位](docs/后台任务与搜索定位.md)。
 - 先用能复现具体问题的最小测试，再按受影响的范围验证其他入口。涉及交互时检查窄屏、缩放、滚动、焦点和失败后的再次操作。
 - 使用[仓库工具](docs/构建.md)管理构建和验证。开发缓存、临时文件和测试实例放在仓库内的 `.work/`。不要用日常实例的 `data/` 做测试。日常优先用 `python3 repo.py test --all` 或 `test --ui`，两者复用编译产物，保留 `dist/`。发布用 `verify` 或 `verify --ui`，文档检查通过后会清理编译产物并重建 `dist/` 中的程序。
+- 仓库环境整体选择。普通用户导入完整环境后构建。开发者用 `env prepare` 从本机准备，再运行 `test --full`，通过后才能 `pack export`。局部测试和发布程序的 `verify` 都不能替代这次验证。不要给图形界面另写导出或补包流程。
 
 ## 媒体空间改造交接
 
@@ -83,4 +84,5 @@
 | 哪些数据库可打开或恢复 | [唯一建库与结构检查入口](src/database.rs)、[整站快照](src/backup.rs) | [不完整目录、异构库和恢复演练](tests/ops.py) |
 | 外部备份的归属、调度、取回与轮换 | [单向规则](docs/单向备份设计.md)、[任务与存储](src/remote/mod.rs)、[调度](src/remote/worker.rs)、[界面](web/remote.js) | [文件](tests/remote_files.py)、[空机恢复](tests/remote_site.py)、[交互](tests/remote_ui.cjs)、[存储适配](src/remote/storage/tests.rs) |
 | 构建或清理会影响哪些目录 | [仓库脚本](repo.py)、[组件来源与预检](tools/repository/environment.py) | [隔离目录中的清理、版本检查和发布测试](tests/repo_check.py) |
-| 环境如何提取、组合和独立恢复 | [设计与边界](docs/仓库环境与离线资源.md)、[进度](docs/仓库环境改造进度.md)、[Windows 接手](docs/Windows环境接手.md) | [仓库工具回归](tests/repository/)，运行 `python3 -B tests/repo_check.py` |
+| 如何准备、验证、交付和恢复完整环境 | [当前规则与进度](docs/完整环境与仓库界面.md)、[构建说明](docs/构建.md)、[环境准备](tools/repository/prepare.py)、[交付检查](tools/repository/delivery.py) | [仓库工具回归](tests/repository/)，运行 `python3 -B tests/repo_check.py`，需允许本机回环 |
+| 仓库管理界面与命令行如何共用操作 | [本机界面](tools/repository/gui/index.html)、[服务与命令白名单](tools/repository/gui_server.py)、[命令参数](tools/repository/commands.py) | [请求防重、刷新、退出与文件边界](tests/repository/test_gui_server.py) |

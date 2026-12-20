@@ -22,8 +22,8 @@ class RealMaterialTests(unittest.TestCase):
         self.env = {"PATH": "selected", "PROFILE": "release"}
         self.python = [sys.executable, "-B"]
 
-    def plan(self, name, expected):
-        args = SimpleNamespace(real=name)
+    def plan(self, name, expected, *, full=False):
+        args = SimpleNamespace(real=name, full=full)
         with patch.object(real.assets, "stage") as stage:
             commands = real.commands(self.root, self.env, args, self.base)
         stage.assert_called_once()
@@ -59,11 +59,29 @@ class RealMaterialTests(unittest.TestCase):
         self.assertEqual(self.env["CLOUD_DRIVE_TEST_RCLONE"], str(self.base / "helpers" / executable))
 
     def test_all_combines_overlapping_video_passes(self):
-        commands = self.plan("all", ["ffmpeg", "faces", "clip", "fixtures", "rclone"])
-        self.assertEqual(len(commands), 5)
+        commands = self.plan("all", ["ffmpeg", "faces", "clip", "fixtures", "rclone", "speech"])
+        self.assertEqual(len(commands), 6)
+        self.assertTrue(any("whisper-cli" in cmd[0] for cmd in commands))
         video, = [cmd for cmd in commands if "tests/video.py" in cmd]
         self.assertIn("--models", video)
         self.assertIn("--portrait", video)
+
+    def test_full_uses_staged_speech_and_ignored_decoder_checks(self):
+        commands = self.plan("all", ["ffmpeg", "faces", "clip", "fixtures", "rclone", "speech"], full=True)
+        speech, = [cmd for cmd in commands if "whisper-cli" in cmd[0]]
+        self.assertIn(str(self.base / "helpers/ggml-base.bin"), speech)
+        self.assertIn(str(self.base / "silence.wav"), speech)
+        self.assertGreater((self.base / "silence.wav").stat().st_size, 32000)
+        cargo, = [cmd for cmd in commands if cmd[0] == "cargo"]
+        for flag in ("--offline", "--ignored", "video::tests::real_visual_scan", "video::tests::real_decoding"):
+            self.assertIn(flag, cargo)
+
+    def test_local_real_tests_do_not_download_missing_materials(self):
+        args = SimpleNamespace(real="webdav", profile="system")
+        with patch.object(real.assets, "local_source", return_value=None), \
+                patch.object(real.assets, "collect", side_effect=AssertionError("download")), \
+                self.assertRaisesRegex(ValueError, "env prepare"):
+            real.commands(self.root, self.env, args, self.base)
 
     def test_missing_sample_cannot_fall_back_to_a_user_directory(self):
         initial = self.env.copy()

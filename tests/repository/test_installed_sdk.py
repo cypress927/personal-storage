@@ -40,28 +40,20 @@ class InstalledSdkTests(unittest.TestCase):
             dependency.start()
             self.addCleanup(dependency.stop)
 
-    def test_runtime_data_stops_sdk_export_before_copy_or_publication(self):
-        import repo
-        from tools.repository import bundles
-
+    def test_runtime_data_stops_sdk_collection_before_copy(self):
         original = self.kits / "Testing/data/objects/example"
         write(original, b"private")
-        write(self.root / "Cargo.lock", b"lock")
-        archive = self.root / "resources/exports/kit.zip"
-        with patch.object(profiles, "target", return_value="x86_64-pc-windows-msvc"), \
-                patch.object(bundles.vcs, "revision", return_value="test"), redirect_stdout(io.StringIO()):
-            args = repo.parse(["pack", "export", "kit", "--offline", "--components", "windows-sdk",
-                               "--sdk-source", "installed", "--input", f"windows-sdk={self.kits}"])
+        env = {"WINDOWSSDKDIR": str(self.kits)}
+        with redirect_stdout(io.StringIO()):
             with self.assertRaisesRegex(ValueError, "运行数据"):
-                bundles.export(self.root, {"PATH": ""}, args, None)
-            self.assertFalse(archive.exists())
-            self.assertFalse(list((self.root / ".work/tmp").iterdir()))
+                sdk.check_installed(None, NEW, env)
+            with self.assertRaisesRegex(ValueError, "运行数据"):
+                sdk.collect(self.dest, None, True, origin="installed", version=NEW, env=env)
+            self.assertFalse(list(self.dest.iterdir()))
             self.assertEqual(original.read_bytes(), b"private")
-            with self.assertRaisesRegex(ValueError, "运行数据"):
-                sdk.check_installed(self.kits, NEW, {})
             (self.kits / "Testing/data").rename(self.kits / "excluded")
-            bundles.export(self.root, {"PATH": ""}, args, None)
-            self.assertTrue(archive.is_file())
+            info = sdk.collect(self.dest, None, True, origin="installed", version=NEW, env=env)
+            sdk.verify_package(self.dest, info)
 
     def test_preview_honors_explicit_root_version_and_numeric_order(self):
         env = {"WINDOWSSDKDIR": "invalid", "WINDOWSSDKVERSION": "10.0.111.0\\"}

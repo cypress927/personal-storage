@@ -1,6 +1,6 @@
 # Windows 环境接手 · 2026-12-20
 
-> **整套迁移请看[把源码和环境一起带走](构建.md#把源码和环境一起带走)。** Windows x64 可以从本机分别提取安装版 SDK 和 MSVC。`pack source PACK_ID --portable` 可另存一份解压即选用包内工具的仓库。接手开发先看[当前进度](仓库环境改造进度.md)和[旧版本复核反例](Windows离线环境复核.md)。
+> **历史记录**　本文保留旧版组件组合、提取实验和平台复核材料。逐项选择、混搭、数字菜单和源码合包命令已退出当前流程。操作请看[构建说明](构建.md)，本轮规则与进度见[完整环境与仓库界面](完整环境与仓库界面.md)。
 
 分支 `codex/repository-environments`，设计起点 `07fc0d5`，核心实现 `21b6bae`。`25bc359` 完成逐项选择和 Rust 提取，`6b8c0b6` 增加了 macOS 可选原生组件和独立验证脚本。Windows x64 在此基础上增加独立的 `windows-sdk` 和 `msvc` 选项。日常操作见[构建用法](构建.md#便携-msvc)，实测与限制见[进度](仓库环境改造进度.md)。复测前请读 [AGENTS.md](../AGENTS.md) 和 [设计基线](仓库环境与离线资源.md)。
 
@@ -139,6 +139,6 @@ Windows x64 上执行 `py -3 -B repo.py pack export --components windows-sdk --s
 
 ## 5. 修改入口与验收收尾
 
-- [选择与范围](../tools/repository/profiles.py)、[菜单与命令](../tools/repository/commands.py)、[材料采集](../tools/repository/collect.py)、[组合导出](../tools/repository/bundles.py)、[进程绑定和预检](../tools/repository/environment.py)、[报告](../tools/repository/reports.py)。旧方案、非 Windows 平台和本机构建需继续可用。SDK 缺失应在清理发布程序之前发现。
+- [选择与范围](../tools/repository/profiles.py)、[菜单与命令](../tools/repository/commands.py)、[材料采集](../tools/repository/collect.py)、[组合导出](https://github.com/cypress927/personal-storage/blob/deb938b3f92bd1d6dcbdcde40f3c550baed532b7/tools/repository/bundles.py)、[进程绑定和预检](../tools/repository/environment.py)、[报告](../tools/repository/reports.py)。旧方案、非 Windows 平台和本机构建需继续可用。SDK 缺失应在清理发布程序之前发现。
 - [恢复与报告](构建.md#环境管理验证和恢复)复测要覆盖导入导出暂存被占用后重启重试、只读部署清理、活动方案同文件异名保护，以及编译所需许可文件变更使旧证据失效。在对应平台以普通用户复测，跳过的用例单列。仅在隔离副本中，分别破坏原包和已展开的文件。前者应停止并提示重新导入，后者应停止并提示清理该包的部署副本。确认脚本没有换用系统工具、下载或覆盖损坏文件，按提示操作后再试。
 - [自动检查](../tests/repository/) 包含 Windows 环境变量模拟、来源选择、混用、离线和清理测试。新增 Windows 实机结果时记录实际命令、退出码、工具及 SDK 版本、是否隔离系统 Rust/SDK、是否允许联网、跳过项和剩余限制。把结论同步到本页、[进度](仓库环境改造进度.md)、[构建说明](构建.md)。未运行的组合一律保留未验证标记。

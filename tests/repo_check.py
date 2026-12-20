@@ -128,54 +128,17 @@ class RepositoryTests(unittest.TestCase):
             self.assertFalse(self.repo.TARGET.exists())
             self.assertFalse(self.output.exists())
 
-    def test_menu_cancel_and_help_do_not_clean(self):
+    def test_default_gui_and_headless_do_not_clean_or_hold_the_repository_lock(self):
         write(self.stale)
         write(self.output)
-        with patch("builtins.input", side_effect=["?", "1", "2", "0", "11", "0"]):
-            self.assertEqual(self.invoke(), 0)
+        from tools.repository import gui_server
+        for args in ([], ["gui", "--no-browser"]):
+            with patch.object(gui_server, "run", return_value=0) as serve, \
+                    patch.object(self.repo, "repository_lock", side_effect=AssertionError("unexpected lock")):
+                self.assertEqual(self.invoke(*args), 0)
+                serve.assert_called_once_with(self.root, open_browser=not args)
         self.assertEqual(self.stale.read_bytes(), b"keep")
         self.assertEqual(self.output.read_bytes(), b"keep")
-
-    def test_menu_leaves_results_visible_until_requested(self):
-        output = io.StringIO()
-        keys = ["?", "7", "0", "3", "?", "3", "11", "0"]
-        with patch("builtins.input", side_effect=keys) as read, redirect_stdout(output), \
-                patch.object(self.repo, "execute", side_effect=[101, OSError("模拟错误"), 0]) as run:
-            self.assertEqual(self.repo.interactive(), 0)
-        self.assertEqual([call.args[0] for call in run.call_args_list],
-                         [["doctor"], ["doctor"], ["guide"]])
-        text = output.getvalue()
-        self.assertEqual(text.count("Personal Storage"), 1)
-        self.assertIn("已取消", text)
-        self.assertIn("退出码 101", text)
-        self.assertIn("模拟错误", text)
-        self.assertNotIn("\x1b", text)
-        self.assertIn("回车", read.call_args.args[0])
-        self.assertIn("菜单", read.call_args.args[0])
-
-    def test_menu_redraw_reads_new_width_and_build_status(self):
-        output = io.StringIO()
-
-        def keys():
-            yield from ["1", "2", "1"]
-            os.environ["COLUMNS"] = "32"
-            yield from ["", ""]
-
-        with patch.dict(os.environ, COLUMNS="80"), patch("builtins.input", side_effect=keys()), \
-                patch.object(self.repo.subprocess, "run", side_effect=self.fake_compiler()), \
-                redirect_stdout(output):
-            self.assertEqual(self.repo.interactive(), 0)
-        _, wide, narrow = output.getvalue().split("Personal Storage")
-        self.assertIn("尚未构建", wide)
-        self.assertIn(str(self.output), wide)
-        self.assertIn("http://127.0.0.1:7878/", wide)
-        self.assertNotIn("运行与部署", wide)
-        self.assertIn("已存在", narrow)
-        self.assertRegex(wide, r"1\. .+  +11\. ")
-        self.assertNotRegex(narrow, r"1\. .+  +11\. ")
-        for key, (title, _) in self.repo.MENU.items():
-            self.assertIn(f"{key}. {title}", wide)
-            self.assertIn(f"{key}. {title}", narrow)
 
     def test_guide_and_cli_build_keep_full_instructions_without_prompt(self):
         for args in (["guide"], ["build", "--offline"]):
@@ -187,37 +150,20 @@ class RepositoryTests(unittest.TestCase):
             self.assertIn("运行与部署", output.getvalue())
             self.assertIn("http://127.0.0.1:7878/", output.getvalue())
 
-    def test_interactive_build_has_same_cleanup_and_offline_flags(self):
-        write(self.stale)
+    def test_stale_gui_environment_cannot_build_with_a_different_source(self):
         write(self.output)
-        with patch("builtins.input", side_effect=["1", "2", "1", "0"]):
-            self.assertEqual(self.invoke(compiler=self.fake_compiler()), 0)
-        self.assertEqual(self.output.read_bytes(), b"release")
+        with patch.dict(os.environ, CLOUD_DRIVE_EXPECTED_ENVIRONMENT="a" * 64), \
+                self.assertRaisesRegex(ValueError, "切换"):
+            self.invoke("build")
+        self.assertEqual(self.output.read_bytes(), b"keep")
 
-    def test_menu_keeps_rust_tests_and_offers_incremental_suite(self):
-        for number, keys, expected in (
-            ("5", ["2", "1"], ["test", "--offline"]),
-            ("6", ["1", "2", "1"], ["verify", "--offline"]),
-            ("13", ["1", "1", "1"], ["test", "--all"]),
-            ("13", ["2", "2", "1"], ["test", "--all", "--ui", "--offline"]),
-            ("13", ["0"], []),
-            ("15", ["1", "2", "0"], []),
-            ("15", ["1", "1", "1", "1"], ["media", "--directory", str(self.repo.DIST)]),
-            ("15", ["2", "2", "2", "1"], ["media", "--directory", str(self.repo.ROOT), "--speech", "--install"]),
-            ("14", ["0"], []),
-            ("14", ["1", "1"], ["helper", "--directory", str(self.repo.DIST)]),
-            ("14", ["2", "2"], ["helper", "--directory", str(self.repo.ROOT), "--install"]),
-        ):
-            with self.subTest(number=number, keys=keys), patch("builtins.input", side_effect=keys), \
-                    redirect_stdout(io.StringIO()):
-                self.assertEqual(self.repo.plan(self.repo.MENU[number][1]), expected)
+    def test_rust_filter_only_runs_selected_tests(self):
+        def run(cmd, **kwargs):
+            self.assertEqual(cmd, ["cargo", "test", "--locked", "--offline", "--", "upload::"])
+            return subprocess.CompletedProcess(cmd, 0)
 
-    def test_interactive_models_target_and_cancel(self):
-        for keys, args in ((["1", "1", "2", "1"], ["models", "verify", "clip", "--dist"]),
-                           (["2", "2", "1", "1"], ["models", "install", "faces"]),
-                           (["1", "2", "3", "0"], [])):
-            with patch("builtins.input", side_effect=keys), redirect_stdout(io.StringIO()):
-                self.assertEqual(self.repo.plan(["models"]), args)
+        with patch.object(self.repo, "prepare_runtime"):
+            self.assertEqual(self.invoke("test", "--offline", "--filter", "upload::", compiler=run), 0)
 
     def test_offline_model_installation_verifies_every_file_before_replacement(self):
         tool = write(self.root / "tools/models.py", (REPO / "tools/models.py").read_bytes())
@@ -283,6 +229,9 @@ class RepositoryTests(unittest.TestCase):
         dev = write(self.root / "dev", (REPO / "dev").read_bytes())
         cargo = write(self.scratch / ".cargo/bin/cargo", b'#!/bin/sh\necho "stub cargo $@"\n')
         cargo.chmod(0o755)
+        # Reuse the running interpreter. /usr/bin/python3 is an xcrun shim on
+        # macOS, which cannot bootstrap Python with an isolated DEVELOPER_DIR.
+        (cargo.parent / "python3").symlink_to(sys.executable)
         env = dict(os.environ, PATH=str(cargo.parent) + os.pathsep + os.environ["PATH"],
                    HOME=str(self.scratch), CARGO_HOME=str(cargo.parent.parent),
                    RUSTUP_HOME=str(self.scratch / "rustup"), PYTHONIOENCODING="utf-8")
@@ -529,7 +478,8 @@ class RepositoryTests(unittest.TestCase):
                 self.assertEqual([cmd[-1] for cmd in commands if cmd[:2] == [sys.executable, "-B"]],
                                  [f"tests/{name}.py" for name in (
                                      "repo_check", "smoke", "library", "collections_check", "photos",
-                                     "live", "media_sources", "video", "visual", "ops", "jobs", "background", "models_check", "remote_files", "remote_site")])
+                                     "live", "media_sources", "video", "visual", "ops", "jobs", "background", "models_check", "remote_files", "remote_site")]
+                                 + (["tests/repo_gui.py"] if "--ui" in options else []))
                 self.assertEqual(["node", "tests/ui.cjs"] in commands, "--ui" in options)
                 self.assertEqual(["node", "tests/media_ui.cjs"] in commands, "--ui" in options)
                 self.assertEqual(["node", "tests/visual_ui.cjs"] in commands, "--ui" in options)

@@ -191,51 +191,16 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(key, packages.import_pack(self.root, self.path))
         self.assertFalse(staged.exists())
 
-    def test_source_zip_retry_preserves_published_copy(self):
-        from tools.repository import bundles
-
-        archive = packages.create(self.root, {"source": self.parts["rust"]},
-                                  {"target": "local", "components": {"source": {}}}, "source")
-        key = packages.import_pack(self.root, archive)
-        packages.deploy(self.root, key, "source")
-        with patch.object(packages, "_discard", side_effect=PermissionError("busy")):
-            with self.assertRaisesRegex(PermissionError, "重试 pack source"):
-                bundles.source_zip(self.root, key)
-        published = archive.parent / f"source-from-{key[:16]}.zip"
-        original = published.read_bytes()
-        bundles.source_zip(self.root, key)
-        self.assertEqual(original, published.read_bytes())
-        self.assertFalse(list((self.root / ".work/tmp").iterdir()))
-
-    def test_bundle_collection_is_reclaimed_on_next_export(self):
-        import repo
-        from tools.repository import bundles, reports
-
-        (self.root / "Cargo.lock").write_bytes(b"lock")
-        args = repo.parse(["pack", "export", "local", "--components", "faces", "--offline"])
+    def test_bundle_collection_is_reclaimed_on_next_prepare(self):
         tmp = self.root / ".work/tmp"
-        discard = packages._discard
-
-        def collect(root, env, args, part, dest, source):
-            (dest / "collected").write_bytes(b"fixture")
-            return {"version": "test"}
-
-        def block(folder):
-            if (folder / "faces/collected").exists():
-                raise PermissionError("busy")
-            discard(folder)
-
-        with patch.object(bundles.assets, "collect", side_effect=collect), \
-                patch.object(reports, "evidence", return_value={}), patch.object(bundles.vcs, "revision", return_value="unknown"):
-            with patch.object(packages, "_discard", side_effect=block), self.assertRaisesRegex(
-                    PermissionError, "重试 pack export"):
-                bundles.export(self.root, {}, args, None)
-            published = self.root / "resources/exports/local.zip"
-            first = published.read_bytes()
-            self.assertEqual(1, len(list(tmp.rglob("collected"))))
-            bundles.export(self.root, {}, args, None)
-            self.assertEqual(first, published.read_bytes())
-            self.assertFalse(list(tmp.iterdir()))
+        with patch.object(packages, "_discard", side_effect=PermissionError("busy")):
+            with self.assertRaisesRegex(PermissionError, "重试 env prepare"):
+                with packages.staging(self.root, "bundle") as stage:
+                    (stage / "collected").write_bytes(b"fixture")
+        self.assertEqual(1, len(list(tmp.rglob("collected"))))
+        with packages.staging(self.root, "bundle"):
+            self.assertFalse(list(tmp.rglob("collected")))
+        self.assertFalse(list(tmp.iterdir()))
 
     @unittest.skipUnless(os.name == "posix", "POSIX 目录权限")
     def test_read_only_component_directory_can_be_purged_on_posix(self):

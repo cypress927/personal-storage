@@ -48,7 +48,7 @@ def _sdk_root(source):
             raise ValueError(f"SDK 别名只能指向同目录内的版本化 SDK {sdk}")
         sdk = sdk.parent / target
     if not validate(sdk, True):
-        raise ValueError(f"未找到 {sdk}，请用 --input macos-sdk=MacOSX.sdk目录 指定来源")
+        raise ValueError(f"未找到 {sdk}，请检查 Command Line Tools 的 SDK 安装目录")
     return sdk
 
 

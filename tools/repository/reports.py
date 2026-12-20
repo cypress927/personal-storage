@@ -15,7 +15,7 @@ from .paths import digest, directory, load, save_json, text_digest, validate
 
 UNKNOWN = "unknown"
 UNSTABLE_INPUTS = "无法确认执行前后的源码、锁文件和提交一致，请重新验证"
-RUN = re.compile(r"(?:build|test|verify|check)(?: --(?:debug|all|ui))?"
+RUN = re.compile(r"(?:build|test|verify|check)(?: --(?:debug|all|ui|full|filter))?"
                  r"(?: --real (?:" + "|".join(map(re.escape, profiles.REAL)) + r"))?")
 
 
@@ -160,6 +160,10 @@ def _record_source(result, args, root, env):
 
 
 def _scope(args):
+    if getattr(args, "full", False):
+        return profiles.FULL
+    if getattr(args, "filter", None):
+        return "test --filter"
     flags = ("debug", "ui" if getattr(args, "ui", False) else "all")
     scope = args.action + "".join(" --" + key for key in flags if getattr(args, key, False))
     real = getattr(args, "real", None)
@@ -167,6 +171,8 @@ def _scope(args):
 
 
 def _sources(profile, scope):
+    if scope == profiles.FULL:
+        return {part: profile["sources"][part] for part in profiles.available_components()}
     parts = profiles.build_parts() + (profiles.UI if "--ui" in scope else ())
     mode = scope.partition(" --real ")[2]
     if mode:
@@ -266,7 +272,7 @@ def pending_audit(root, run):
     return result
 
 
-def _publish(root, result):
+def publish_execution(root, result):
     folder = directory(root, ".local", "reports", create=True)
     runs = scopes(root)
     try:
@@ -293,7 +299,7 @@ def finish_audit(root, run, summary):
     if "phase" in result:
         save_json(folder / "attempt.json", result)
     else:
-        _publish(root, result)
+        publish_execution(root, result)
 
 
 def _network(args):
@@ -368,7 +374,9 @@ def record(root, args, env, profile, versions, status):
                   "host": host_info(root, env),
                   "tools": _tools(versions), "sources": _sources(profile, scope)}
         _record_source(result, args, root, env)
-        _publish(root, result)
+        if scope != profiles.FULL or status:
+            publish_execution(root, result)
+        args.execution_result = result
     except (OSError, ValueError) as exc:
         print(f"操作结果未变，无法完整保存验证记录，旧报告不代表本次结果 · {exc}", file=sys.stderr)
 

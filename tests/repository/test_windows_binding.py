@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import repo
 from tools.repository import environment, packages, profiles, windows_sdk
-from tools.repository.paths import TOOL_DIRS, directory, program_path
+from tools.repository.paths import TOOL_DIRS, directory, lock_info, program_path
 
 
 def executable(folder, name):
@@ -139,15 +139,20 @@ class WindowsBindingTests(unittest.TestCase):
         repo.DIST.mkdir()
         published = repo.DIST / repo.PROGRAM
         published.write_bytes(b"old")
-        for case, message in (("off", "未启用 msvc"), ("foreign", "不兼容"), ("changed", "资源包已变化")):
-            key = "off"
-            if case != "off":
-                meta = {"target": "foreign" if case == "foreign" else profiles.target(), "components": {"msvc": {}}}
-                path = packages.create(self.root, {"msvc": self.host}, meta, case)
-                key = packages.import_pack(self.root, path)
-            profiles.run(self.root, repo.parse(["env", "save", case, "--set", "msvc=" + key, "--use"]))
+        lock = self.root / "Cargo.lock"
+        lock.write_bytes(b"locked")
+        for case, message in (("partial", "msvc"), ("foreign", "平台不匹配"), ("changed", "资源包已变化")):
+            parts = {part: {} for part in profiles.available_components()}
+            parts["cargo"] = lock_info(lock)
+            parts["playwright"] = parts["browser"] = {"revision": "1234"}
+            if case == "partial":
+                del parts["msvc"]
+            meta = {"environment": 1, "target": "foreign" if case == "foreign" else profiles.target(),
+                    "components": parts, **lock_info(lock)}
+            archive = packages.create(self.root, dict.fromkeys(parts, self.host), meta)
+            profiles.activate(self.root, archive.stem)
             if case == "changed":
-                with (self.root / "resources/packages" / (key + ".zip")).open("ab") as out:
+                with archive.open("ab") as out:
                     out.write(b"changed")
             with patch.object(repo, "docs"), patch.object(repo, "clean", side_effect=AssertionError("cleanup")), \
                     patch.object(environment, "_system_rust", side_effect=AssertionError("fallback")):
@@ -159,19 +164,14 @@ class WindowsBindingTests(unittest.TestCase):
                             else:
                                 repo.run_action(repo.parse([action]))
                         self.assertEqual(published.read_bytes(), b"old")
-                        self.assertEqual(profiles.active(self.root), case)
+                        self.assertEqual(profiles.active(self.root), archive.stem)
 
-    def test_lost_native_source_in_a_saved_profile_is_not_a_legacy_default(self, *_):
-        profiles.run(self.root, repo.parse(["env", "save", "local", "--set", "msvc=off", "--use"]))
-        path = self.root / ".local/profiles/local.json"
-        data = json.loads(path.read_text(encoding="utf-8"))
-        for version in (True, 0, "1", None):
-            path.write_text(json.dumps(dict(data, version=version)), encoding="utf-8")
-            with self.assertRaisesRegex(ValueError, "格式版本"):
+    def test_invalid_active_setting_never_falls_back_silently(self, *_):
+        path = self.root / ".local/settings.json"
+        path.parent.mkdir()
+        for bad in (False, "", "msvc", "off"):
+            path.write_text(json.dumps({"active": bad}), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "env reset"):
                 profiles.read(self.root)
-        del data["sources"]["msvc"]
-        path.write_text(json.dumps(data), encoding="utf-8")
-        with self.assertRaisesRegex(ValueError, "格式异常"):
-            profiles.read(self.root)
-        profiles.run(self.root, repo.parse(["env", "reset"]))
-        self.assertEqual(profiles.active(self.root), "system")
+            repo.run_action(repo.parse(["env", "reset"]))
+            self.assertEqual(profiles.active(self.root), "system")

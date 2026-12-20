@@ -14,31 +14,24 @@ A single Rust executable includes SQLite, the web interface and offline OCR for 
 
 ## Quick start
 
-If you already have the executable, skip to [Running the server](#running-the-server). To build from source, you need Python 3.9 or newer and a native C/C++ toolchain. Rust and Cargo can come from a local installation or a resource pack. A first build using local tools fetches the dependencies pinned in `Cargo.lock` and a verified V8 static library for your platform.
+If you already have the executable, skip to [Running the server](#running-the-server). To build from source, start with Python 3.9+ and a trusted, complete environment ZIP for your platform and architecture. You can also use your own Rust and C/C++ tools.
 
 ```sh
 git clone https://github.com/cypress927/personal-storage.git
 cd personal-storage
 ```
 
-Run `python3 repo.py` or, on Windows, `py -3 repo.py` to open the interactive menu. Choose **3** to check your environment, then **1** to build a release. The menu explains what will be cleaned before you confirm and prints the output path and launch command when the build succeeds. After an operation, press Enter to show the menu, type another option number to continue, or enter **0** to exit. Choose **11** for startup, shutdown, upgrade and cleanup instructions. You can also run the commands below directly.
+Run `python3 repo.py` or `py -3 repo.py` on Windows to open the local repository manager. Closing the tab leaves the current task running. Use the full address printed in the terminal to return. Choose **Exit** (退出) when the task finishes to shut down the manager.
 
-**Offline builds** use menu **17** to import a trusted resource pack and **16** to select a profile. Rust runs directly from the repository. Exports let you choose components and extract your local Rust installation by default. On macOS, optionally add `--include clt,macos-sdk` to a preset export for personal use. To build without the system CLT, start with a separate Python installation. Use **18** for Git operations and source snapshots. Git tracks code and manifests. Store large packs separately. See the [build guide](docs/构建.md) and [Windows handoff](docs/Windows环境接手.md) in Chinese.
-
-```sh
-python3 repo.py pack import /path/to/pack.zip
-python3 repo.py env save portable --package PACK_ID --use
-python3 repo.py doctor
-python3 repo.py build --offline
-```
-
-Use the SHA-256 ID printed during import. To mix local Rust with the selected pack, run `python3 repo.py env save hybrid --base portable --set rust=system --use`. Run `python3 repo.py env reset` to restore the system profile without deleting packages.
+1. Go to **Environments → Import complete environment** (环境管理 → 导入完整环境). Paste the path to a trusted ZIP or select a local export, then choose **Import and use** (导入并使用). The manager switches environments only after successful validation. The package works offline without installing Rust. Linux still needs native compilers and development headers. Skip this step to use local tools, which may need internet access for the first build.
+2. Choose **Build project → Build release** (构建项目 → 构建发布版). Stop any server using the executable in `dist/` first. Once preflight checks pass, the build clears previous compiler output and the old executable in `dist/`. Start the new server with the command below.
+3. To use the command line instead, run `python3 repo.py pack import "/path/to/environment.zip"` before the build command if you have a package. `python3 repo.py env reset` switches back to local tools and keeps all packages.
 
 | Platform | Native toolchain | Build | Run |
 | --- | --- | --- | --- |
-| macOS | Local or packaged Command Line Tools and macOS SDK | `python3 repo.py build` | `./dist/cloud-drive` |
+| macOS | Command Line Tools and the macOS SDK are included in a complete package. Use an independent Python installation if the system CLT is absent. | `python3 repo.py build` | `./dist/cloud-drive` |
 | Linux | C/C++ compilers and system development headers | `python3 repo.py build` | `./dist/cloud-drive` |
-| Windows PowerShell (x64) | Rust, [MSVC](docs/构建.md#便携-msvc) and the [Windows SDK](docs/构建.md#windows-sdk) can each come from a pack or the host. Use `--include windows-sdk,msvc` for licensed build devices only. | `py -3 repo.py build` | `.\dist\cloud-drive.exe` |
+| Windows PowerShell (x64) | Packages include [MSVC](docs/构建.md#便携-msvc) and the [Windows SDK](docs/构建.md#windows-sdk). Check the tools’ license terms for each device. | `py -3 repo.py build` | `.\dist\cloud-drive.exe` |
 
 Open [http://127.0.0.1:7878/](http://127.0.0.1:7878/) and create the administrator account. Upload a file or photo to get started. **The interface is in Simplified Chinese.** This guide includes the Chinese labels for key controls.
 
@@ -127,7 +120,7 @@ After searching Media, choose **Save smart album** (保存智能相册). Open **
 
 - Keep a video in **My Files** or **Media**. Both spaces offer the same search fields. Select **More → Tag and correct people** (标记与纠正人物) to identify people in either space. Copies referencing the same stored content share analysis and corrections within one account. Names, descriptions and tags belong to each item. Restoring a retained version reuses its index. With deduplication disabled, separate uploads share results after consolidation.
 - Combine **Person**, **On-screen text** (画面文字), **Video speech** (视频语音), **Scenes**, **Semantic search** and **Space** in advanced search. Conditions apply to the same video and can match at different times. Opening a result jumps to the first matching time before considering the saved playback position. Use the previous and next controls to inspect other matches. A manual tag for an entire video has no timestamp.
-- Storage and downloads work without optional tools. Use menu **15** or the following commands for `dist/helpers/`. Add `--directory "program directory"` for another installation. The speech helper requires CMake and a C++ compiler. Refresh **Admin → Media indexes** and retry failed tasks under **Background indexing**.
+- Storage and downloads work without optional tools. Use the following commands for `dist/helpers/`. Add `--directory "program directory"` for another installation. Compiling the speech helper from source requires CMake and a C++ compiler. Refresh **Admin → Media indexes** and retry failed tasks under **Background indexing**.
 
 ```sh
 python3 repo.py media --install
@@ -143,7 +136,7 @@ The visual index samples once per second by default. OCR, face grouping, scene a
 3. Enable the features you want. All three are off by default. Try **Advanced search → Semantic search** (高级搜索 → 语义搜索) with a Chinese phrase such as `一只猫` (“a cat”). Review suggested matches before organizing photos. The host can analyze still images from JPEG, PNG, WebP, BMP and GIF files. Your browser may display other formats such as HEIC that the host cannot analyze.
 4. To remove a pack, turn off every feature that uses it, then confirm **Remove** (移除). Photos, manual tags and existing indexes stay intact.
 
-Only a local administrator can manage model files from the web interface. You can also choose **9** in the repository menu or run these commands from the repository root for a server in `dist/`. On Windows, replace `python3` with `py -3`.
+Only a local administrator can manage model files from the web interface. You can also run these commands from the repository root for a server in `dist/`. On Windows, replace `python3` with `py -3`.
 
 ```sh
 python3 repo.py models install all --dist
@@ -354,9 +347,11 @@ The Rust server uses Axum and Tokio. It limits concurrency for blocking work and
 
 The repository script keeps tool caches, compiler output and temporary files under `.work/`.
 
-- `python3 repo.py fetch` downloads locked dependencies and the [V8 static library](tools/v8.json) in advance for `python3 repo.py build --offline`. Building does not install photo models.
-- `python3 repo.py clean` (menu **7**) clears `.work/target/` and the current platform’s executable in `dist/`. You can run it repeatedly. Stop any program using those files first. Each `build` runs this cleanup before compiling and publishing. If compilation fails, the old build has already been removed. Correct the issue and run the build again.
-- `python3 repo.py clean-cache` (menu **8**) separately removes Cargo registry and V8 download caches. Both cleanup options preserve `dist/data/`, `dist/models/` and instances in the repository root. Before upgrading a compatible installation, back it up and stop the server safely.
+**Packaging a tested environment** takes three steps in **Developer tools** (开发者工具). Run `python3 repo.py env prepare` to collect local tools and fetch missing dependencies, `python3 repo.py test --full` to test the complete environment offline, then `python3 repo.py pack export release-kit` to save `resources/exports/release-kit.zip`. Only a locally prepared environment that still matches the successful full test can be exported. Imported packages can be retested but cannot be re-exported. Keep source code and packages separate, and check platform license terms before transferring tools. See the [build guide](docs/构建.md#开发者交付完整环境) in Chinese.
+
+- In local mode, `python3 repo.py fetch` downloads locked dependencies and the [V8 static library](tools/v8.json) in advance for `python3 repo.py build --offline`. Building does not install photo models.
+- `python3 repo.py clean` clears `.work/target/` and the current platform’s executable in `dist/`. You can run it repeatedly. Stop any program using those files first. Each `build` runs this cleanup before compiling and publishing. If compilation fails, the old build has already been removed. Correct the issue and run the build again.
+- `python3 repo.py clean-cache` separately removes Cargo registry and V8 download caches. Both cleanup options preserve `dist/data/`, `dist/models/` and instances in the repository root. Before upgrading a compatible installation, back it up and stop the server safely.
 
 ```sh
 python3 repo.py build
@@ -369,9 +364,10 @@ Run `python3 repo.py docs` after editing the design document or illustrations. T
 | Goal | Command | Build output |
 | --- | --- | --- |
 | Rust unit tests only | `python3 repo.py test` | Keeps `dist/` intact |
-| Check docs, formatting, Clippy, repository tools, Rust tests and all API suites | `python3 repo.py test --all` (menu **13**) | Builds incrementally in `.work/` and preserves `dist/` on success or failure |
+| Check docs, formatting, Clippy, repository tools, Rust tests and all API suites | `python3 repo.py test --all` | Builds incrementally in `.work/` and preserves `dist/` on success or failure |
 | Include browser interaction, zoom and scrolling | `python3 repo.py test --ui` | Includes `--all` and preserves `dist/` |
-| Clean build, verify and publish | `python3 repo.py verify --ui` (menu **6**) | Checks docs before cleaning and publishes only after all checks pass. Omit `--ui` to skip browser tests |
+| Test a complete environment | `python3 repo.py test --full` | Rebuilds test artifacts and runs browser and real resource tests. Preserves `dist/`. Partial tests cannot authorize export. |
+| Clean build, verify and publish the executable | `python3 repo.py verify --ui` | Checks docs before cleaning and publishes only after all checks pass. Omit `--ui` to skip browser tests |
 
 Use `--offline` with cached dependencies. Browser tests need Node.js, Playwright and Chromium. Tests run in temporary instances under `.work/`. To rerun one suite on macOS or Linux after a release build, use a command such as `PROFILE=release ./dev python3 -B tests/jobs.py` or `PROFILE=release ./dev node tests/ui.cjs`.
 

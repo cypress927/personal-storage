@@ -268,7 +268,7 @@ def _rust(root, dest, env, target, offline, source):
             receipt = next((receipts / n for n in choices if validate(receipts / n, False)), None)
             if not receipt:
                 issue = ValueError if source else MissingResource
-                raise issue(f"当前 Rust 缺少 {component} 安装清单。请提供完整的官方离线安装包")
+                raise issue(f"当前 Rust 缺少 {component} 安装清单。请补齐本机稳定版 Rust 工具链后重试")
             selected.append(receipt)
         for receipt in selected:
             for entry in receipt.read_text(encoding="utf-8").splitlines():
@@ -363,7 +363,7 @@ def _playwright(root, env, source=None):
         try:
             manifest = _run(root, env, ["node", "-p", "require.resolve('playwright/package.json')"])
         except (ValueError, FileNotFoundError) as exc:
-            raise ValueError("找不到 Playwright，请指定已安装的 node_modules 目录") from exc
+            raise ValueError("找不到 Playwright，请运行 env prepare 或导入完整环境") from exc
         base = Path(manifest).parent.parent
     playwright = directory(base, "playwright")
     nested = playwright / "node_modules/playwright-core"
@@ -427,25 +427,30 @@ def _modules(root, dest, env, source):
     return info
 
 
-def _browser(root, env, source=None):
-    _, core, browsers, info = _playwright(root, env)
-    if source:
-        cache = source
-    elif env.get("PLAYWRIGHT_BROWSERS_PATH") == "0":
-        cache = core / ".local-browsers"
-    elif env.get("PLAYWRIGHT_BROWSERS_PATH"):
-        cache = root / env["PLAYWRIGHT_BROWSERS_PATH"]
-    elif os.name == "nt":
-        cache = Path(env["LOCALAPPDATA"]) / "ms-playwright"
-    elif sys.platform == "darwin":
-        cache = Path(env["HOME"]) / "Library/Caches/ms-playwright"
-    else:
-        cache = Path(env.get("XDG_CACHE_HOME") or Path(env["HOME"]) / ".cache") / "ms-playwright"
-    shell = directory(cache, "chromium_headless_shell-" + info["revision"])
+def browser_cache(root, env, core=None):
+    if env.get("PLAYWRIGHT_BROWSERS_PATH") == "0" and core:
+        return core / ".local-browsers"
+    if env.get("PLAYWRIGHT_BROWSERS_PATH"):
+        return root / env["PLAYWRIGHT_BROWSERS_PATH"]
+    if os.name == "nt":
+        return Path(env["LOCALAPPDATA"]) / "ms-playwright"
+    if sys.platform == "darwin":
+        return Path(env["HOME"]) / "Library/Caches/ms-playwright"
+    return Path(env.get("XDG_CACHE_HOME") or Path(env["HOME"]) / ".cache") / "ms-playwright"
+
+
+def browser_shell(cache, revision):
+    shell = directory(cache, "chromium_headless_shell-" + revision)
     binaries = ("headless_shell", "headless_shell.exe", "chrome-headless-shell", "chrome-headless-shell.exe")
     if not validate(cache, True) or not any(item.name in binaries and item.is_file() for item in shell.rglob("*")):
         raise FileNotFoundError(f"缺少与 Playwright 匹配的无头 Chromium {shell}")
-    folders = [shell]
+    return shell
+
+
+def _browser(root, env, source=None):
+    _, core, browsers, info = _playwright(root, env)
+    cache = source or browser_cache(root, env, core)
+    folders = [browser_shell(cache, info["revision"])]
     for name in ("ffmpeg", "winldd"):
         revision = browsers.get(name, {}).get("revision", "")
         if isinstance(revision, str) and re.fullmatch("[0-9]+", revision) and validate(cache / f"{name}-{revision}", True):

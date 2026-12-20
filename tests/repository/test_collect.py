@@ -140,7 +140,7 @@ class CollectionTests(unittest.TestCase):
                 return (dest / shell).read_text(encoding="utf-8")
 
         with patch.object(collect, "_run", side_effect=download) as install:
-            with patch.object(shutil, "rmtree", busy), self.assertRaisesRegex(PermissionError, "重试 pack export"):
+            with patch.object(shutil, "rmtree", busy), self.assertRaisesRegex(PermissionError, "重试 env prepare"):
                 export()
             write(cache / shell, "cached")
             self.assertEqual(export(), "cached")

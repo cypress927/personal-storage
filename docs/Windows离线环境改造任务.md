@@ -62,7 +62,7 @@
 | Windows 额外两项 | `windows-sdk` 与 `msvc`，菜单 17 导出第 13、14 项 | 均默认不勾。要把原生编译也带走，显式加 `--include windows-sdk,msvc`。只导出一项时另一项可留给接收端 |
 | macOS 额外两项 | `clt` 与 `macos-sdk` | 按系统和架构使用。不能拿 Mac 编译成功替 Windows 签收 |
 
-`--components` 精确选择，`--include` 给预设追加，两者互斥。`--exclude` 只排除成品，采集时仍可能要借助该工具。`--input` 指向用户显式给的材料，预设模式还会选中对应项。精确模式、同名冲突及取消行为对照 [bundles.select_parts](../tools/repository/bundles.py) 和 [test_export_choices.py](../tests/repository/test_export_choices.py)。
+`--components` 精确选择，`--include` 给预设追加，两者互斥。`--exclude` 只排除成品，采集时仍可能要借助该工具。`--input` 指向用户显式给的材料，预设模式还会选中对应项。精确模式、同名冲突及取消行为对照 [bundles.select_parts](https://github.com/cypress927/personal-storage/blob/deb938b3f92bd1d6dcbdcde40f3c550baed532b7/tools/repository/bundles.py) 和 [test_export_choices.py](https://github.com/cypress927/personal-storage/blob/deb938b3f92bd1d6dcbdcde40f3c550baed532b7/tests/repository/test_export_choices.py)。
 
 菜单 **16 选择和管理环境、查看验证报告** 决定每个组件使用 `system`、指定包或 `off`。`--profile` 只用于这一次，`env use` 或保存时 `--use` 才切换默认。某个操作需要已关闭组件时应提前说明。菜单 **17 导入、导出和清理离线资源包** 管材料，**18 Git 版本管理与源码导出** 管代码。联网是另一个维度。`offline` 和显式 `--offline` 优先，`ask` 在菜单中逐次确认，在子命令里默认离线，可显式 `--online`。`allow` 也不能把指定包中的缺项悄悄换成本机版本。Git 远端操作另行发起。要证明没有外网，另做网络隔离，保留本机回环。
 
@@ -82,7 +82,7 @@
 
 1. [repo.py](../repo.py) 的 `run_action` 分发命令。`compile_action` 在清理前先走 [environment.preflight](../tools/repository/environment.py)。`doctor` 另有预检入口，改共同规则时两个入口都要验证。`test --all`、`test --ui` 复用产物并保留发布程序，`build`、`verify` 先通过前置检查再清理重建。编译开始后的失败没有旧发布程序自动回滚保证。
 2. [profiles.read / resolve](../tools/repository/profiles.py) 按需打开依赖的包，检查目标与锁文件。[packages.py](../tools/repository/packages.py) 读 `manifest.json` 和 `contents.json`，校验内容并按需部署。[paths.py](../tools/repository/paths.py) 提供路径边界、摘要和临时写入后替换。请保留这些公共入口。
-3. [environment.bind_build](../tools/repository/environment.py) 组合 Rust、依赖和原生工具，平台模块执行检查，`link_probe` 负责 Rust 最小链接。开发命令也要核对 `development_cargo`。导出从 [bundles.export](../tools/repository/bundles.py) 走另一条路径，用 [collect.py](../tools/repository/collect.py) 和各平台采集器或复用现成组件，不能把完整构建的要求套在单项导出上。
+3. [environment.bind_build](../tools/repository/environment.py) 组合 Rust、依赖和原生工具，平台模块执行检查，`link_probe` 负责 Rust 最小链接。开发命令也要核对 `development_cargo`。导出从 [bundles.export](https://github.com/cypress927/personal-storage/blob/deb938b3f92bd1d6dcbdcde40f3c550baed532b7/tools/repository/bundles.py) 走另一条路径，用 [collect.py](../tools/repository/collect.py) 和各平台采集器或复用现成组件，不能把完整构建的要求套在单项导出上。
 4. [reports.py](../tools/repository/reports.py) 负责版本、源码指纹、差异和运行结果。追踪器在脚本外层，构建成功不代表追踪也通过。`compile_action` 在预检之后才进入记录运行结果的区间，预检失败时要提防把上次 `latest.json` 误认为本次证据。
 
 ## macOS 如何实现和验证
@@ -99,7 +99,7 @@
 
 - [apple_tools.bind](../tools/repository/apple_tools.py) 在用户选择本机 SDK 时先借助系统 `xcrun` 找它，随后才重定向开发工具目录。选包内 SDK 时直接读部署内的 SDK，把 `SDKROOT` 和用于报告的版本一起设置好。`bind_tools` 清除编译器、目标、链接参数等继承覆盖项，显式设置工具路径、`DEVELOPER_DIR` 和 Cargo 目标链接器。
 - 仅设置 `SDKROOT` 仍可能让依赖的构建脚本调用本机 `xcrun`。构建时如果没有 `MACOSX_DEPLOYMENT_TARGET`，用所选 `rustc --print deployment-target` 补齐。这个例子提醒我们还要追到 Rust 依赖的构建脚本和下游工具。在 Windows 同样要考虑 `cc-rs`、`find-msvc-tools`、开发者终端、UCRT 和 DLL 查找。
-- 导出复用已有组件时，[bundles.export](../tools/repository/bundles.py) 调用 `apple_tools.bind(..., build=False)`，无需跑一遍完整构建。Windows 应从已校验的组件获得相同含义的版本和来源，可以共享数据提取逻辑，不必为了读元数据临时安装工具。
+- 导出复用已有组件时，[bundles.export](https://github.com/cypress927/personal-storage/blob/deb938b3f92bd1d6dcbdcde40f3c550baed532b7/tools/repository/bundles.py) 调用 `apple_tools.bind(..., build=False)`，无需跑一遍完整构建。Windows 应从已校验的组件获得相同含义的版本和来源，可以共享数据提取逻辑，不必为了读元数据临时安装工具。
 
 ### 验证分三层，失败时能定位到哪一层
 
@@ -153,7 +153,7 @@ self.assertEqual(self.details, packages.inspect_pack(self.root, key, verify=True
 
 ### B 同一提交换检出方式仍能使用同一份依赖
 
-**问题**　[collect._vendor](../tools/repository/collect.py)、[bundles.export](../tools/repository/bundles.py)、[profiles.resolve](../tools/repository/profiles.py) 和 [reports._source](../tools/repository/reports.py) 都涉及 `Cargo.lock` 的原始字节。Windows 检出、Git 源码 ZIP 和另一台机器可能只差 CRLF/LF。基线上两种摘要前缀分别为 `426a322bb3d6` 与 `b847e8cad7c2`。只切行尾就能让 `resolve` 报“Cargo.lock 已变化”。
+**问题**　[collect._vendor](../tools/repository/collect.py)、[bundles.export](https://github.com/cypress927/personal-storage/blob/deb938b3f92bd1d6dcbdcde40f3c550baed532b7/tools/repository/bundles.py)、[profiles.resolve](../tools/repository/profiles.py) 和 [reports._source](../tools/repository/reports.py) 都涉及 `Cargo.lock` 的原始字节。Windows 检出、Git 源码 ZIP 和另一台机器可能只差 CRLF/LF。基线上两种摘要前缀分别为 `426a322bb3d6` 与 `b847e8cad7c2`。只切行尾就能让 `resolve` 报“Cargo.lock 已变化”。
 
 **复现**　在有 Git 的源码根目录运行以下只读命令，用 Python 保留原始字节，不经 PowerShell 文本重定向。若 HEAD 已变或新增了属性规则，以实际输出为准。回归测试另用人工构造的 LF、CRLF 数据，确保不受本机 Git 配置影响。
 
@@ -204,7 +204,7 @@ for mode in ("true", "false"):
 
 **当前差别**　[windows_sdk.system_sdk](../tools/repository/windows_sdk.py) 可以定位本机 Kits 供混搭构建。`collect` 目前只接受两份固定 `.nupkg` 与 `sdk_license.rtf`，或者按联网策略下载这三份。`verify_package` 绑定了固定版本、原件及摘要。把本机的 `Windows Kits\10` 直接传给现有 `--input windows-sdk=...` 不会导出已安装版。仅仅把界面文案改成“本机提取”会误导用户。
 
-**希望用户能做的选择**　以下是设计目标，尚未实现新选项。参照已有 Rust 来源处理，在 [commands.py](../tools/repository/commands.py)、[bundles.tool / export](../tools/repository/bundles.py) 和脚本帮助中保持同一套叫法。
+**希望用户能做的选择**　以下是设计目标，尚未实现新选项。参照已有 Rust 来源处理，在 [commands.py](../tools/repository/commands.py)、[bundles.tool / export](https://github.com/cypress927/personal-storage/blob/deb938b3f92bd1d6dcbdcde40f3c550baed532b7/tools/repository/bundles.py) 和脚本帮助中保持同一套叫法。
 
 | 意图 | 应读取什么 | 出错时 |
 | --- | --- | --- |
@@ -217,7 +217,7 @@ for mode in ("true", "false"):
 1. 先对照[现有 SDK 用法和许可入口](构建.md#windows-sdk)与本机安装材料，确认适用许可、可带走的文件和目标设备使用范围。不能据此文认定允许复制或分发。若无法确定可采集范围，保留官方材料和已有混搭途径，明确记录限制和未达成项。能独立做的来源标识、预检、测试和报告继续做。
 2. 参考 `system_sdk`、`SDK_FILES`、`check_layout` 拆出一次解析得到的版本和布局。对选中的 `Include`、`Lib`、`bin` 及实际用到的 UCRT、资源工具、相邻 DLL 和必要声明建立清单。结合真实编译、依赖和跟踪确认范围。避免复制整个 Kits、注册表、安装器、缓存和其他版本。拒绝路径越界、重解析点、错架构、混版本、同名冲突和不完整内容。
 3. 分清“从哪来”“安装目录版本”“原包发行版本”“实测过的机器”。本机 10.0.26100.0 不应标作 NuGet 10.0.28000.3231。让校验、绑定、SDK 路径拼接、报告都读同一份已验证布局。现有固定原包保留独立校验，不能为兼容本地提取而把原件校验改成全部可选。
-4. **验收**　在有两版 Kits 的机器上显式选旧版，导出后只用新 ZIP，在原目录不可见的接收端编译。单项导出不要求本机有 MSVC，复用时拦截所有系统发现和下载。移走必需文件、修改元数据、缺原件、传入错误版本时不发布半包。测试见 [test_windows_sdk.py](../tests/repository/test_windows_sdk.py)、[test_export_choices.py](../tests/repository/test_export_choices.py)。把实测版本记录为已知可用组合，不推断最低版本。
+4. **验收**　在有两版 Kits 的机器上显式选旧版，导出后只用新 ZIP，在原目录不可见的接收端编译。单项导出不要求本机有 MSVC，复用时拦截所有系统发现和下载。移走必需文件、修改元数据、缺原件、传入错误版本时不发布半包。测试见 [test_windows_sdk.py](../tests/repository/test_windows_sdk.py)、[test_export_choices.py](https://github.com/cypress927/personal-storage/blob/deb938b3f92bd1d6dcbdcde40f3c550baed532b7/tests/repository/test_export_choices.py)。把实测版本记录为已知可用组合，不推断最低版本。
 
 ### F MSVC 导出要让用户知道哪些文件会离开机器
 
@@ -229,7 +229,7 @@ for mode in ("true", "false"):
 
 ### G 重新导出时保留正确的环境信息和证据
 
-**问题**　[修订前的导出入口](../tools/repository/bundles.py) 对 Apple 有非构建绑定，Windows 复用组件时没有相同的版本传递。[reports.host_info / evidence / _differences](../tools/repository/reports.py) 可能读到启动脚本的开发者终端变量或 `unknown`。即使同一套包刚验证过，重新导出时也可能丢掉可匹配的 `source_runs`。新采集的原生组件标成 `explicit` 避免冒用系统跑过的记录，这个保护要保留。
+**问题**　[修订前的导出入口](https://github.com/cypress927/personal-storage/blob/deb938b3f92bd1d6dcbdcde40f3c550baed532b7/tools/repository/bundles.py) 对 Apple 有非构建绑定，Windows 复用组件时没有相同的版本传递。[reports.host_info / evidence / _differences](../tools/repository/reports.py) 可能读到启动脚本的开发者终端变量或 `unknown`。即使同一套包刚验证过，重新导出时也可能丢掉可匹配的 `source_runs`。新采集的原生组件标成 `explicit` 避免冒用系统跑过的记录，这个保护要保留。
 
 **最小复现**　在 [test_reports.py](../tests/repository/test_reports.py) 固定源码、目标、方案、时间条件和一次成功的构建记录。用包内 SDK、MSVC 版本记录，再在没有对应变量的普通 shell 以及指向另一版本的开发者 shell 下复用相同包，检查导出的 `manifest.json`。另测单独只导出 MSVC 或 SDK，不应调用另一项的本机发现或运行安装器。
 

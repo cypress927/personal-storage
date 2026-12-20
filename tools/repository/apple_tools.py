@@ -57,7 +57,7 @@ def collect(dest, source, env):
     """Project-specific C/C++ toolchain and local Git for repository tests."""
     source = source or DEFAULT
     if not validate(source, True):
-        raise ValueError("未找到独立 CLT，请用 --input clt=CommandLineTools目录 指定来源")
+        raise ValueError("未找到独立 CLT，请安装 Command Line Tools 后重新准备")
     tools = directory(source, "usr", "bin")
     libs = directory(source, "usr", "lib")
     clang = _required(tools / "clang", True)
