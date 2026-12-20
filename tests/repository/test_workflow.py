@@ -83,6 +83,28 @@ class WorkflowTests(unittest.TestCase):
         self.assertTrue(files.exists())
         self.assertEqual(profiles.active(self.root), "portable")
 
+    def test_old_vendor_repack_upgrades_fingerprint_and_changed_lock_preserves_release(self):
+        lock = b'version = "1.0"\n'
+        (self.root / "Cargo.lock").write_bytes(lock)
+        legacy = {"lock": hashlib.sha256(lock.replace(b"\n", b"\r\n")).hexdigest()}
+        archive = packages.create(self.root, {"cargo": self.root / "models"},
+                                  {"components": {"cargo": legacy}, "target": profiles.target()}, "raw")
+        key = packages.import_pack(self.root, archive)
+        self.cli("env", "save", "local", "--set", "cargo=" + key, "--use")
+        self.cli("pack", "export", "portable", "--components", "cargo", "--offline")
+        upgraded = packages.import_pack(self.root, self.root / "resources/exports/portable.zip")
+        meta = packages.inspect_pack(self.root, upgraded)
+        for part in (meta, meta["components"]["cargo"]):
+            self.assertEqual(part["lock_format"], "lf-v1")
+            self.assertEqual(part["lock"], hashlib.sha256(lock).hexdigest())
+        self.cli("env", "save", "new", "--set", "cargo=" + upgraded, "--use")
+        (self.root / "Cargo.lock").write_bytes(lock.replace(b"1.0", b"2.0"))
+        previous = self.root / "dist" / repo.PROGRAM
+        previous.parent.mkdir()
+        previous.write_bytes(b"preserve")
+        self.assertIn("Cargo.lock", self.cli("build", "--offline", success=False))
+        self.assertEqual(previous.read_bytes(), b"preserve")
+
     def test_lock_and_platform_fail_before_any_deployment(self):
         name = "cargo"
         for part in ("cargo", "rust"):
@@ -117,3 +139,21 @@ class WorkflowTests(unittest.TestCase):
         with patch("builtins.input", side_effect=["5", "1"]):
             self.cli(*repo.commands.profile_plan(self.root, repo.choose))
         self.assertEqual(profiles.active(self.root), "system")
+
+    def test_menu_distinguishes_audit_and_execution_and_preserves_cli_json(self):
+        key = self.create_pack("faces")
+        self.assertEqual(packages.inspect_pack(self.root, key), json.loads(self.cli("pack", "show", key)))
+        folder = self.root / ".local/reports"
+        folder.mkdir(parents=True)
+        record = {"status": 0, "scope": "build", "audit": {"status": "incomplete"}}
+        (folder / "latest.json").write_text(json.dumps(record))
+        self.assertEqual(record, json.loads(self.cli("env", "report")))
+        result = subprocess.run([sys.executable, "-B", "repo.py"], cwd=self.root,
+                                env=dict(os.environ, PYTHONIOENCODING="utf-8", COLUMNS="48"),
+                                input="16\n7\n17\n4\n1\n17\n7\n1\n0\n18\n0\n0\n",
+                                capture_output=True, encoding="utf-8", check=True)
+        self.assertIn("build · 命令通过 · 读取审计证据不足", result.stdout)
+        self.assertIn("资源包 " + key, result.stdout)
+        self.assertIn("保留原包、方案和导出文件", result.stdout)
+        self.assertEqual(2, result.stdout.count("已取消，未执行操作"))
+        self.assertEqual("system", profiles.active(self.root))

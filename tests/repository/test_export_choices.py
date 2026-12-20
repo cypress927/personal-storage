@@ -34,6 +34,40 @@ class ExportChoiceTests(unittest.TestCase):
         self.assertEqual(bundles.select_parts(repo.parse(argv))[0], ["cargo"])
         self.assertIn("最终导出", output.getvalue())
 
+    @patch("platform.machine", return_value="AMD64")
+    @patch("platform.system", return_value="Windows")
+    def test_sdk_menu_matches_explicit_sources_and_cancellation(self, *_):
+        for option, origin, prompt in (("2", "installed", ["D:/Kits 10", "10.0.26100.0"]),
+                                        ("3", "official", ["D:/NuGet"])):
+            choices = ["4", "13", "", option, *prompt]
+            if origin == "official":
+                choices += ["sdk", "1", "1", "1"]
+            with patch("builtins.input", side_effect=choices), redirect_stdout(io.StringIO()) as output:
+                args = repo.parse(commands.export_plan(repo.choose))
+            self.assertEqual(args.sdk_source, origin)
+            self.assertIn("--sdk-source " + origin, output.getvalue())
+            self.assertEqual(args.input, ["windows-sdk=" + prompt[0]])
+            self.assertEqual(args.sdk_version, prompt[1] if option == "2" else None)
+            self.assertEqual(args.name, None if origin == "installed" else "sdk")
+            self.assertEqual(bundles.select_parts(args)[0], ["windows-sdk"])
+        with patch("builtins.input", side_effect=["4", "13", "", "0"]), redirect_stdout(io.StringIO()):
+            self.assertEqual(commands.export_plan(repo.choose), [])
+
+    @patch("platform.machine", return_value="AMD64")
+    @patch("platform.system", return_value="Windows")
+    def test_sdk_source_does_not_override_selection_or_network(self, *_):
+        for flags in (("--components", "rust", "--sdk-source", "official"),
+                      ("--components", "windows-sdk", "--sdk-version", "10.0.26100.0"),
+                      ("--components", "windows-sdk", "--sdk-source", "installed", "--sdk-version", "../bin")):
+            with self.subTest(flags=flags), self.assertRaises(ValueError):
+                bundles.select_parts(self.args(*flags))
+        args = self.args("--scope", "ui", "--include", "windows-sdk", "--sdk-source", "installed", "--online")
+        with patch.object(collect, "urlopen", side_effect=AssertionError("network")), \
+                patch.object(profiles, "resolve", side_effect=AssertionError("other components")), \
+                patch("tools.repository.windows_sdk.check_installed", side_effect=ValueError("许可范围"), create=True), \
+                self.assertRaisesRegex(ValueError, "许可范围"), redirect_stdout(io.StringIO()):
+            bundles.export(repo.ROOT, {}, args, None)
+
     @patch("platform.system", return_value="Darwin")
     def test_apple_materials_require_explicit_selection(self, _):
         for scope in ("build", "ui", "full"):

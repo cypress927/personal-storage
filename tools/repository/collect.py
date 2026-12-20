@@ -17,7 +17,7 @@ import tempfile
 from urllib.request import urlopen
 import zipfile
 
-from .paths import digest, directory, load, program_path, validate
+from .paths import digest, directory, load, lock_info, program_path, validate
 from .packages import validate_segment
 
 
@@ -127,8 +127,8 @@ def _vendor(root, dest, env, offline, source):
         count += 1
     if not count:
         raise ValueError("Cargo.lock 未列出可打包的依赖")
-    fingerprint = digest(lock)
-    return {"version": fingerprint[:12], "lock": fingerprint, "crates": count}
+    fingerprint = lock_info(lock)
+    return {"version": fingerprint["lock"][:12], **fingerprint, "crates": count}
 
 
 def _sha(text, filename):

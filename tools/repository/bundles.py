@@ -6,7 +6,7 @@ import tempfile
 import zipfile
 
 from . import assets, collect, environment, packages, profiles, vcs
-from .paths import digest, directory, validate
+from .paths import digest, directory, lock_info, validate
 
 
 def select_parts(args):
@@ -29,6 +29,14 @@ def select_parts(args):
         raise ValueError("请至少选择一项，并移除未选中组件的 --input")
     if args.rust_source != "current" and ("rust" not in wanted or "rust" in inputs):
         raise ValueError("--rust-source 需要选中 rust，不能同时指定 --input rust=路径")
+    if args.sdk_source != "current" and "windows-sdk" not in wanted:
+        raise ValueError("--sdk-source 需要选中 windows-sdk")
+    if not args.name and args.sdk_source != "installed":
+        raise ValueError("请在 pack export 后填写导出文件名，不含 .zip")
+    if args.sdk_version is not None:
+        from . import windows_sdk
+        if args.sdk_source != "installed" or not windows_sdk.KIT_VERSION.fullmatch(args.sdk_version):
+            raise ValueError("--sdk-version 仅用于 --sdk-source installed，请填写目录版本，例如 10.0.26100.0")
     profiles.check_platform(wanted)
     return [part for part in profiles.COMPONENTS if part in wanted], inputs
 
@@ -42,6 +50,9 @@ def tool(root, env, args, part, dest, source):
         from . import apple_sdk
         return apple_sdk.collect(dest, source)
     target = profiles.target()
+    if part == "windows-sdk" and args.sdk_source == "installed":
+        from . import windows_sdk
+        return windows_sdk.collect(dest, source, True, origin="installed", version=args.sdk_version, env=env)
     if part == "msvc":
         # There is no automatic installer or download fallback for MSVC.
         return collect.collect(part, root, dest, env, target, True, source)
@@ -67,7 +78,13 @@ def info_revision(metadata, part):
 def export(root, env, args, prepare_runtime):
     from . import reports
     parts, inputs = select_parts(args)
+    if args.sdk_source == "installed":
+        # Stop before gathering unrelated tools or requesting network access.
+        from . import windows_sdk
+        windows_sdk.check_installed(inputs.get("windows-sdk"), args.sdk_version, env)
     profile = environment.choose_profile(root, args)
+    if args.sdk_source != "current":
+        profile["sources"]["windows-sdk"] = "system"
     if args.rust_source in ("installed", "official"):
         profile["sources"]["rust"] = "system"
     print("最终导出 · " + "、".join(parts + (["source"] if args.with_source else [])))
@@ -82,11 +99,11 @@ def export(root, env, args, prepare_runtime):
             required.append(dependency)
     paths, info = profiles.resolve(root, profile["sources"], required)
     target = profiles.target()
-    environment.bind(root, env, paths)
+    environment.bind(root, env, paths, system_rust="rust" in required and "rust" not in paths)
     if any(part in paths for part in profiles.APPLE):
         from . import apple_tools
         apple_tools.bind(paths, env, target, build=False)
-    metadata = {"target": target, "revision": vcs.revision(root, env), "lock": digest(root / "Cargo.lock"),
+    metadata = {"target": target, "revision": vcs.revision(root, env), **lock_info(root / "Cargo.lock"),
                 "components": {}}
     with tempfile.TemporaryDirectory(dir=root / ".work/tmp", prefix="bundle-") as scratch:
         stage = Path(scratch)
@@ -99,6 +116,8 @@ def export(root, env, args, prepare_runtime):
             source = inputs.get(part)
             if part in paths:
                 dest, record = paths[part], info[part]
+                if part == "windows-sdk":
+                    record = {"source": "official", **record}
                 if part == "msvc":
                     from . import windows_msvc
                     print(windows_msvc.NOTICE, flush=True)
@@ -140,7 +159,7 @@ def export(root, env, args, prepare_runtime):
                 # Neither the NuGet SDK nor the extracted MSVC subset has
                 # been exercised by a previous system-toolchain build.
                 effective["sources"][part] = "explicit"
-        metadata["evidence"] = reports.evidence(root, effective, versions, env)
+        metadata["evidence"] = reports.evidence(root, effective, versions, env, components=metadata["components"])
         print("正在校验并封装，原包和当前方案保持不变", flush=True)
         path = packages.create(root, output, metadata, args.name)
     print(f"已导出 {path}\nSHA-256  {digest(path)}\n使用 pack import 导入，原文件可单独保存。")
@@ -190,6 +209,8 @@ def run(root, env, args, prepare_runtime):
     else:
         key = profiles.identify(root, args.id)
         if op == "show":
+            if args.interactive:
+                print(f"资源包 {key}\nsource_runs 只记录来源环境，接收端验证请查看 env report")
             print(json.dumps(packages.inspect_pack(root, key), indent=2, ensure_ascii=False))
         elif op == "verify":
             packages.inspect_pack(root, key, verify=True)
@@ -203,10 +224,14 @@ def run(root, env, args, prepare_runtime):
                 refs = profiles.references(root, key)
                 if refs:
                     raise ValueError(f"请先修改或删除引用此包的方案 {', '.join(refs)}")
-            packages.purge(root, key)
-            if op == "remove":
-                packages.remove(root, key)
-                print("已删除原包和部署副本，导出文件保留")
-            else:
-                print("已清理部署副本，原包和方案保留")
+            print(f"正在回收部署副本 · {key[:12]}", flush=True)
+            try:
+                if op == "remove":
+                    packages.remove(root, key)
+                    print("已删除原包和部署副本，导出文件保留")
+                else:
+                    packages.purge(root, key)
+                    print("已清理部署副本，原包和方案保留")
+            except OSError as exc:
+                raise ValueError(f"回收未完成，原包保留。解除占用或检查权限后重试 pack {op} {key} --yes · {exc}") from exc
     return 0

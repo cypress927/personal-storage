@@ -2,7 +2,7 @@
 import platform
 import re
 
-from .paths import directory, load, save_json, validate, digest
+from .paths import check_lock, directory, load, save_json, validate
 
 BUILD = ("rust", "cargo", "v8")
 UI = ("node", "playwright", "browser")
@@ -17,6 +17,7 @@ REAL = {"media": ("ffmpeg", "faces", "clip"), "vision": ("fixtures", "ffmpeg", "
 SCOPES = {"build": BUILD, "ui": BUILD + UI, "full": BUILD + UI + MEDIA}
 POLICIES = {"offline": "只用本地资源", "ask": "缺少时询问", "allow": "可联网补齐"}
 PLATFORM_SPECIFIC = {"rust", "v8", "node", "browser", "ffmpeg", "speech", "rclone", *NATIVE}
+PROFILE_VERSION = 1
 
 
 def native_parts():
@@ -92,11 +93,20 @@ def read(root, name=None):
     if profile is None:
         raise ValueError(f"找不到方案 {name}，请执行 env list 或 env reset")
     sources = profile.get("sources")
-    # Only migrate known layouts. Never replace a lost explicit choice in a
-    # damaged profile with a silent fallback to host tools.
-    legacy = (set(BASE_COMPONENTS), set(BASE_COMPONENTS + APPLE), set(COMPONENTS) - {"msvc"})
-    if isinstance(sources, dict) and set(sources) in legacy:
-        sources.update(dict.fromkeys(set(NATIVE).difference(sources), "system"))
+    if "version" in profile:
+        version = profile.pop("version")
+        if type(version) is not int or version != PROFILE_VERSION:
+            raise ValueError(f"不支持方案 {name} 的格式版本，可用 env reset 恢复本机方案")
+    elif isinstance(sources, dict):
+        # A legacy SDK-only profile cannot be distinguished from an unversioned
+        # profile that lost its MSVC key. Preserve the historical host default.
+        legacy = (BASE_COMPONENTS, BASE_COMPONENTS + APPLE, BASE_COMPONENTS + APPLE + ("windows-sdk",))
+        if any(sources.keys() == set(keys) for keys in legacy):
+            missing = set(NATIVE).difference(sources)
+            sources.update(dict.fromkeys(missing, "system"))
+            defaults = [part for part in native_parts() if part in missing]
+            if defaults:
+                print(f"旧方案 {name} 未记录 {'、'.join(defaults)}，沿用本机。请用 env show 核对来源。")
     if (profile.get("name") != name or profile.get("network") not in tuple(POLICIES)
             or not isinstance(sources, dict) or set(sources) != set(COMPONENTS)
             or not all(isinstance(i, str) and re.fullmatch(r"system|off|[0-9a-f]{64}", i)
@@ -165,7 +175,7 @@ def configure(root, args):
             raise ValueError("修改原方案请加 --replace，或使用新名称")
         print(f"{summary(profile)} · 已是指定配置")
         return
-    save_json(path, profile)
+    save_json(path, dict(profile, version=PROFILE_VERSION))
     print(f"已保存方案 · {summary(profile)}")
 
 
@@ -192,8 +202,8 @@ def resolve(root, sources, components):
                     raise ValueError(f"缺少 {part}")
                 if part in PLATFORM_SPECIFIC and meta.get("target") != target():
                     raise ValueError(f"{part} 与本机不兼容，包为 {meta.get('target')}，需要 {target()}")
-                if part == "cargo" and info.get("lock") != digest(root / "Cargo.lock"):
-                    raise ValueError("Cargo.lock 已变化，请更换依赖包或明确改用 cargo=system")
+                if part == "cargo":
+                    info = check_lock(root / "Cargo.lock", info)
                 details[part] = info
             paths.update(packages.deploy_many(root, key, parts))
             if "windows-sdk" in parts:
@@ -219,11 +229,14 @@ def run(root, args):
         for key in available_components():
             print(f"  {key:<12} {profile['sources'][key]}")
     elif action == "report":
-        record = load(directory(root, ".local", "reports") / "latest.json")
+        from . import reports
+        record = reports.latest(root)
         if not record:
-            print("尚未执行构建或测试")
+            print("尚未执行预检、构建或测试")
         else:
             import json
+            if args.interactive:
+                print(reports.summary(record))
             print(json.dumps(record, indent=2, ensure_ascii=False))
     elif action == "delete":
         check_name(args.name)

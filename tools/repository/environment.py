@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 
 from . import profiles
-from .paths import directory, load, program_path, save, validate
+from .paths import RUST_CORE, TOOL_DIRS, directory, load, program_path, save, validate, windows_keys
 
 MSVC_FLAGS = "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS"
 STATIC_CRT = "-Ctarget-feature=+crt-static"
@@ -62,18 +62,46 @@ def binary(folder, name):
     return str(path)
 
 
-def bind(root, env, paths, *, suite=False):
+def _system_rust(env, toolchain):
+    """Discover the user's tools only when this operation needs system Rust."""
+    rustup = Path(env.get("RUSTUP_HOME") or Path.home() / ".rustup")
+    # The child's CARGO_HOME already points to the repository cache.
+    cargo_bin = Path(os.environ.get("CARGO_HOME") or Path.home() / ".cargo") / "bin"
+    search = [env.get("PATH", ""), str(cargo_bin)]
+    if toolchain:
+        # A +toolchain argument needs the proxy and matching rustc for V8.
+        env["RUSTUP_TOOLCHAIN"] = toolchain
+        search.reverse()
+    else:
+        stable = list((rustup / "toolchains").glob("stable-*/bin"))
+        if len(stable) == 1:
+            search.insert(0, str(stable[0]))
+    env.update(PATH=os.pathsep.join(search), RUSTUP_HOME=str(rustup))
+
+
+def _rust_tools(suite):
+    return TOOL_DIRS["CLOUD_DRIVE_RUST_BIN"] if suite else RUST_CORE
+
+
+def bind(root, env, paths, *, suite=False, system_rust=False, toolchain=None):
+    if profiles.target() == "x86_64-pc-windows-msvc":
+        windows_keys(env)
     if "rust" in paths:
         rust = paths["rust"]
-        for name in ("rustc", "cargo", "rustdoc") + (("rustfmt", "cargo-fmt", "clippy-driver", "cargo-clippy") if suite else ()):
-            binary(rust, name)
+        selected = {name: binary(rust, name) for name in _rust_tools(suite)}
         for key in ("RUSTUP_TOOLCHAIN", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER",
                     "CARGO_BUILD_RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER", "RUSTFLAGS",
-                    "CARGO_ENCODED_RUSTFLAGS", "RUSTDOCFLAGS", "CARGO_ENCODED_RUSTDOCFLAGS"):
+                    "CARGO_BUILD_RUSTC", "CARGO_BUILD_RUSTDOC", "CARGO_BUILD_RUSTFLAGS", MSVC_FLAGS,
+                    "CARGO_ENCODED_RUSTFLAGS", "RUSTDOCFLAGS", "CARGO_ENCODED_RUSTDOCFLAGS",
+                    "RUSTFMT", "CLIPPY_DRIVER", "CARGO_ALIAS_CLIPPY", "CARGO_ALIAS_FMT"):
             env.pop(key, None)
         env.update(PATH=str(rust / "bin") + os.pathsep + env["PATH"],
-                   RUSTUP_HOME=str(root / ".work/rustup"), RUSTC=binary(rust, "rustc"),
-                   RUSTDOC=binary(rust, "rustdoc"), CARGO=binary(rust, "cargo"))
+                   CLOUD_DRIVE_RUST_BIN=str(rust / "bin"), RUSTUP_HOME=str(root / ".work/rustup"),
+                   RUSTC=selected["rustc"], RUSTDOC=selected["rustdoc"], CARGO=selected["cargo"])
+        if suite:
+            env["RUSTFMT"] = selected["rustfmt"]
+    elif system_rust:
+        _system_rust(env, toolchain)
     if "cargo" in paths:
         home = directory(root, ".work", "vendor-home", create=True)
         if validate(home / "config", False):
@@ -84,8 +112,11 @@ def bind(root, env, paths, *, suite=False):
         env.update(CARGO_HOME=str(home), CARGO_NET_OFFLINE="true")
     if "node" in paths:
         binary(paths["node"], "node")
-        env.pop("NODE_OPTIONS", None)
-        env["PATH"] = str(paths["node"] / "bin") + os.pathsep + env["PATH"]
+        folder = str(paths["node"] / "bin")
+        env.update(CLOUD_DRIVE_NODE_BIN=folder, PATH=folder + os.pathsep + env["PATH"])
+    if {"node", "playwright", "browser"}.intersection(paths):
+        for key in ("NODE_OPTIONS", "NODE_COMPILE_CACHE", "PLAYWRIGHT_NODEJS_PATH"):
+            env.pop(key, None)
     if "playwright" in paths:
         env.update(NODE_PATH=str(paths["playwright"]),
                    CLOUD_DRIVE_PLAYWRIGHT=str(paths["playwright"] / "playwright"))
@@ -93,13 +124,25 @@ def bind(root, env, paths, *, suite=False):
         env["PLAYWRIGHT_BROWSERS_PATH"] = str(paths["browser"])
 
 
-def bind_build(root, env, paths, *, suite=False):
-    bind(root, env, paths, suite=suite)
+def bind_build(root, env, paths, *, suite=False, toolchain=None):
+    bind(root, env, paths, suite=suite, system_rust="rust" not in paths, toolchain=toolchain)
     if any(key in paths for key in profiles.WINDOWS):
         from . import windows_sdk
         windows_sdk.bind(paths.get("windows-sdk"), env, paths.get("msvc"))
         windows_sdk.check(env)
     if profiles.target() == "x86_64-pc-windows-msvc":
+        # Cargo also starts helpers by name. Check the final search order,
+        # including binaries that we do not invoke directly in a probe.
+        if "rust" in paths:
+            for name in _rust_tools(suite):
+                tool = Path(program_path(env, name))
+                # Cargo searches CARGO_HOME/bin for subcommands before PATH.
+                if name.startswith("cargo-") and env.get("CARGO_HOME"):
+                    override = directory(Path(env["CARGO_HOME"]), "bin") / tool.name
+                    if override != tool and validate(override, False):
+                        raise ValueError(f"Cargo 会优先运行 {override}，请移出此文件后重试")
+        if "node" in paths:
+            program_path(env, "node")
         # The pinned V8 library requests LIBCMT. Match it in Rust and cc-rs
         # (SQLite, aws-lc) instead of mixing the dynamic and static CRTs.
         env.setdefault(MSVC_FLAGS, STATIC_CRT)
@@ -204,10 +247,12 @@ def dependencies(root, args, env, versions):
         offline_mode(env, True)
 
 
-def check_target(paths, versions):
-    """A local rustc can also be paired with a packaged Windows toolset."""
+def check_target(paths, versions, info=None):
+    """Check compatibility of the actual tools in both doctor and preflight."""
     if ("rust" in paths or set(paths).intersection(profiles.WINDOWS)) and versions["target"] != profiles.target():
         raise ValueError("所选 rustc 的主机目标与资源包平台不一致")
+    if info and "browser" in info and info["browser"].get("revision") != versions["browser"].get("revision"):
+        raise ValueError("包内 Chromium 修订与所选 Playwright 不匹配")
 
 
 def preflight(root, args, env, prepare_runtime, *, suite=False):
@@ -220,7 +265,8 @@ def preflight(root, args, env, prepare_runtime, *, suite=False):
     offline_mode(env, args.offline)
     bind_build(root, env, paths, suite=suite)
     versions = required_tools(root, env, suite, ui)
-    check_target(paths, versions)
+    args.observed_versions = versions
+    check_target(paths, versions, info)
     if "v8" in paths:
         env["CLOUD_DRIVE_V8"] = str(paths["v8"])
     try:
@@ -231,6 +277,4 @@ def preflight(root, args, env, prepare_runtime, *, suite=False):
         prepare_runtime(env, False)
     if args.action in ("build", "verify") or args.ask:
         dependencies(root, args, env, versions)
-    if "browser" in info and info["browser"].get("revision") != versions["browser"].get("revision"):
-        raise ValueError("包内 Chromium 修订与所选 Playwright 不匹配")
     return profile, versions

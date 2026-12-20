@@ -1,14 +1,53 @@
 """Collect x64 build files for the license holder's own build devices."""
 from pathlib import Path
 import re
+import stat
 
-from . import collect as materials, packages, windows_sdk
+from . import collect as materials, windows_sdk
 from .paths import directory, validate
 
 
 ROOT = ("VC", "Tools", "MSVC")
 BIN = windows_sdk.BIN
 SUBTREES = (BIN, "include", "lib/x64")
+# Native x64, desktop CRT and STL names from Microsoft.VC.14.52.CRT.Headers.base
+# (VSIX manifest.json). Header extensions alone miss vector and admit private.h.
+# Keep a reviewed list, independent of installer caches and source-supplied lists.
+HEADERS = frozenset("""
+__msvc_all_public_headers.hpp __msvc_bit_utils.hpp __msvc_chrono.hpp __msvc_cxx_stdatomic.hpp
+__msvc_doom_core.hpp __msvc_filebuf.hpp __msvc_format_ucd_tables.hpp __msvc_formatter.hpp
+__msvc_heap_algorithms.hpp __msvc_int128.hpp __msvc_inttypes.hpp __msvc_iter_core.hpp
+__msvc_math.hpp __msvc_minmax.hpp __msvc_ostream.hpp __msvc_print.hpp __msvc_ranges_to.hpp
+__msvc_ranges_tuple_formatter.hpp __msvc_sanitizer_annotate_container.hpp __msvc_stdlib.hpp
+__msvc_string_view.hpp __msvc_system_error_abi.hpp __msvc_threads_core.hpp __msvc_tzdb.hpp
+__msvc_xlocinfo_types.hpp agents.h agile.h algorithm ammintrin.h any array atomic barrier bit
+bitset cassert castguard.h ccomplex cctype cerrno cfenv cfguard.h cfloat charconv chrono cinttypes
+ciso646 climits clocale cmath codecvt collection.h comdef.h comdefsp.h comip.h compare complex
+comutil.h concepts concrt.h concrtrm.h concurrencysal.h concurrent_priority_queue.h
+concurrent_queue.h concurrent_unordered_map.h concurrent_unordered_set.h concurrent_vector.h
+condition_variable coroutine crtdefs.h crtversion.h csetjmp csignal cstdalign cstdarg cstdbool
+cstddef cstdint cstdio cstdlib cstring ctgmath ctime cuchar cwchar cwctype delayimp.h deque
+dloadsup.h dvec.h eh.h ehdata.h ehdata4.h ehdata4_export.h ehdata_forceinclude.h ehdata_values.h
+emmintrin.h exception excpt.h execution expected filesystem flat_map flat_set format forward_list
+fstream functional future fvec.h gcroot.h generator immintrin.h initializer_list
+internal_concurrent_hash.h internal_split_ordered_list.h intrin.h intrin0.h intrin0.inl.h
+invkprxy.h iomanip ios iosfwd iostream isa_availability.h iso646.h istream iterator ivec.h latch
+limits limits.h list locale map mdspan memory memory_resource mm3dnow.h mmintrin.h mutex new
+nmmintrin.h numbers numeric omp.h omp_llvm.h optional ostream pmmintrin.h ppl.h pplawait.h
+pplcancellation_token.h pplinterface.h ppltasks.h ppltaskscheduler.h pplwin.h print queue random
+ranges ratio regex rtcapi.h rttidata.h sal.h scoped_allocator semaphore set setjmp.h setjmpex.h
+shared_mutex smmintrin.h source_location span spanstream srv.h sstream stack stacktrace stdarg.h
+stdatomic.h stdbool.h stdexcept stdfloat stdint.h stop_token streambuf string string_view
+strstream syncstream system_error thread threads.h tmmintrin.h tuple type_traits typeindex
+typeinfo unordered_map unordered_set use_ansi.h utility vadefs.h valarray varargs.h variant
+vcclr.h vccorlib.h vcruntime.h vcruntime_c11_atomic_support.h vcruntime_c11_stdatomic.h
+vcruntime_exception.h vcruntime_new.h vcruntime_new_debug.h vcruntime_startup.h vcruntime_string.h
+vcruntime_typeinfo.h vector version wmmintrin.h xatomic.h xatomic_wait.h xbit_ops.h xcall_once.h
+xcharconv.h xcharconv_ryu.h xcharconv_ryu_tables.h xcharconv_tables.h xerrc.h xfacet
+xfilesystem_abi.h xhash xiosbase xkeycheck.h xlocale xlocbuf xlocinfo xlocmes xlocmon xlocnum
+xloctime xmemory xmmintrin.h xnode_handle.h xpolymorphic_allocator.h xsmf_control.h xstring
+xthreads.h xtimec.h xtr1common xtree xutility ymath.h yvals.h yvals_core.h zmmintrin.h
+""".split())
 # This directory precedes the SDK, Rust and Node in the child PATH.
 OTHER_TOOLS = {"rc", "mt", "rustc", "rustdoc", "rustfmt", "cargo", "cargo-clippy",
                "cargo-fmt", "clippy-driver", "node", "git", "python", "python3"}
@@ -20,6 +59,14 @@ REQUIRED = [f"{BIN}/{name}" for name in (
     "msvcp140.dll", "msvcp140_1.dll", "msvcp140_atomic_wait.dll",
     "vcruntime140.dll", "vcruntime140_1.dll",
 )] + ["include/iostream", "lib/x64/libcpmt.lib", "lib/x64/libvcruntime.lib", "lib/x64/oldnames.lib"]
+# In addition to the required compiler passes and static CRT, allow desktop
+# import libraries and their debug variants. No PDBs, Store, ASAN or telemetry.
+OPTIONAL = {f"include/{name}" for name in HEADERS}
+OPTIONAL.update(f"lib/x64/{name}.lib" for name in (
+    "libcmtd", "libcpmtd", "libcpmt1", "libcpmtd0", "libcpmtd1", "libvcruntimed",
+    "msvcrt", "msvcrtd", "msvcprt", "msvcprtd", "vcruntimed", "delayimp", "legacy_stdio_definitions"))
+OPTIONAL.update(f"{BIN.lower()}/{name}.dll" for name in (
+    "mspdb140", "mspdbst", "msvcp140_2", "msvcp140_codecvt_ids", "vcruntime140_threads"))
 NOTICE = """MSVC x64 · 仅限授权的构建设备使用，请先核对适用的 Visual Studio 许可。
 限许可允许的编译、构建、验证及构建过程中的测试。请勿公开、转交第三方或随应用分发。
 保留微软及第三方声明。Windows SDK 另有许可。适用条款以实际产品和版本为准。
@@ -31,7 +78,7 @@ https://visualstudio.microsoft.com/license-terms/vs2026-ga-diagnostic-buildtools
 
 def _language(tools):
     # The locale is installation-specific. Require a complete set in one locale.
-    for locale in tools.iterdir():
+    for locale in sorted(tools.iterdir()):
         files = [locale / name for name in ("clui.dll", "linkui.dll", "cvtresui.dll")]
         if locale.name.isdecimal() and validate(locale, True) and all(validate(p, False) for p in files):
             return files
@@ -49,17 +96,8 @@ def _check(vc):
             raise ValueError(f"MSVC 目录有与其他工具同名的程序 {item.name}")
     files = [vc / name for name in names] + _language(tools)
     for file in files:
-        if not file.stat().st_size:
-            raise ValueError(f"MSVC 文件为空 {file}")
-        if file.suffix.lower() not in (".exe", ".dll"):
-            continue
-        # Read IMAGE_FILE_MACHINE_AMD64 without loading DLLs or running the input.
-        with file.open("rb") as stream:
-            header = stream.read(64)
-            stream.seek(int.from_bytes(header[60:64], "little"))
-            if header[:2] != b"MZ" or stream.read(6) != b"PE\0\0\x64\x86":
-                raise ValueError(f"MSVC 的 {file.name} 不是有效的 x64 文件")
-    return vc
+        windows_sdk.check_native_file(file, "MSVC")
+    return files
 
 
 def packaged_root(base):
@@ -70,7 +108,8 @@ def packaged_root(base):
     versions = list(folder.iterdir()) if folder.exists() else []
     if len(versions) != 1:
         raise ValueError("msvc 组件必须只包含一个工具组版本")
-    return _check(versions[0])
+    _check(versions[0])
+    return versions[0]
 
 
 def verify_package(base, info):
@@ -82,13 +121,12 @@ def verify_package(base, info):
     return vc
 
 
-def _notices(vc, dest):
+def _notices(vc, discover):
     for name in ("ThirdPartyNotices.txt", "Redist.txt", "LICENSE.txt"):
         if validate(vc / name, False):
-            materials._copy(vc / name, dest / "Licenses" / name)
-    # Only look outside an explicit version directory for the two known
-    # notice names in a standard Visual Studio installation, never another VS.
-    if tuple(p.lower() for p in vc.parts[-4:-1]) != ("vc", "tools", "msvc"):
+            yield vc / name, Path("Licenses") / name
+    # Only VS Installer discovery authorizes looking outside the toolset.
+    if not discover or tuple(p.lower() for p in vc.parts[-4:-1]) != ("vc", "tools", "msvc"):
         return
     vs = vc.parents[3]
     if vs == Path(vs.anchor) or not validate(vs, True):
@@ -100,7 +138,39 @@ def _notices(vc, dest):
             if locale.name.isdecimal() and validate(locale, True):
                 for name in ("ThirdPartyNotices.txt", "Redist.txt"):
                     if validate(locale / name, False):
-                        materials._copy(locale / name, dest / "Licenses" / locale.name / name)
+                        yield locale / name, Path("Licenses") / locale.name / name
+
+
+def _plan(vc, discover):
+    """Decide what may leave this machine before writing the first file."""
+    target = Path(*ROOT, vc.name)
+    files = {item: target / item.relative_to(vc) for item in _check(vc)}
+    for subtree in SUBTREES:
+        # Never descend into unrelated trees, even if they look like headers.
+        for item in sorted((vc / subtree).iterdir()):
+            if item in files:
+                continue
+            if item.name.startswith("."):
+                raise ValueError(f"MSVC 工具目录含隐藏文件，请先核对来源 {item}")
+            relative = item.relative_to(vc)
+            if relative.as_posix().lower() not in OPTIONAL:
+                validate(item, stat.S_ISDIR(item.lstat().st_mode))
+            elif validate(item, False):
+                windows_sdk.check_native_file(item, "MSVC")
+                files[item] = target / relative
+    notices = dict(_notices(vc, discover))
+    files.update(notices)
+    size = 0
+    for item in files:
+        info = item.lstat()
+        if getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_HIDDEN:
+            raise ValueError(f"MSVC 采集范围含隐藏文件，请先核对来源 {item}")
+        size += info.st_size
+    print(f"MSVC x64 · {vc} · 仅采集 {'、'.join(SUBTREES)} 内清单指定的文件")
+    print("声明来源 · " + ("、".join(map(str, notices)) or "未发现随附声明"))
+    print(f"将读取 {len(files)} 个文件，共 {size} 字节，另附使用说明 MSVC.txt。"
+          "相对路径见包内 contents.json", flush=True)
+    return files
 
 
 def collect(dest, source, env):
@@ -109,17 +179,11 @@ def collect(dest, source, env):
     if (".." in vc.parts or dest.absolute().is_relative_to(vc)
             or not validate(dest, True) or any(dest.iterdir())):
         raise ValueError("请核对 MSVC 来源路径并使用空的暂存目录")
-    _check(vc)
-    _notices(vc, dest)
+    directory(Path(vc.anchor), *vc.parts[1:])
+    files = _plan(vc, source is None and not env.get("VCTOOLSINSTALLDIR"))
     (dest / "MSVC.txt").write_text(NOTICE, encoding="utf-8")
-    target = dest.joinpath(*ROOT, vc.name)
-    for subtree in SUBTREES:
-        folder = directory(vc, *subtree.split("/"))
-        for item in packages._tree(folder):
-            relative = item.relative_to(vc)
-            if any(part.startswith(".") for part in relative.parts):
-                raise ValueError(f"MSVC 工具目录含隐藏文件，请先核对来源 {item}")
-            materials._copy(item, target / relative)
+    for item, relative in files.items():
+        materials._copy(item, dest / relative)
     info = {"version": vc.name}
     verify_package(dest, info)
     return info

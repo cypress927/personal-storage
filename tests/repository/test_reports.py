@@ -8,7 +8,8 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from tools.repository import profiles, reports
+import repo
+from tools.repository import bundles, environment, packages, profiles, reports, windows_sdk
 
 
 class ReportsTests(unittest.TestCase):
@@ -81,6 +82,21 @@ class ReportsTests(unittest.TestCase):
         self.assertEqual(set(reports.evidence(self.root, changed)["source_runs"]),
                          {"test --ui --real media", "test --ui --real vision"})
 
+    def test_line_endings_only_normalize_text_inputs(self):
+        lock = self.root / "Cargo.lock"
+        binary = self.file.with_suffix(".gz")
+        for path in (self.file, lock, binary):
+            path.write_bytes(b"one\r\ntwo\r\n")
+        self.record()
+        for path in (self.file, lock):
+            path.write_bytes(b"one\ntwo\n")
+        self.assertIn("build", reports.evidence(self.root, self.profile)["source_runs"])
+        binary.write_bytes(b"one\ntwo\n")
+        self.assertIn("源码", reports.compare(self.root, self.profile, self.versions))
+        self.assertNotIn("Cargo.lock", reports.compare(self.root, self.profile, self.versions))
+        lock.write_bytes(b"one\rtwo\n")
+        self.assertIn("Cargo.lock", reports.compare(self.root, self.profile, self.versions))
+
     def test_fingerprint_and_scope(self):
         self.record()
         changed = copy.deepcopy(self.profile)
@@ -121,6 +137,52 @@ class ReportsTests(unittest.TestCase):
             self.env = {}
             self.record()
             self.assertEqual(json.loads(self.latest.read_text())["host"]["sdk"], "unknown")
+
+    @patch("platform.machine", return_value="AMD64")
+    @patch("platform.system", return_value="Windows")
+    def test_repack_uses_verified_versions_and_only_complete_scopes(self, *_):
+        key = "e" * 64
+        parts = profiles.build_parts() + profiles.UI
+        self.profile["sources"].update(dict.fromkeys(parts, key))
+        self.env.update(VCTOOLSVERSION="14.52.37025", WINDOWSSDKVERSION=windows_sdk.VERSION,
+                        CLOUD_DRIVE_SDK_VERSION=windows_sdk.NUGET)
+        self.record()
+        self.args = SimpleNamespace(action="test", offline=True, ui=True)
+        self.record()
+        details = {part: {} for part in parts}
+        details.update({"windows-sdk": windows_sdk.metadata(), "msvc": {"version": "14.52.37025"},
+                        "rust": {"version": "1.90.0"}, "browser": {"revision": "1234"},
+                        "playwright": {"revision": "1234"}})
+        (self.root / ".work/tmp").mkdir()
+        source = self.root / "src"
+
+        def export(name, selected, **shell):
+            args = repo.parse(["pack", "export", name, "--components", ",".join(selected), "--offline"])
+            paths = dict.fromkeys(selected, source)
+            with patch.object(profiles, "read", return_value=copy.deepcopy(self.profile)), \
+                    patch.object(profiles, "resolve", return_value=(paths, details)), \
+                    patch.object(environment, "bind"), \
+                    patch.object(windows_sdk, "msvc_root", side_effect=AssertionError("discovery")), \
+                    patch.object(windows_sdk, "system_sdk", side_effect=AssertionError("discovery")):
+                bundles.export(self.root, shell, args, lambda *args, **kwargs: None)
+            package = packages.import_pack(self.root, self.root / f"resources/exports/{name}.zip")
+            return packages.inspect_pack(self.root, package)["evidence"]
+
+        for result in (export("plain", parts),
+                       export("developer", parts, VCTOOLSVERSION="14.40.00000", WINDOWSSDKVERSION="10.0.19041.0")):
+            self.assertFalse(result["package_tested"])
+            self.assertEqual(result["host"]["sdk"], windows_sdk.VERSION)
+            self.assertEqual(result["host"]["sdk_nuget"], windows_sdk.NUGET)
+            self.assertEqual(result["host"]["msvc"], "14.52.37025")
+            self.assertEqual(set(result["source_runs"]), {"build", "test --ui"})
+            self.assertEqual(result["sources"]["windows-sdk"], key)
+        self.assertEqual(set(export("build", profiles.build_parts())["source_runs"]), {"build"})
+        for part, field in (("msvc", "sdk"), ("windows-sdk", "msvc")):
+            single = export(part, [part], VCTOOLSVERSION="14.52.37025", WINDOWSSDKVERSION=windows_sdk.VERSION)
+            self.assertFalse(single["source_runs"])
+            self.assertEqual(single["host"][field], "unknown")
+        details["msvc"]["version"] = "14.51.00000"
+        self.assertFalse(export("different", parts)["source_runs"])
 
     @patch("platform.system", return_value="Darwin")
     def test_selected_apple_tools_are_recorded_without_host_sdk_probe(self, _):

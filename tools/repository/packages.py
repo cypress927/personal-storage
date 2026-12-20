@@ -10,8 +10,10 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import tempfile
+import time
 import unicodedata
 import zipfile
 import zlib
@@ -47,7 +49,7 @@ def _name(name):
     return name
 
 
-def _tree(folder, *, deleting=False):
+def _tree(folder, *, deleting=False, include_dirs=False):
     def fail(error):
         raise error
 
@@ -62,6 +64,8 @@ def _tree(folder, *, deleting=False):
         dirs.sort()
         for name in dirs:
             validate(current / name, True)
+        if include_dirs:
+            yield current
         for name in sorted(names):
             path = current / name
             validate(path, False, deleting=deleting)
@@ -319,23 +323,113 @@ def _ready(folder, files):
     return all(map(matches, present))
 
 
+def _move(source, destination):
+    # An indexer can briefly hold a newly staged directory. Do not retry
+    # other failures, and surface persistent locks to the recovery code.
+    for delay in (0.05, 0.15, 0.30, None):
+        try:
+            os.replace(source, destination)
+            return
+        except PermissionError as exc:
+            if delay is None or getattr(exc, "winerror", None) not in (5, 32):
+                raise
+            time.sleep(delay)
+
+
 def deployment(root, id, *, create=False):
     """Keep native Windows tools below MAX_PATH without shortening identity."""
     _identifier(id)
     if os.name != "nt":
         return directory(root, ".work", "environments", id, create=create)
-    folder = directory(root, ".work", "environments", id[:20], create=create)
-    if folder.exists():
-        marker = folder / ".package.json"
-        if create and not any(folder.iterdir()):
-            save_json(marker, {"sha256": id})
-        if load(marker) != {"sha256": id}:
-            raise ValueError(f"部署目录归属不明或编号前缀冲突，请先检查 {folder}")
+    parent = directory(root, ".work", "environments", create=create)
+    folder = parent / id[:20]
+    if validate(folder, True):
+        if load(folder / ".package.json") != {"sha256": id}:
+            raise ValueError(f"部署目录归属不明或编号前缀冲突，请先检查并另存后移出 {folder}")
+    elif create:
+        # Publish the name and its proof of ownership together. Never adopt an
+        # empty, unmarked directory left by an interrupted older implementation.
+        with tempfile.TemporaryDirectory(dir=parent) as tmp:
+            stage = Path(tmp) / "base"
+            stage.mkdir()
+            save_json(stage / ".package.json", {"sha256": id})
+            _move(stage, folder)
     return folder
+
+
+def _pending(root, id, *, create=False):
+    """Keep the identity outside both trees so even a partial delete is retryable."""
+    _identifier(id)
+    parent = directory(root, ".work", "pending", create=create)
+    slot = parent / id[:20]
+    return slot, slot.with_suffix(".json")
+
+
+def _discard(folder):
+    # Revalidate on every retry. Clearing a read-only hard link would change
+    # attributes outside this tree, so _tree rejects it before any mutation.
+    readonly = [p for p in _tree(folder, deleting=True, include_dirs=True)
+                if os.name == "nt" and not p.stat().st_mode & stat.S_IWRITE]
+    for path in readonly:
+        path.chmod(stat.S_IWRITE)
+    shutil.rmtree(folder)
+
+
+def _finish(root, id):
+    slot, record = _pending(root, id)
+    owner = load(record)
+    present = validate(slot, True)
+    if owner is None and not present:
+        return
+    if not owner or owner.get("sha256") != id or set(owner) != {"sha256", "component"}:
+        raise ValueError(f"待清理目录归属不明，请检查并另存后移出 {slot} 和 {record}")
+    key = owner["component"]
+    if key is not None:
+        _name(key)
+    if present:
+        allowed = {"old", "new"} if key else {"old"}
+        if any(p.name not in allowed for p in slot.iterdir()):
+            raise ValueError(f"待清理目录含未知文件，请先核对 {slot}")
+        old, fresh = slot / "old", slot / "new"
+        if validate(old, True):
+            if key is None and load(old / ".package.json") not in (None, {"sha256": id}):
+                raise ValueError(f"待清理目录与记录归属不符，请先核对 {old} 和 {record}")
+            if key and validate(base := deployment(root, id), True) and not validate(base / key, True):
+                # The old component was moved but its replacement never
+                # became visible. Restore it before trying the repair again.
+                for _ in _tree(old, deleting=True):
+                    pass
+                _move(old, base / key)
+            else:
+                _discard(old)
+        if validate(fresh, True):
+            _discard(fresh)
+        slot.rmdir()
+    record.unlink()
+
+
+@contextmanager
+def _exchange(root, id, key=None):
+    """One in-flight change per package, serialized by the repository lock."""
+    slot, record = _pending(root, id, create=True)
+    if validate(record, False) or validate(slot, True):
+        raise ValueError(f"上次回收尚未完成，请重试并检查 {slot}")
+    save_json(record, {"sha256": id, "component": key})
+    try:
+        slot.mkdir()
+    except OSError:
+        # A directory created by another actor is not ours to recover.
+        record.unlink()
+        raise
+    try:
+        yield slot
+    finally:
+        _finish(root, id)
 
 
 def deploy_many(root, id, components):
     """Verify the original and repair each derived component atomically."""
+    _finish(root, id)
     paths = {}
     with _archive(_stored(root, id, True), index=True) as (archive, _, contents):
         selected = list(dict.fromkeys(components))
@@ -349,8 +443,8 @@ def deploy_many(root, id, components):
             exists = validate(dest, True)
             if exists and _ready(dest, files):
                 continue
-            with tempfile.TemporaryDirectory(dir=directory(root, ".work", "tmp", create=True)) as scratch:
-                fresh = Path(scratch) / "component"
+            with _exchange(root, id, key) as scratch:
+                fresh = scratch / "new"
                 parents = set()
                 for name, item in files.items():
                     p = fresh / name
@@ -361,8 +455,8 @@ def deploy_many(root, id, components):
                         _unpack(archive, item["sha256"], item["size"], writer)
                     p.chmod(0o755 if item["executable"] else 0o644)
                 if exists:
-                    os.replace(dest, Path(scratch) / "old")
-                os.replace(fresh, dest)
+                    _move(dest, scratch / "old")
+                _move(fresh, dest)
     return paths
 
 
@@ -372,6 +466,7 @@ def deploy(root, id, component):
 
 def purge(root, id):
     """Discard only the deployment. No original or selection is removed."""
+    _finish(root, id)
     # Also discard any pre-shortening Windows deployment of this exact ID.
     folders = {deployment(root, id), directory(root, ".work", "environments", id)}
     existing = [folder for folder in folders if folder.exists()]
@@ -379,15 +474,13 @@ def purge(root, id):
         for _ in _tree(folder, deleting=True):
             pass
     for folder in existing:
-        # As in deployment repair, move the validated tree before cleanup.
-        # TemporaryDirectory can remove read-only Windows files.
-        with tempfile.TemporaryDirectory(dir=directory(root, ".work", "tmp", create=True)) as scratch:
-            os.replace(folder, Path(scratch) / "old")
+        with _exchange(root, id) as slot:
+            _move(folder, slot / "old")
 
 
 def remove(root, id):
     """Caller checks profile references and obtains confirmation first."""
-    _identifier(id)
+    purge(root, id)
     folder = directory(root, "resources", "packages")
     if folder.exists():
         path = folder / (id + ".zip")

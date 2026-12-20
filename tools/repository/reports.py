@@ -6,10 +6,11 @@ from pathlib import Path
 import platform
 import re
 import sys
+import uuid
 
 from . import profiles, vcs
 from .environment import probe
-from .paths import digest, directory, load, save_json, validate
+from .paths import digest, directory, load, save_json, text_digest, validate
 
 
 UNKNOWN = "unknown"
@@ -96,7 +97,9 @@ def _source(root, env):
     def add(path):
         if validate(path, False):
             h.update(path.relative_to(root).as_posix().encode("utf-8") + b"\0")
-            h.update(bytes.fromhex(digest(path)))
+            # Only known source text is normalized. Archives remain byte exact.
+            fingerprint = digest if path.suffix == ".gz" else text_digest
+            h.update(bytes.fromhex(fingerprint(path)))
 
     for name in ("Cargo.toml", "repo.py", "dev", "README.md", "README.en.md"):
         add(root / name)
@@ -118,7 +121,7 @@ def _source(root, env):
                     add(base / filename)
     lock = root / "Cargo.lock"
     return {"revision": vcs.revision(root, env), "code": h.hexdigest(),
-            "lock": digest(lock) if validate(lock, False) else UNKNOWN}
+            "lock": text_digest(lock) if validate(lock, False) else UNKNOWN}
 
 
 def _context(root, env):
@@ -140,18 +143,144 @@ def _sources(profile, scope):
     return {part: profile["sources"][part] for part in parts}
 
 
+def latest(root):
+    """A preflight or tracker attempt must not masquerade as the previous build."""
+    folder = directory(root, ".local", "reports")
+    result = load(folder / "attempt.json") or load(folder / "latest.json")
+    if result:
+        result.setdefault("audit", {"status": UNKNOWN})
+    return result
+
+
+def summary(record):
+    status = record.get("status")
+    execution = "命令结果未确认" if status is None else f"命令退出码 {status}" if status else "命令通过"
+    labels = {"passed": "通过", "incomplete": "证据不足", "failed": "失败",
+              "pending": "尚未完成", "not_run": "未执行"}
+    audit = labels.get(record.get("audit", {}).get("status"), "状态未知")
+    return f"{record.get('scope', '未知操作')} · {execution} · 读取审计{audit}"
+
+
+def _attempt(scope):
+    return {"time": datetime.now(timezone.utc).isoformat(timespec="seconds"), "scope": scope,
+            "phase": "preflight", "status": None, "audit": {"status": "not_run"}}
+
+
+def begin_audit(root, scope):
+    """The tracker and repo.py take the repository lock separately."""
+    run = uuid.uuid4().hex
+    attempt = _attempt(scope)
+    attempt.update(phase="control", network="offline", audit={"id": run, "status": "failed"})
+    try:
+        attempt["source"] = _source(root, os.environ)
+        selected = profiles.read(root)
+        attempt["sources"] = _sources(selected, scope)
+        attempt["audit"]["status"] = "pending"
+    finally:
+        save_json(directory(root, ".local", "reports", create=True) / "attempt.json", attempt)
+    return run, selected
+
+
+def pending_audit(root, run):
+    """Match a single operation, never just a timestamp, a profile or an exit code."""
+    result = latest(root)
+    if not result or result["audit"] != {"id": run, "status": "pending"}:
+        raise ValueError("本次审计与最近一次操作不匹配，已保留其他记录，请重新审计")
+    return result
+
+
+def finish_audit(root, run, summary):
+    folder = directory(root, ".local", "reports")
+    result = pending_audit(root, run)
+    pending = result["audit"]
+    # No Tracker output, arguments, exception text or raw paths in the summary.
+    result["audit"] = {"id": run, "status": summary["status"], "controls": summary["controls"]}
+    for field in ("covered", "missing", "unobserved"):
+        result["audit"][field] = summary[field]
+    if "phase" in result:
+        save_json(folder / "attempt.json", result)
+    else:
+        save_json(folder / "latest.json", result)
+        runs = load(folder / "scopes.json", {})
+        scope = result["scope"]
+        if runs.get(scope, {}).get("audit") == pending:
+            runs[scope]["audit"] = result["audit"]
+            save_json(folder / "scopes.json", runs)
+
+
+def _network(args):
+    if getattr(args, "network_granted", False):
+        return "approved"
+    if args.action == "doctor":
+        return "offline"
+    return getattr(args, "network_mode", "offline" if getattr(args, "offline", False) else "allow")
+
+
+def _preflight_record(root, args, attempt, status):
+    # Resolution itself can fail. Keep only what was actually available and
+    # never probe a fallback toolchain after a failed bind.
+    attempt.update(status=status, network=_network(args),
+                   host=getattr(args, "observed_host", {"os": platform.system(), "target": profiles.target(),
+                                                        "python": platform.python_version()}),
+                   tools=_tools(getattr(args, "observed_versions", {})))
+    if "sources" not in attempt:
+        attempt["scope"] = _scope(args)
+        try:
+            profile = profiles.read(root, getattr(args, "profile", None))
+            attempt["sources"] = _sources(profile, attempt["scope"])
+        except (ValueError, OSError):
+            attempt["sources"] = {}
+    if "source" not in attempt:
+        try:
+            attempt["source"] = _source(root, os.environ)
+        except (ValueError, OSError):
+            attempt["source"] = {}
+    save_json(directory(root, ".local", "reports", create=True) / "attempt.json", attempt)
+
+
+def operation(root, args, command):
+    """Keep preflight outcomes separate from the last execution used for comparisons."""
+    args.recorded = False
+    vars(args).pop("observed_versions", None)
+    vars(args).pop("observed_host", None)
+    attempt = _attempt(_scope(args))
+    token = os.environ.get("CLOUD_DRIVE_AUDIT_RUN", "")
+    if re.fullmatch("[0-9a-f]{32}", token):
+        pending = latest(root)
+        if pending and pending.get("audit") == {"id": token, "status": "pending"}:
+            attempt = pending
+            attempt["phase"] = "preflight"
+    args.audit = attempt["audit"]
+    status = 1
+    try:
+        if "id" in args.audit:
+            selected = profiles.read(root, getattr(args, "profile", None))
+            if (attempt["scope"] != _scope(args)
+                    or attempt["sources"] != _sources(selected, attempt["scope"])):
+                raise ValueError("待审计操作或组件来源已变化，请重新审计")
+        status = command(args)
+        return status
+    finally:
+        if not args.recorded:
+            try:
+                _preflight_record(root, args, attempt, status)
+            except (OSError, ValueError) as exc:
+                print(f"无法记录本次预检，旧报告不代表本次结果 · {exc}", file=sys.stderr)
+
+
 def record(root, args, env, profile, versions, status):
     """Keep the latest result per command. A failed retry supersedes the previous pass."""
     try:
         folder = directory(root, ".local", "reports", create=True)
         scope = _scope(args)
-        network = getattr(args, "network_mode", "offline" if getattr(args, "offline", False) else "allow")
-        if getattr(args, "network_granted", False):
-            network = "approved"
         result = {"time": datetime.now(timezone.utc).isoformat(timespec="seconds"), "scope": scope,
-                  "status": int(status), "network": network, **_context(root, env),
+                  "status": int(status), "network": _network(args), "audit": getattr(args, "audit", {"status": "not_run"}),
+                  **_context(root, env),
                   "tools": _tools(versions), "sources": _sources(profile, scope)}
         save_json(folder / "latest.json", result)
+        if validate(folder / "attempt.json", False):
+            (folder / "attempt.json").unlink()
+        args.recorded = True
         runs = load(folder / "scopes.json", {})
         runs[scope] = result
         save_json(folder / "scopes.json", runs)
@@ -197,14 +326,33 @@ def compare(root, profile, versions, env=None):
         return "未验证 · 无法比对旧记录，可重新执行构建或测试"
 
 
-def evidence(root, profile, versions=None, env=None):
+def _export_context(context, profile, components):
+    # An export has no build environment. The verified package metadata is
+    # authoritative even in a developer shell pointing to another installation.
+    selected = {part: profile["sources"][part] for part in components if part in profiles.COMPONENTS}
+    context["sources"] = {part: value for part, value in selected.items()
+                          if re.fullmatch(r"[0-9a-f]{64}|system|explicit", value)}
+    host = context["host"]
+    if host["os"] == "Windows":
+        sdk = components.get("windows-sdk", {})
+        vc = components.get("msvc", {})
+        host.update(sdk=_version(sdk.get("version")), msvc=_version(vc.get("version")))
+        host.pop("sdk_nuget", None)
+        if sdk.get("nuget"):
+            host["sdk_nuget"] = _version(sdk["nuget"])
+
+
+def evidence(root, profile, versions=None, env=None, *, components=None):
     """Describe matching runs on the source host, never a test of the new package itself."""
     context = _context(root, env)
+    if components is not None:
+        _export_context(context, profile, components)
     runs = {}
     try:
         previous = load(directory(root, ".local", "reports") / "scopes.json", {})
         for scope, old in previous.items():
             if (not RUN.fullmatch(scope)
+                    or (components is not None and not _sources(profile, scope).keys() <= components.keys())
                     or old["status"] != 0 or old["scope"] != scope
                     or _differences(old, scope, context, profile, versions)):
                 continue
@@ -216,6 +364,9 @@ def evidence(root, profile, versions=None, env=None):
             if old["network"] in ("offline", "ask", "allow", "approved"):
                 runs[scope] = {"time": datetime.fromisoformat(old["time"]).isoformat(),
                                "network": old["network"], "tools": tools}
+                audit = old.get("audit", {}).get("status", UNKNOWN)
+                if audit in ("passed", "failed", "incomplete", "pending", "not_run", UNKNOWN):
+                    runs[scope]["audit"] = audit
     except (OSError, ValueError, AttributeError, TypeError, KeyError):
         runs.clear()
     return {**context, "source_runs": runs, "package_tested": False}

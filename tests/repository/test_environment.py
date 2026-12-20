@@ -68,6 +68,7 @@ class EnvironmentTests(unittest.TestCase):
         self.action("save", "portable", "--package", key)
         path = self.root / ".local/profiles/portable.json"
         old = json.loads(path.read_text(encoding="utf-8"))
+        old.pop("version")
         for k in profiles.NATIVE:
             old["sources"].pop(k, None)
         path.write_text(json.dumps(old), encoding="utf-8")
@@ -169,6 +170,26 @@ class EnvironmentTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn(b"Traceback", result.stderr)
         self.assertEqual(executable.read_bytes(), b"old")
+
+    def test_cargo_legacy_line_endings_and_real_lock_changes(self):
+        import hashlib
+        lf = b'version = "1"\nchecksum = "abc"\n'
+        crlf = lf.replace(b"\n", b"\r\n")
+        lock = self.root / "Cargo.lock"
+        for n, (packed, checkout) in enumerate(((lf, crlf), (crlf, lf))):
+            record = {"lock": hashlib.sha256(packed).hexdigest()}
+            meta = {"target": profiles.target(), "components": {"cargo": record}}
+            path = packages.create(self.root, {"cargo": self.folder}, meta, f"vendor{n}")
+            key = packages.import_pack(self.root, path)
+            lock.write_bytes(checkout)
+            selected = {"cargo": key}
+            paths, _ = profiles.resolve(self.root, selected, ["cargo"])
+            self.assertTrue(paths["cargo"].exists())
+            for changed in (lf.replace(b"1", b"2"), lf.replace(b"abc", b"xyz"), lf.rstrip()):
+                lock.write_bytes(changed)
+                with patch.object(packages, "deploy_many", side_effect=AssertionError("late")), \
+                        self.assertRaisesRegex(ValueError, "Cargo.lock"):
+                    profiles.resolve(self.root, selected, ["cargo"])
 
     def test_missing_optional_source_does_not_affect_rust(self):
         key = self.pack()

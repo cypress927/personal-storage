@@ -54,7 +54,9 @@ def add_parsers(actions):
         if name in ("purge", "remove"):
             item.add_argument("--yes", action="store_true")
     export = sub.add_parser("export", help="从当前方案收集资源到 resources/exports")
-    export.add_argument("name", help="文件名，不含 .zip")
+    windows = "windows-sdk" in profiles.native_parts()
+    export.add_argument("name", nargs="?" if windows else None, help="导出文件名，不含 .zip" +
+                        ("，只核对 installed 时可以省略" if windows else ""))
     group = export.add_mutually_exclusive_group()
     group.add_argument("--scope", choices=profiles.SCOPES, default="build", help="构建、含界面回归、含模型和助手")
     group.add_argument("--components", help="按逗号指定组件，可选 " + ", ".join(profiles.available_components()))
@@ -62,9 +64,14 @@ def add_parsers(actions):
     input_help = "指定已有目录或官方发行材料，可重复"
     if "clt" in profiles.native_parts():
         include_help += "。预设不含 Apple 工具，按需添加 --include clt,macos-sdk"
-    if "windows-sdk" in profiles.native_parts():
-        include_help += "。预设不含 Windows 工具，按需添加 --include windows-sdk,msvc。SDK 取自 NuGet，MSVC 仅从本机提取或复用已有包"
-        input_help += "。windows-sdk 指向含两份 .nupkg 和 sdk_license.rtf 的目录，msvc 指向 VC/Tools/MSVC/版本号"
+    if windows:
+        include_help += "。预设不含 Windows 工具，按需添加 --include windows-sdk,msvc"
+        input_help += "。windows-sdk 默认指向含两份 .nupkg 和 sdk_license.rtf 的目录，installed 时指定 Kits 根目录。msvc 指向 VC/Tools/MSVC/版本号"
+        export.add_argument("--sdk-source", choices=("current", "installed", "official"), default="current",
+                            help="沿用方案，system 使用固定官方原包。installed 只检查本机 Kits，裁剪范围未确认时停止。official 指定固定 NuGet 原包")
+        export.add_argument("--sdk-version", help="仅在检查 installed 时指定安装目录版本，例如 10.0.26100.0")
+    else:
+        export.set_defaults(sdk_source="current", sdk_version=None)
     export.add_argument("--include", action="append", help=include_help)
     export.add_argument("--exclude", action="append", help="从导出范围取消指定组件，用英文逗号分隔")
     export.add_argument("--rust-source", choices=("current", "installed", "official"), default="current",
@@ -186,6 +193,10 @@ def package_plan(root, choose):
         if op not in ("purge", "remove"):
             return args
         args.append("--yes")
+    if op == "purge":
+        print("只清理已展开的文件，保留原包、方案和导出文件。下次使用时重新展开。")
+    else:
+        print("删除导入的原包和已展开的文件，保留导出文件。仍有方案引用时会停止。")
     print("即将执行", *args)
     return args if choose("确认本次操作？", {"1": "执行"}) == "1" else []
 
@@ -201,7 +212,7 @@ def export_plan(choose):
                     "Playwright 模块", "Chromium 无头浏览器", "人脸模型", "图文模型",
                     "视频解码", "语音工具与模型", "网络助手", "显式提供的测试样本")
     native = {"clt": "本项目使用的 Apple 命令行开发工具，不含 SDK", "macos-sdk": "macOS SDK",
-              "windows-sdk": "Windows SDK x64 · 微软 NuGet 原包，不含 MSVC",
+              "windows-sdk": "Windows SDK x64 · 复用资源包、核对安装版或使用官方原包",
               "msvc": "MSVC x64 · 从本机提取编译器、链接器、头文件和库，不含 SDK"}
     descriptions += tuple(native[key] for key in profiles.native_parts())
     for i, (key, label) in enumerate(zip(components, descriptions), 1):
@@ -223,22 +234,44 @@ def export_plan(choose):
     parts = [key for key in components if key in selected]
     if selected.intersection(profiles.APPLE):
         print("包含 Apple 开发资源，请仅在有权使用的 macOS 设备上自用。")
+    args = ["--components", ",".join(parts)]
+    sdk = None
     if "windows-sdk" in selected:
-        print("请先阅读并接受微软 SDK 许可 https://aka.ms/WinSDKLicenseURL 。仅供获授权设备使用。")
-        print("本机来源将按联网策略获取固定版本原包，不复制已安装的 Windows Kits。")
+        print("请先核对微软 SDK 许可 https://aka.ms/WinSDKLicenseURL 。仅供获授权设备使用。")
+        sdk = pick(choose, "Windows SDK 来源", ["current", "installed", "official"],
+                   ["沿用方案，已选包直接复用，system 使用固定官方原包",
+                    "核对本机已安装的 Kits，裁剪许可尚未确认，会停止导出",
+                    "指定固定官方原包，使用本地目录或按联网策略获取"])
+        if not sdk:
+            return []
+        args.extend(["--sdk-source", sdk])
+        if sdk != "current":
+            hint = ("已安装的 Kits 根目录，留空查找本机" if sdk == "installed" else
+                    "含两份 .nupkg 和 sdk_license.rtf 的目录，留空按联网策略获取")
+            folder = input(hint + " > ").strip().strip('"')
+            if folder:
+                args.extend(["--input", "windows-sdk=" + folder])
+        if sdk == "installed":
+            version = input("SDK 目录版本，留空采用当前选择或最高版本 > ").strip()
+            if version:
+                args.extend(["--sdk-version", version])
+            # No other material, filename or network choice is needed to
+            # inspect a local SDK whose export scope cannot be established.
+            print("仅核对已安装的 SDK，不导出文件 ·", *args[2:])
+            return ["pack", "export", *args, "--offline"]
     if "msvc" in selected:
         print("请先核对本机 Visual Studio 许可和目标设备的使用授权，勿公开分发 MSVC 工具。")
         print("本机来源只提取已安装的 x64 工具组，不下载或运行安装程序。")
-    mode = choose("材料来源", {"1": "沿用当前方案", "2": "为部分组件指定本地路径"})
-    if mode == "0":
-        return []
-    args = ["--components", ",".join(parts)]
     inputs = set()
-    if mode == "2":
+    others = [part for part in parts if part != "windows-sdk"]
+    if others:
+        mode = choose("其他材料来源" if sdk else "材料来源", {"1": "沿用当前方案", "2": "为部分组件指定本地路径"})
+        if mode == "0":
+            return []
+    if others and mode == "2":
         hints = {"clt": "CommandLineTools 目录", "macos-sdk": "MacOSX.sdk 目录",
-                 "windows-sdk": "含两份 .nupkg 和 sdk_license.rtf 的目录",
                  "msvc": "MSVC 工具组版本目录（VC/Tools/MSVC/版本号）"}
-        for key in parts:
+        for key in others:
             path = input(f"{key} {hints.get(key, '本地材料路径')}，留空沿用方案 > ").strip().strip('"')
             if path:
                 args.extend(["--input", f"{key}={path}"])
@@ -268,8 +301,7 @@ def export_plan(choose):
             return []
         args.append("--online")
     else:
-        local = "本机 Rust 和 MSVC" if "msvc" in selected else "Rust"
-        policy = choose(local + " 提取不联网。其他组件缺少时如何处理？", {"1": "仅用本地", "2": "按方案允许联网"})
+        policy = choose("缺少可下载的材料时如何处理？", {"1": "仅用本地", "2": "按方案允许联网"})
         if policy == "0":
             return []
         args.append("--offline" if policy == "1" else "--online")

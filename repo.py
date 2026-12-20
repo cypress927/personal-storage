@@ -19,7 +19,7 @@ from urllib.request import urlopen
 
 
 sys.dont_write_bytecode = True
-from tools.repository.paths import ensure, validate
+from tools.repository.paths import TOOL_DIRS, ensure, validate
 from tools.repository import assets, bundles, commands, environment, profiles, reports, vcs
 
 ROOT = Path(__file__).resolve().parent
@@ -111,25 +111,13 @@ def clean_cache():
     print("已清理 Cargo 仓库缓存和 V8 静态库缓存，保留编译产物、运行数据和媒体模型。")
 
 
-def build_environment(toolchain=None):
+def build_environment():
     home, cache, temp = WORK / "home", WORK / "cache", WORK / "tmp"
     for path in (home, cache, temp, WORK / "cargo", cache / "clang"):
         ensure(path)
     env = os.environ.copy()
-    rustup = Path(env.get("RUSTUP_HOME", Path.home() / ".rustup"))
-    cargo_bin = Path(env.get("CARGO_HOME", Path.home() / ".cargo")) / "bin"
-    search = [env.get("PATH", ""), str(cargo_bin)]
-    # Bypass rustup's proxy if there is just one installed stable toolchain.
-    stable = list((rustup / "toolchains").glob("stable-*/bin"))
-    if toolchain:
-        # A +toolchain argument needs rustup's Cargo proxy. rustc -vV must
-        # also select this toolchain when looking up the matching V8 archive.
-        env["RUSTUP_TOOLCHAIN"] = toolchain
-        search.reverse()
-    elif len(stable) == 1:
-        search.insert(0, str(stable[0]))
+    env.setdefault("PATH", "")
     env.update(
-        PATH=os.pathsep.join(search), RUSTUP_HOME=str(rustup),
         HOME=str(home), CFFIXED_USER_HOME=str(home),
         CARGO_HOME=str(WORK / "cargo"), CARGO_TARGET_DIR=str(TARGET),
         CARGO_BUILD_BUILD_DIR=str(TARGET),
@@ -138,7 +126,7 @@ def build_environment(toolchain=None):
         PYTHONDONTWRITEBYTECODE="1", PYTHONIOENCODING="utf-8", NODE_DISABLE_COMPILE_CACHE="1",
         npm_config_cache=str(cache / "npm"),
     )
-    for key in ("CARGO_BUILD_TARGET", "CLOUD_DRIVE_SDK_VERSION", "CLOUD_DRIVE_V8", "CLOUD_DRIVE_PLAYWRIGHT",
+    for key in (*TOOL_DIRS, "CARGO_BUILD_TARGET", "CLOUD_DRIVE_SDK_VERSION", "CLOUD_DRIVE_V8", "CLOUD_DRIVE_PLAYWRIGHT",
                 "RUSTY_V8_ARCHIVE", "RUSTY_V8_MIRROR", "RUSTY_V8_SRC_BINDING_PATH",
                 "V8_FROM_SOURCE", "V8_FORCE_DEBUG"):
         env.pop(key, None)
@@ -262,7 +250,7 @@ def development_cargo(command):
         if action != "clean":
             validate(TARGET, True)
         toolchain = command[1][1:] if len(command) > 1 and command[1].startswith("+") else None
-        env = build_environment(toolchain)
+        env = build_environment()
         profile = profiles.read(ROOT)
         if toolchain and profile["sources"]["rust"] != "system":
             raise ValueError("指定 +toolchain 前请先切换到本机 Rust 方案")
@@ -270,7 +258,7 @@ def development_cargo(command):
                               "doc", "d", "bench", "rustc")
         parts = ("rust",) if action == "clean" else (profiles.build_parts() if needs_v8 else ("rust", "cargo"))
         paths, _ = profiles.resolve(ROOT, profile["sources"], parts)
-        environment.bind_build(ROOT, env, paths, suite=action in ("clippy", "fmt"))
+        environment.bind_build(ROOT, env, paths, suite=action in ("clippy", "fmt"), toolchain=toolchain)
         if "v8" in paths:
             env["CLOUD_DRIVE_V8"] = str(paths["v8"])
         if profile["network"] != "allow":
@@ -416,13 +404,15 @@ def doctor(args):
     parts = profiles.build_parts() + (profiles.UI if args.ui else ())
     for part in parts:
         print(f"  {part:<12} {profile['sources'][part][:12]}")
-    paths, _ = profiles.resolve(ROOT, profile["sources"], parts)
+    paths, info = profiles.resolve(ROOT, profile["sources"], parts)
     environment.bind_build(ROOT, env, paths, suite=args.ui)
     host = reports.host_info(ROOT, env)
+    args.observed_host = host
     print("所选工具 · " + " · ".join(f"{k} {v}" for k, v in host.items() if k in ("sdk", "msvc", "CC", "CXX", "linker", "libc")))
     environment.offline_mode(env, True)
     versions = environment.required_tools(ROOT, env, args.ui, args.ui)
-    environment.check_target(paths, versions)
+    args.observed_versions = versions
+    environment.check_target(paths, versions, info)
     for name, value in versions.items():
         if isinstance(value, dict):
             value = " · ".join(f"{k} {v}" for k, v in value.items() if v)
@@ -508,7 +498,7 @@ def run_action(args):
         if args.action == "pack":
             return bundles.run(ROOT, build_environment(), args, prepare_runtime)
         if args.action == "doctor":
-            return doctor(args)
+            return reports.operation(ROOT, args, doctor)
         if args.action in ("clean-cache", "clean"):
             (clean_cache if args.action == "clean-cache" else clean)()
             return 0
@@ -519,7 +509,7 @@ def run_action(args):
         if args.action == "docs":
             docs(args.check)
             return 0
-        return compile_action(args)
+        return reports.operation(ROOT, args, compile_action)
 
 
 def compile_action(args):
@@ -535,7 +525,12 @@ def compile_action(args):
         validate(TARGET / profile_dir, True)
         validate(TARGET / profile_dir / PROGRAM, False)
     env = build_environment()
-    profile, versions = environment.preflight(ROOT, args, env, prepare_runtime, suite=suite)
+    try:
+        profile, versions = environment.preflight(ROOT, args, env, prepare_runtime, suite=suite)
+    except (ValueError, OSError):
+        if os.name == "nt" and hasattr(args, "observed_versions"):
+            args.observed_host = reports.host_info(ROOT, env)
+        raise
     print(reports.compare(ROOT, profile, versions, env))
     status = 1
     try:

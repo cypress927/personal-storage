@@ -1,5 +1,6 @@
 """Audit a trusted disposable Windows checkout with MSBuild FileTracker."""
 import argparse
+import ntpath
 import os
 from pathlib import Path
 import re
@@ -12,7 +13,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from tools.repository import packages, profiles
+from tools.repository import packages, profiles, reports, windows_sdk
 from tools.repository.paths import directory, program_path
 
 
@@ -88,91 +89,167 @@ def child_env(tmp):
     return env
 
 
-def reads(logs, blocked=(), commands=None):
-    # /k preserves caller names. /m retains reads of temporary files. Avoid /a and /e,
-    # which would also record GetFileAttributes (e.g. tool discovery).
-    prefixes = tuple(str(root).upper() + "\\" for root in blocked)
+def canonical(path):
+    """Compare Tracker paths lexically, even after the temporary inputs are gone."""
+    value = str(path).replace("/", "\\").upper()
+    if value.startswith("\\\\?\\UNC\\"):
+        value = "\\\\" + value[8:]
+    return ntpath.normpath(value.removeprefix("\\\\?\\"))
+
+
+def invocations(logs, blocked, *, empty_browser=None):
+    # /k includes the call chain. In a real trace one LINK spawned several
+    # .read.N logs, each with a command header. Neither a shared prefix nor an
+    # identical command line proves two fragments belong to the same invocation.
+    prefixes = tuple(canonical(root) + "\\" for root in blocked)
     for log in logs.glob("*.read.*.tlog"):
-        process = log.name.lower().split(".read.")[0]
+        image, args, inputs = None, "", set()
         with log.open(encoding="utf-16") as stream:
             for line in stream:
-                line = line.rstrip().upper()
-                command = line.startswith("#COMMAND: ")
-                if command:
-                    line = line.removeprefix("#COMMAND: ")
-                    line = line[1:].partition('"')[0] if line.startswith('"') else line.partition(" ")[0]
-                line = line.removeprefix("\\\\?\\")
-                if line.startswith(prefixes):
-                    raise ValueError(f"{log.name} 发现本机来源 · {line[:200]}")
-                if not command:
-                    yield process, line
-                elif commands is not None:
-                    commands[process] = line
+                line = line.rstrip("\r\n").removeprefix("\ufeff")
+                if line.upper().startswith("#COMMAND:"):
+                    if image:
+                        yield log.name.lower(), image, args, inputs
+                    match = re.fullmatch(r'(?:"([^"]+)"|(\S+))(?:\s+(.*))?', line[9:].strip())
+                    if not match:
+                        raise ValueError(f"{log.name} 的跟踪命令不完整")
+                    image = canonical(match[1] or match[2])
+                    args, inputs = (match[3] or "").upper(), set()
+                    path = image
+                else:
+                    if not ntpath.isabs(line) and not line.startswith("/"):
+                        continue
+                    path = canonical(line)
+                    inputs.add(path)
+                if path.startswith(prefixes):
+                    raise ValueError(f"{log.name} 发现本机来源 · {path[:200]}")
+        if image:
+            yield log.name.lower(), image, args, inputs
+        # A Chromium helper can leave just the UTF-16 BOM, or a zero-byte
+        # placeholder. Neither can supply an image, arguments or file reads.
+        elif (empty_browser is not None and log.stat().st_size == 0
+              and re.fullmatch(r"python-node\.\d+-chrome-headless-shell\.\d+\.read\.\d+\.tlog", log.name.lower())):
+            empty_browser.append(log.name.lower().partition("-chrome-headless-shell.")[0])
+        elif log.stat().st_size != 2 or log.read_bytes() != b"\xff\xfe":
+            raise ValueError(f"{log.name} 缺少可核对的跟踪命令")
 
 
-def audit(logs, blocked, sources, action):
-    sdk = str(packages.deployment(ROOT, sources["windows-sdk"]) / "windows-sdk").upper() + "\\"
-    rust = str(packages.deployment(ROOT, sources["rust"]) / "rust").upper() + "\\"
-    vc = None
-    if sources.get("msvc", "system") != "system":
-        vc = str(packages.deployment(ROOT, sources["msvc"]) / "msvc").upper() + "\\VC\\TOOLS\\MSVC\\"
-    seen = set()
-    commands = {}
-    links = {}
-    for log, path in reads(logs, blocked, commands):
-        image = commands.get(log, "")
-        if vc and "-cl" in log and path.startswith(vc) and image.startswith(vc) and image.endswith(r"\CL.EXE"):
-            if path.endswith(r"\INCLUDE\VECTOR"):
-                seen.add("vector")
-            if path.endswith(r"\INCLUDE\VCRUNTIME.H"):
-                seen.add("vcruntime.h")
-        if "-rc" in log and path.endswith(r"\PROBE.RC"):
-            seen.add("资源编译")
-        if "-cl" in log and path.startswith(sdk):
-            if path.endswith(r"\UM\WINDOWS.H"):
-                seen.add("windows.h")
-            if path.endswith(r"\UCRT\STDIO.H"):
-                seen.add("stdio.h")
-        if "-link" not in log:
-            continue
-        if vc and not (image.startswith(vc) and image.endswith(r"\LINK.EXE")):
-            continue
-        inputs = links.setdefault(log, set())
-        if vc and path.startswith(vc):
-            if path.endswith(r"\LIB\X64\LIBCMT.LIB"):
-                inputs.add("libcmt")
-            if path.endswith(r"\LIB\X64\MSVCRT.LIB"):
-                inputs.add("msvcrt")
-        if path.startswith(sdk) and path.endswith(r"\UM\X64\KERNEL32.LIB"):
-            inputs.add("kernel32")
-        if path.startswith(sdk) and path.endswith((r"\UCRT\X64\UCRT.LIB", r"\UCRT\X64\LIBUCRT.LIB")):
-            inputs.add("ucrt")
-        if path.startswith(rust) and path.endswith(".RLIB") and r"\LIBSTD-" in path:
-            inputs.add("std")
-        if path.endswith(r"\PROBE.OBJ"):
-            inputs.add("cpp")
-        if re.search(r"\\CLOUD_DRIVE[.-][^\\\s]*\.O$", path):
-            inputs.add("app")
-    for log, inputs in links.items():
-        if {"kernel32", "ucrt"} <= inputs and (not vc or inputs & {"libcmt", "msvcrt"}):
-            if "cpp" in inputs:
-                seen.add("C++ 链接")
-                if "libcmt" in inputs:
-                    seen.add("libcmt.lib")
-            if "std" in inputs and "-rustc" in log and "-cargo" not in log:
-                seen.add("Rust 链接")
-            if {"std", "app"} <= inputs and "-cargo" in log:
-                seen.add("项目链接")
-    expected = {"资源编译", "windows.h", "stdio.h", "C++ 链接"}
-    if vc:
-        expected.update(("vector", "vcruntime.h", "libcmt.lib"))
+def check_control(logs, controls):
+    expected = {canonical(p) for p in controls}
+    for _, image, _, inputs in invocations(logs, ()):
+        if image == canonical(sys.executable) and expected <= inputs:
+            return
+    raise ValueError("子进程已知读取未能确认，请检查 MSBuild 的 x64 Tracker")
+
+
+UI_SCRIPTS = ("ui.cjs", "media_ui.cjs", "visual_ui.cjs")
+
+
+def expected(action, ui, portable):
+    checks = {"资源编译", "C++ 头文件", "C++ 链接"}
+    if portable:
+        checks.update(("vcruntime.h", "vector", "libcmt.lib"))
     if action != "test":
-        expected.add("Rust 链接")
+        checks.update(("Rust 标准库", "Rust 链接"))
     if action == "build":
-        expected.add("项目链接")
-    if expected - seen:
-        raise ValueError("缺少来自所选包的实际读取记录 · " + "、".join(sorted(expected - seen)))
-    print("读取审计通过 · " + "、".join(sorted(seen)), flush=True)
+        checks.add("项目链接")
+    if action in ("build", "test"):
+        checks.add("cargo build")
+    if ui:
+        checks.add("Node 与 Playwright")
+    if action == "test":
+        checks.add("cargo test")
+        if ui:
+            checks.update((*UI_SCRIPTS, "Chromium"))
+    return checks
+
+
+def audit(logs, blocked, record, action, ui=False, *, host_vc=None, summary=None):
+    sources, host = record["sources"], record["host"]
+
+    def package(part):
+        return packages.deployment(ROOT, sources[part]) / part
+
+    sdk, rust, version = package("windows-sdk"), package("rust"), host["sdk"]
+    rc = canonical(sdk / "bin" / version / "x64/rc.exe")
+    sdk_headers = {canonical(sdk / "Include" / version / name) for name in ("um/Windows.h", "ucrt/stdio.h")}
+    libs = sdk / "Lib" / version
+    kernel = canonical(libs / "um/x64/kernel32.lib")
+    ucrt = {canonical(libs / "ucrt/x64" / name) for name in ("ucrt.lib", "libucrt.lib")}
+    portable = sources.get("msvc", "system") != "system"
+    vc = package("msvc") / "VC/Tools/MSVC" / host["msvc"] if portable else host_vc
+    compiler, linker = (canonical(vc / windows_sdk.BIN / name) for name in ("cl.exe", "link.exe"))
+    headers = {name: canonical(vc / "include" / name) for name in ("vector", "vcruntime.h")}
+    static = canonical(vc / "lib/x64/libcmt.lib")
+    runtime = {static, canonical(vc / "lib/x64/msvcrt.lib")}
+    cargo, rustc = (canonical(rust / "bin" / name) for name in ("cargo.exe", "rustc.exe"))
+    stdlib = canonical(rust / "lib/rustlib/x86_64-pc-windows-msvc/lib")
+    manifest = {canonical(ROOT / name) for name in ("Cargo.toml", "Cargo.lock")}
+    if ui:
+        node = canonical(package("node") / "bin/node.exe")
+        playwright = canonical(package("playwright") / "playwright/index.js")
+        shell = package("browser") / ("chromium_headless_shell-" + record["tools"]["browser_revision"])
+        browsers = {canonical(shell / name) for name in (
+            "chrome-headless-shell-win64/chrome-headless-shell.exe", "chrome-win/headless_shell.exe")}
+
+    seen, browser_parents = set(), set()
+    empty_browser = [] if action == "test" and ui else None
+    for log, image, args, inputs in invocations(logs, blocked, empty_browser=empty_browser):
+        files = {ntpath.basename(path) for path in inputs}
+        if image == cargo and manifest <= inputs:
+            command = args.partition(" ")[0]
+            if command in ("BUILD", "TEST"):
+                seen.add("cargo " + command.lower())
+        if ui and image == node and playwright in inputs:
+            seen.add("Node 与 Playwright")
+            for name in UI_SCRIPTS:
+                if canonical(ROOT / "tests" / name) in inputs:
+                    seen.add(name)
+        if (ui and image in browsers and "--TYPE=" not in args
+                and ntpath.join(ntpath.dirname(image), "ICUDTL.DAT") in inputs):
+            seen.add("Chromium")
+            browser_parents.add(log.partition("-chrome-headless-shell.")[0])
+        if image == rc and "PROBE.RC" in files:
+            seen.add("资源编译")
+        if image == compiler and "PROBE.CPP" in files:
+            seen.update(name for name, path in headers.items() if path in inputs)
+            if sdk_headers <= inputs and set(headers.values()) <= inputs:
+                seen.add("C++ 头文件")
+        if image not in (rustc, linker):
+            continue
+        std = any(ntpath.dirname(p) == stdlib and re.fullmatch(r"LIBSTD-[0-9A-F]+\.RLIB", ntpath.basename(p))
+                  for p in inputs)
+        if image == rustc and std:
+            seen.add("Rust 标准库")
+        if image != linker or kernel not in inputs or not (ucrt & inputs and runtime & inputs):
+            continue
+        if "PROBE.OBJ" in files:
+            seen.add("C++ 链接")
+            if static in inputs:
+                seen.add("libcmt.lib")
+        if std and "-rustc" in log and "-cargo" not in log and any(
+                name.startswith("PROBE.") and name.endswith(".O") for name in files):
+            seen.add("Rust 链接")
+        if std and "-cargo" in log and any(re.fullmatch(r"CLOUD_DRIVE\..+\.O", name) for name in files):
+            seen.add("项目链接")
+
+    required = expected(action, ui, portable)
+    optional = {"项目链接", "Rust 链接"} if action == "test" else set()
+    if action == "doctor" and ui:
+        optional.add("Chromium")
+    result = summary if summary is not None else {}
+    result.update(covered=sorted(seen), missing=sorted(required - seen), unobserved=sorted(optional - seen))
+    if empty_browser:
+        # The chain can only restrict acceptance. Never merge fragments to
+        # reconstruct a command or count an empty file as a browser launch.
+        result["unobserved"].append(f"Chromium 空片段 {len(empty_browser)} 个")
+        if not set(empty_browser) <= browser_parents:
+            result["missing"].append("同一 Node 子进程链中的独立 Chromium 读取")
+    if result["missing"]:
+        result["status"] = "incomplete"
+        raise ValueError("缺少来自所选包的实际读取记录 · " + "、".join(result["missing"]))
+    result["status"] = "passed"
+    return result
 
 
 def tracked(command, env):
@@ -200,18 +277,37 @@ def main():
         parser.error("此实验需要 Windows x64、64 位 Python 和 Visual Studio 的 x64 MSBuild")
     if args.action == "build" and args.ui:
         parser.error("界面检查请用 doctor --ui 或 test --ui")
-    selected = profiles.read(ROOT)
+    import repo
+    scope = args.action + (" --ui" if args.ui else " --all" if args.action == "test" else "")
+    with repo.repository_lock():
+        run, selected = reports.begin_audit(ROOT, scope)
     required = profiles.build_parts() + (profiles.UI if args.ui else ())
     portable = selected["sources"].get("msvc", "system") != "system"
-    missing = [key for key in required if (key != "msvc" or portable)
-               and selected["sources"][key] in ("off", "system")]
-    if missing:
-        parser.error("请先为这些组件选择资源包并切换方案 · " + "、".join(missing))
+    summary = {"status": "failed", "controls": 0, "covered": [], "unobserved": [],
+               "missing": sorted(expected(args.action, args.ui, portable))}
+    try:
+        missing = [key for key in required if (key != "msvc" or portable)
+                   and selected["sources"][key] in ("off", "system")]
+        if missing:
+            parser.error("请先为这些组件选择资源包并切换方案 · " + "、".join(missing))
+        status = verify(args, selected, portable, run, summary)
+    finally:
+        with repo.repository_lock():
+            reports.finish_audit(ROOT, run, summary)
+    if not status:
+        print("读取审计通过 · " + "、".join(summary["covered"]), flush=True)
+        if summary["unobserved"]:
+            print("本次未能核实 · " + "、".join(summary["unobserved"]), flush=True)
+        if args.action == "test" and "项目链接" not in summary["covered"]:
+            print("测试可复用已有产物。核对从零构建请在一次性副本运行 tests/windows_isolated.py build。", flush=True)
+    return status
 
+
+def verify(args, selected, portable, run, summary):
     tools, vc, host_vc = tracker_tools(portable)
     exe, dll = tools / "Tracker.exe", tools / "FileTracker64.dll"
     if not exe.is_file() or not dll.is_file():
-        parser.error("所选 MSVC 所在的 Visual Studio 缺少 x64 MSBuild Tracker，无法核实文件读取")
+        raise ValueError("缺少 x64 MSBuild Tracker，无法核实文件读取")
     tracker = [exe, "/d", dll, "/k", "/m", "/if"]
     blocked, controls = host_tools()
     blocked.update(host_vc)
@@ -231,8 +327,10 @@ def main():
                           "import subprocess,sys; subprocess.check_call(sys.argv[1:])",
                           sys.executable, "-S", "-c",
                           "import sys; [open(p,'rb').read(1) for p in sys.argv[1:]]", *controls], env)
-        if status or not {str(p).upper() for p in controls} <= {p for _, p in reads(check)}:
-            raise ValueError("子进程已知读取未能确认，请检查 MSBuild 的 x64 Tracker")
+        if status:
+            raise ValueError("对照命令失败，请检查 MSBuild 的 x64 Tracker")
+        check_control(check, controls)
+        summary["controls"] = len(controls)
         print(f"跟踪对照通过 · {len(controls)} 个文件 · 仅审计读取，不拦截文件访问或网络", flush=True)
         cmd = ["repo.py", args.action, "--profile", selected["name"]]
         if args.action != "doctor":
@@ -241,10 +339,14 @@ def main():
             cmd.append("--ui")
         elif args.action == "test":
             cmd.append("--all")
+        env["CLOUD_DRIVE_AUDIT_RUN"] = run
         status = tracked([*tracker, logs, "/c", sys.executable, "-B", *cmd], env)
         if status:
             return status
-        audit(logs, blocked, selected["sources"], args.action)
+        record = reports.pending_audit(ROOT, run)
+        if record["status"] != 0 or ("phase" in record and args.action != "doctor"):
+            raise ValueError("缺少本次操作成功记录，无法确认读取审计")
+        audit(logs, blocked, record, args.action, args.ui, host_vc=vc, summary=summary)
         return 0
 
 
