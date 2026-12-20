@@ -372,7 +372,12 @@ pub fn child(pack_name: &str, memory: i64) -> Result<()> {
                 }
             }
         })();
-        println!("{}", result.unwrap_or_else(|e| json!({"error":e.1})));
+        // Only the parent reads this private pipe. If it went away during
+        // inference, the worker has no recipient and must release the executable.
+        let reply = result.unwrap_or_else(|e| json!({"error":e.1}));
+        if writeln!(std::io::stdout().lock(), "{reply}").is_err() {
+            break;
+        }
     }
     Ok(())
 }

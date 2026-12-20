@@ -8,6 +8,7 @@ import re
 import secrets
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 from urllib.parse import urlencode
@@ -22,14 +23,30 @@ SIZE = len(CONTENT)
 
 
 @contextmanager
+def _finish(cleanup):
+    """Always clean up. Report a second failure without hiding the failing test."""
+    try:
+        yield
+    except BaseException:
+        try:
+            cleanup()
+        except Exception as issue:
+            print(f"测试收尾也遇到错误 · {issue}", file=sys.stderr, flush=True)
+        raise
+    else:
+        cleanup()
+
+
+@contextmanager
 def instance(name):
     """Keep one private data directory across restarts and offline commands."""
     executable = "cloud-drive.exe" if os.name == "nt" else "cloud-drive"
     source = WORK / "target" / os.environ.get("PROFILE", "debug") / executable
     if not source.resolve().is_relative_to(WORK / "target") or Path(name).name != name:
         raise ValueError("测试程序和实例必须位于仓库的 .work 目录内")
-    with tempfile.TemporaryDirectory(dir=WORK, prefix=f"{name}-") as directory:
-        binary = Path(directory) / executable
+    directory = tempfile.TemporaryDirectory(dir=WORK, prefix=f"{name}-")
+    with _finish(directory.cleanup):
+        binary = Path(directory.name) / executable
         shutil.copy(source, binary)
         yield binary
 
@@ -45,9 +62,16 @@ def server(binary):
         match = re.search(rb"http://127\.0\.0\.1:(\d+)", first)
         assert match, f"服务未就绪 {first!r}"
         api = Client(int(match[1]))
-        yield api
-        api.request("/api/stop", b"")
-        assert proc.wait(timeout=15) == 0
+
+        def stop():
+            # The server drains the current frame (up to 120 s for inference)
+            # and reaps its child, which uses the same executable on Windows.
+            api.request("/api/stop", b"")
+            status = proc.wait(timeout=150)
+            assert status == 0, f"测试实例停机失败，退出码 {status}"
+
+        with _finish(stop):
+            yield api
     finally:
         if proc.poll() is None:
             proc.kill()
@@ -91,15 +115,38 @@ class Client:
         return next(n for n in self.state()["nodes"] if n["id"] == node_id)
 
     def wait_index(self, nid, photo=None):
-        end = time.monotonic() + 25
-        while time.monotonic() < end:
-            node = self.node(nid)
-            state = (node.get("photo") or node["media"])["index"][photo] if photo else node["index"]
+        start = time.monotonic()
+        report = 15
+        model = photo in ("faces", "scenes", "semantic")
+        checked = False
+        while True:
+            snapshot = self.state()
+            node = next(n for n in snapshot["nodes"] if n["id"] == nid)
+            media = node.get("photo") or node.get("media") or {}
+            state = media["index"][photo] if photo else node["index"]
             if state == "ready":
                 return node
-            assert state == "pending", node
-            time.sleep(0.1)
-        raise AssertionError("索引超时")
+            label = f"节点 {nid} · {photo or '文字'} · {state}"
+            if state != "pending":
+                issue = media.get("errors", {}).get(photo) if photo else node.get("indexError")
+                raise AssertionError(f"索引未完成 · {label} · {issue or '请检查索引设置'}")
+            if model and not checked:
+                if not self.request("/api/models")[photo]:
+                    raise AssertionError(f"缺少可用模型 · {label}")
+                checked = True
+            # Video recognition publishes only after all keyframes are processed.
+            timeout = 180 if model or media.get("video") else 25
+            elapsed = time.monotonic() - start
+            if elapsed >= report or elapsed >= timeout:
+                jobs = snapshot["background"]
+                detail = (f"{label} · 已等待 {elapsed:.0f}/{timeout} 秒 · 待处理 {jobs['pending']}"
+                          f" · 失败 {jobs.get('failed', {})} · 个人暂停 {jobs.get('mine', {})}"
+                          f" · 全站暂停 {jobs.get('site', {})}")
+                if elapsed >= timeout:
+                    raise AssertionError(f"索引超时 · {detail}")
+                print(f"等待索引 · {detail}", flush=True)
+                report = elapsed + 15
+            time.sleep(0.1 if elapsed < 2 else 0.5)
 
     def edit(self, action, node_id, **fields):
         return self.action(action, id=node_id, rev=self.node(node_id)["rev"], **fields)

@@ -1,5 +1,6 @@
 """End-to-end offline checks. No app page, model downloads or OCR client."""
 from contextlib import closing
+import os
 import secrets
 import sqlite3
 import subprocess
@@ -7,6 +8,17 @@ import time
 
 from photo_fixtures import label
 from support import Client, instance, server
+
+
+def check_closed_inference_pipe(binary):
+    # Reproduce a disappearing parent deterministically, without killing a server.
+    reader, writer = os.pipe()
+    os.close(reader)
+    with os.fdopen(writer, "wb") as output:
+        result = subprocess.run([binary, "--local-inference", "ocr", "1024"], cwd=binary.parent,
+                                input=b'{"kind":"semantic"}\n', stdout=output, stderr=subprocess.PIPE,
+                                timeout=30)
+    assert result.returncode == 0, result.stderr
 
 
 def check(binary):
@@ -138,4 +150,5 @@ def check(binary):
 
 if __name__ == "__main__":
     with instance("index-check") as binary:
+        check_closed_inference_pipe(binary)
         check(binary)

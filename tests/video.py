@@ -110,7 +110,6 @@ def check(binary, real, models, portrait):
                 shutil.copytree(MODELS, path / "models")
                 settings(faces=True, scenes=True, semantic=True)
                 for kind in ("faces", "scenes", "semantic"):
-                    wait(lambda: api.node(file)["media"], lambda m: m["index"][kind] != "pending")
                     api.wait_index(file, kind)
                 assert "semanticFrames" not in api.node(copy)["photo"]
                 scores = api.request("/api/semantic", {"query": "白色背景上的文字"})
