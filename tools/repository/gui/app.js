@@ -4,11 +4,9 @@
 const $ = (selector, root = document) => root.querySelector(selector);
 const all = (selector, root = document) => root.querySelectorAll(selector);
 const labels = {
-  build: "构建发布版", debug: "构建调试版", doctor: "检查环境", prepare: "准备完整环境",
-  full: "全面测试", test: "局部测试", import: "导入环境", export: "导出环境", use: "切换环境",
-  verify: "校验环境", purge: "清理部署副本", remove: "删除环境", clean: "清理编译产物",
-  "clean-cache": "清理依赖缓存", "git-status": "工作区状态", "git-log": "最近提交",
-  "git-branches": "分支列表", exit: "退出", refresh: "刷新", stop: "停止测试"
+  prepare: "获取本机环境", import: "导入环境包", full: "全面测试", test: "局部测试",
+  build: "构建项目", clean: "清理中间文件", export: "导出环境包",
+  exit: "退出", refresh: "刷新", stop: "停止测试"
 };
 const components = {
   rust: "Rust", cargo: "Cargo 依赖", v8: "V8", node: "Node.js", playwright: "Playwright",
@@ -16,8 +14,6 @@ const components = {
   speech: "语音工具与模型", rclone: "备份助手", fixtures: "真实样本", clt: "命令行工具",
   "windows-sdk": "Windows SDK", msvc: "MSVC", "macos-sdk": "macOS SDK"
 };
-const system = {id: "system", kind: "system"};
-const names = {system: "本机工具", prepared: "开发环境", verified: "已导入环境", invalid: "不可用环境"};
 let state, job, pending, retryRequest, pollTimer;
 let trigger;
 let sequence = 0;
@@ -31,10 +27,12 @@ function navigate(page, focus = true) {
     else link.removeAttribute("aria-current");
   }
   for (const view of all("[data-view]")) view.hidden = view.dataset.view !== page;
-  $("#parallelism").hidden = page !== "developer";
+  $("#current [data-page=acquire]").hidden = page === "acquire";
+  $("#current [data-page=build]").hidden = page !== "acquire" || !ready();
   $("#title").textContent = button.textContent;
   document.title = button.textContent + " · 个人网盘仓库工具";
   if (focus) {
+    $("#copy-feedback").textContent = "";
     $("#title").focus({preventScroll: true});
     window.scrollTo(0, 0);
   }
@@ -47,16 +45,10 @@ for (const button of all("[data-page]")) {
     navigate(page);
   };
 }
-window.onpopstate = () => navigate(history.state?.page || "build");
-navigate(history.state?.page || "build", false);
+window.onpopstate = () => navigate(history.state?.page || "acquire");
 
-function activePackage() {
-  if (state.active === "system") return system;
-  return state.packages.find(item => item.id === state.active) || {kind: "invalid", id: state.active};
-}
-
-function packageName(item) {
-  return names[item.kind] + (item.id && item !== system ? " · " + item.id.slice(0, 10) : "");
+function ready() {
+  return state?.kind === "local" || state?.kind === "imported";
 }
 
 function badge(element, text, tone = "") {
@@ -64,41 +56,20 @@ function badge(element, text, tone = "") {
   element.className = "badge " + tone;
 }
 
-// Keep open details and keyboard focus when unrelated operations update the snapshot.
-function renderPackages() {
-  const container = $("#packages");
-  const rows = new Map(Array.from(container.children, row => [row.dataset.key, row]));
-  for (const item of [system, ...state.packages]) {
-    const row = rows.get(item.id) || $("#environment").content.firstElementChild.cloneNode(true);
-    rows.delete(item.id);
-    const active = item.id === state.active;
-    row.dataset.key = item.id;
-    $("h3", row).textContent = packageName(item);
-    $(".badge", row).hidden = !active;
-    $("[data-action=use]", row).hidden = active || !!item.error;
-    $("[data-action=verify]", row).hidden = item === system;
-    $("details", row).hidden = item === system;
-    if (item === system) {
-      $(".note", row).textContent = "使用本机开发工具，缺少依赖时允许联网获取。";
-    } else {
-      const size = (item.size / 1024 ** 2).toLocaleString("zh-CN", {maximumFractionDigits: 1}) + " MiB";
-      $(".note", row).textContent = [item.target, item.size && size, item.tested && "测试于 " + item.tested]
-        .filter(Boolean).join(" · ");
-      $(".meta", row).textContent = "环境编号  " + item.id + (item.source ? "\n测试源码  " + item.source : "");
-      $(".error", row).textContent = item.error;
-      $(".active-hint", row).hidden = !active;
-    }
-    if (!row.parentNode) container.append(row);
-  }
-  for (const row of rows.values()) row.remove();
-}
-
 function renderState(next) {
-  if (!state) $("#name").value = "environment-" + next.version;
-  if (!state) tests.load(next.catalog);
+  const first = !state;
   state = next;
-  const item = activePackage();
+  const imported = state.kind === "imported";
   const windows = state.platform.includes("windows");
+  if (first) {
+    tests.load(state.catalog);
+    const initial = Array.from(all("nav button"), button => button.dataset.page).includes(history.state?.page)
+      ? history.state.page : ready() ? "build" : "acquire";
+    history.replaceState({page: initial}, "");
+    navigate(initial, false);
+    $("#name").value = "cloud-drive-" + state.version + "-" + state.platform;
+  }
+
   $("#root").textContent = state.root;
   $("#platform").textContent = state.platform;
   $("#version").textContent = "v" + state.version;
@@ -107,30 +78,55 @@ function renderState(next) {
   badge($("#built"), state.built ? "已有程序" : "尚未构建", state.built ? "positive" : "");
   $("#warning").textContent = state.warning;
   $("#warning").hidden = !state.warning;
-  for (const name of all(".environment-name")) name.textContent = packageName(item);
-  $(".hero [data-page]").firstChild.textContent = item === system ? "导入完整环境" : "切换环境";
-  $("#build-info").textContent = {
-    system: "已有环境包？导入后即可离线构建。使用本机工具时允许联网。",
-    prepared: "使用本机准备的完整环境离线构建。",
-    verified: "使用已通过全面测试的完整环境离线构建。",
-    invalid: "请先重新导入完整环境，或切换到可用环境。"
-  }[item.kind];
-  $("#full-info").textContent = {
-    system: "请先准备完整环境。",
-    prepared: "对当前开发环境运行全部测试，通过后才可导出。",
-    verified: "可以复测导入的交付包。发布新环境需要从本机准备并全面测试。",
-    invalid: "请先切换到可用的完整环境。"
-  }[item.kind];
-  $("#report").textContent = state.report && "最近报告 · " + state.report;
+
+  $("#environment-name").textContent = {
+    none: "尚未获取", invalid: "当前环境不可用", local: "本机环境", imported: "已导入 · " + state.name
+  }[state.kind];
+  const date = new Date(state.acquired);
+  $("#environment-info").textContent = ready()
+    ? [state.acquired && !isNaN(date) && date.toLocaleString("zh-CN"), "可离线构建"].filter(Boolean).join(" · ")
+    : state.kind === "invalid" ? "请重新获取本机环境或重新导入环境包。"
+      : "任选一种方式获取环境，即可构建项目。";
+  $("#current [data-page=acquire]").textContent = ready() ? "重新获取或更换" : "获取环境";
+  $("#current [data-page=build]").hidden = history.state.page !== "acquire" || !ready();
+  $("[data-action=prepare]").textContent = state.kind === "none" ? "获取本机环境" : "重新获取本机环境";
+  $("#import-info").textContent = imported
+    ? "可重新导入同一 ZIP 恢复环境，也可选择其他 ZIP。"
+    : "选择可信来源的 ZIP，导入后即可离线构建。";
   $("#native-notice").textContent = windows ?
-    "准备和导出会包含 MSVC、Windows SDK 及所选 SDK 目录里的附加配置和日志。请先检查目录和许可。" :
-    state.components.includes("clt") ? "环境会包含 Apple 命令行工具和 SDK，请在许可范围内使用。" : "";
+    "包括 MSVC、Windows SDK 及 SDK 目录中的附加配置和日志。请先检查目录和许可。" :
+    state.components.includes("clt") ? "包括 Apple 命令行工具和 SDK，请在许可范围内使用。" : "";
   $("#components").textContent = state.components.map(key => components[key] || key).join("、");
-  const options = $("#exports");
-  options.hidden = !state.exports.length;
-  options.replaceChildren(new Option("选择已导出的 ZIP", ""), ...state.exports.map(path => new Option(path, path)));
-  renderPackages();
+  $("#acquire-note").hidden = !ready();
+
+  // Refresh the choices without ever changing the path the user has typed.
+  const files = $("#files");
+  files.hidden = !state.files.length;
+  files.replaceChildren(new Option("从仓库选择 ZIP", ""), ...state.files.map(path => new Option(path, path)));
+  $("#build-info").textContent = ready() ? "使用当前环境构建，完成后在 dist 目录中启动程序。" : "请先获取环境。";
+  $("#full-info").textContent = !ready() ? "请先获取环境。" :
+    "重新编译并运行全部测试，保留 dist 中的程序。" +
+    (imported ? "导入的环境包可以复测，不能再次导出。"
+      : state.canExport ? "重新测试将使原来的通过记录失效。" : "通过后可导出本机环境。");
+  $("#partial-info").textContent = state.kind === "invalid" ? "请先重新获取环境。" :
+    (ready() ? "使用当前环境。" : "尚未获取环境，局部测试使用本机工具。") + "局部测试不能代替导出前的全面测试。";
+  $("#latest").hidden = !state.report;
+  $("#report").textContent = state.report;
   $("#workspace").hidden = false;
+}
+
+// The server refreshes eligibility when a job ends. A new full test revokes the previous result on start.
+function renderExport() {
+  const local = state.kind === "local";
+  const testing = running() && job.action === "full";
+  let reason = state.reason;
+  if (state.kind === "imported") reason = "已导入的环境包不能再次导出，请直接使用原 ZIP 文件。";
+  else if (!local) reason = "请先从本机获取环境并运行全面测试。";
+  else if (testing) reason = "正在全面测试，通过后可导出本机环境。";
+  else if (state.canExport) reason = "本机环境已通过全面测试。导出前将再次核对源码和环境。";
+  $("#reason").textContent = reason;
+  $("#before-export").hidden = !local || testing || state.canExport;
+  $("#export-form").hidden = !local || testing || !state.canExport;
 }
 
 function running() {
@@ -146,21 +142,16 @@ function setControls() {
   $("#refresh").setAttribute("aria-busy", String(pending?.action === "refresh"));
   $("#retry").disabled = Boolean(pending);
   $("#confirm").disabled = Boolean(unavailable);
-  const item = state && activePackage();
-  tests.controls(Boolean(unavailable || item.kind === "invalid" || item.error));
+  tests.controls(Boolean(unavailable || state.kind === "invalid"));
+  for (const field of all("#files, #offline, #import-form input, #name")) field.disabled = Boolean(unavailable);
   if (trigger) {
     trigger.toggleAttribute("data-progress", Boolean(pending || running()));
     if (!pending && !running() && !retryRequest) trigger = null;
   }
   if (unavailable) return;
-  for (const button of all("[data-action=remove]")) {
-    button.disabled = button.closest("article").dataset.key === state.active;
-  }
-  for (const button of all("[data-action=build], [data-action=debug]")) {
-    button.disabled = item.kind === "invalid" || !!item.error;
-  }
-  $("[data-action=full]").disabled = item === system || item.kind === "invalid" || !!item.error;
-  $("#export-form button").disabled = !state.canExport;
+  $("[data-action=build]").disabled = !ready();
+  $("[data-action=full]").disabled = !ready();
+  $("#export-form button").disabled = state.kind !== "local" || !state.canExport;
 }
 
 function status(text, tone = "") {
@@ -173,9 +164,10 @@ function renderJob(next) {
   const completed = job?.id === next?.id && running() && next.status !== "running";
   const follow = next?.id !== job?.id || log.scrollHeight - log.scrollTop - log.clientHeight < 30;
   job = next;
+  renderExport();
   tests.render();
-  $("#reason").textContent = running() && job.action === "full" ? "正在全面测试，等待结果。" :
-    state.canExport ? "全面测试已通过。导出前会再次核对源码和资源。" : state.reason;
+  $("#activity").hidden = !job;
+  $("#status").disabled = !job;
   if (!job) {
     status("就绪");
     return;
@@ -187,7 +179,6 @@ function renderJob(next) {
   status(result, tone);
   if (completed && $("#status").getBoundingClientRect().bottom <= 0) feedback(result);
   badge($("#result"), result, tone);
-  $("#empty").hidden = true;
   log.hidden = false;
   const text = job.log || (running() ? "操作已受理，等待输出…" : "退出码 " + job.code);
   if (log.textContent !== text) {
@@ -198,6 +189,7 @@ function renderJob(next) {
 }
 
 function showProblem(message, request) {
+  $("#status").disabled = false;
   $("#problem-text").textContent = message;
   $("#problem").hidden = false;
   retryRequest = request;
@@ -277,38 +269,28 @@ function submit(button, action, options = {}) {
 }
 
 const dialog = $("dialog");
-const effects = {
-  clean: () => "删除 .work/target/ 和 " + state.program + "。运行数据、模型、助手和依赖缓存会保留。",
-  "clean-cache": () => "删除 .work/cargo/registry/ 与 .work/cargo/.rusty_v8/。保留编译产物和完整环境。",
-  purge: key => "删除环境 " + key + " 的展开副本。保留原包，下次使用时重新展开。",
-  remove: key => "删除环境 " + key + " 的仓库内原包与部署副本。保留已导出的 ZIP 和网盘数据。"
+$("#cancel").onclick = () => dialog.close();
+$("#confirm").onclick = () => {
+  dialog.close();
+  submit($("[data-action=clean]"), "clean", {confirmed: true});
 };
-
-function perform(button) {
-  const action = button.dataset.action;
-  const key = button.closest("article")?.dataset.key;
-  const options = key ? {key} : {};
-  if (action === "prepare") options.offline = $("#offline").checked;
-  if (action === "full") tests.options(options);
-  if (!effects[action]) return submit(button, action, options);
-  $("#question").textContent = "确认" + labels[action] + "？";
-  $("#effect").textContent = effects[action](key);
-  $("#confirm").textContent = labels[action];
-  $("#confirm").onclick = () => {
-    dialog.close();
-    submit(button, action, {...options, confirmed: true});
+for (const button of all("[data-action]")) {
+  button.onclick = () => {
+    const action = button.dataset.action;
+    if (action === "clean") return dialog.showModal();
+    const options = {};
+    if (action === "prepare") options.offline = $("#offline").checked;
+    if (action === "full") tests.options(options);
+    submit(button, action, options);
   };
-  dialog.showModal();
 }
 
-$("#cancel").onclick = () => dialog.close();
-document.addEventListener("click", event => {
-  const button = event.target.closest("button[data-action]");
-  if (button && !button.disabled) perform(button);
-});
-$("#exports").onchange = event => {
+$("#files").onchange = event => {
   if (event.target.value) $("#archive").value = event.target.value;
   event.target.value = "";
+};
+$("#import-form [name=sha256]").oninput = event => {
+  $("#checksum-state").textContent = event.target.value.trim() ? "（已填写）" : "（可选）";
 };
 for (const form of all("form")) {
   form.onsubmit = event => {

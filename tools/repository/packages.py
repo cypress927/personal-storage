@@ -325,6 +325,8 @@ def create(root, parts, metadata, name=None):
         with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as out:
             _write(out, "manifest.json", {"version": 1, "metadata": metadata}, MAX_MANIFEST)
             for key, folder in sorted(parts.items()):
+                if name is None:
+                    print(f"正在保存本机环境 · {key}", flush=True)
                 files = contents[key] = {}
                 for p in _tree(folder):
                     files[p.relative_to(folder).as_posix()] = _file(p, archive=out, seen=seen)
@@ -363,10 +365,9 @@ def check_snapshot(root, key, *, require_deployed=False):
         base = deployment(root, key)
         for part, files in contents.items():
             if validate(base / part, True):
-                if not _ready(base / part, files):
-                    raise ValueError(f"{part} 展开文件与原包不一致，请用 pack purge {key} --yes 后重试")
+                _check_deployment(base / part, files)
             elif require_deployed:
-                raise ValueError(f"全面测试期间缺少 {part} 的展开副本，请重新测试")
+                raise ValueError(f"全面测试期间缺少 {part}，请重新获取本机环境或重新导入环境包后再测试")
         return _materials(archive)
 
 
@@ -401,6 +402,12 @@ def import_pack(root, path, expected=None, *, check=None):
         with _archive(copy, verify=True) as (_, metadata, _contents):
             if check is not None:
                 check(metadata)
+        # A later acquisition can retire these internal files. Never treat
+        # them as an independent user-owned ZIP that must survive that step.
+        source = path.resolve()
+        for internal in (".work/environments", ".work/pending", "resources/packages"):
+            if source.is_relative_to((root / internal).resolve()):
+                raise ValueError(f"所选环境包位于仓库工具的内部目录 {internal}，请先另存到其他位置再导入")
         dest = directory(root, "resources", "packages", create=True) / (digest + ".zip")
         if not validate(dest, False) or _hash(dest) != digest:
             os.replace(copy, dest)
@@ -411,10 +418,10 @@ def _stored(root, digest, verify):
     _identifier(digest)
     folder = directory(root, "resources", "packages")
     if not validate(folder / (digest + ".zip"), False):
-        raise ValueError(f"未找到资源包，请先导入 {digest}")
+        raise ValueError(f"未找到当前环境，请重新获取本机环境或重新导入环境包 · {digest}")
     path = folder / (digest + ".zip")
     if verify and _hash(path) != digest:
-        raise ValueError(f"资源包已变化，请重新导入原始文件 {digest}")
+        raise ValueError(f"资源包已变化，请重新获取本机环境或重新导入环境包 · {digest}")
     return path
 
 
@@ -427,7 +434,7 @@ def copy_pack(root, id, output):
     """Stream the imported ZIP unchanged, checking the bytes actually copied."""
     with _stored(root, id, False).open("rb") as source:
         if _transfer(source, output, MAX_BYTES + MAX_INDEX * 2)[1] != id:
-            raise ValueError(f"资源包已变化，请重新导入原始文件 {id}")
+            raise ValueError(f"资源包已变化，请重新获取本机环境或重新导入环境包 · {id}")
 
 
 def component_index(root, id, component):
@@ -451,14 +458,25 @@ def list_packs(root):
     return result
 
 
-def _ready(folder, files):
-    # Do not replace a component whose contents no longer match the package.
+def _check_deployment(folder, files):
+    """Show the first discrepancy. A build, test or export must not repair it."""
+    def mismatch(name, reason):
+        raise ValueError(f"{folder.name} 展开文件与原包不一致 · {reason} {folder.name}/{name}。"
+                         "请在「获取环境」中重新获取本机环境或重新导入环境包")
+
     present = {path.relative_to(folder).as_posix(): path for path in _tree(folder, deleting=True)}
     if files.keys() != present.keys():
-        return False
+        extra = present.keys() - files.keys()
+        if extra:
+            mismatch(min(extra), "新增文件")
+        mismatch(min(files.keys() - present.keys()), "缺少文件")
 
-    def matches(name):
-        return _file(present[name]) == files[name]
+    def check(name):
+        actual = _file(present[name])
+        expected = files[name]
+        if actual != expected:
+            reason = "可执行权限已变化" if actual["executable"] != expected["executable"] else "文件内容已变化"
+            mismatch(name, reason)
 
     # On Windows, opening tens of thousands of SDK and vendor files serially
     # dominates repeat builds. Bound pending work and still hash every byte.
@@ -466,8 +484,11 @@ def _ready(folder, files):
         from concurrent.futures import ThreadPoolExecutor
         names = list(present)
         with ThreadPoolExecutor(max_workers=8) as pool:
-            return all(all(pool.map(matches, names[i:i + 512])) for i in range(0, len(names), 512))
-    return all(map(matches, present))
+            for i in range(0, len(names), 512):
+                list(pool.map(check, names[i:i + 512]))
+    else:
+        for name in present:
+            check(name)
 
 
 def _move(source, destination):
@@ -484,10 +505,8 @@ def _move(source, destination):
 
 
 def deployment(root, id, *, create=False):
-    """Keep native Windows tools below MAX_PATH without shortening identity."""
+    """One ownership marker on all platforms. Short names also help Windows tools."""
     _identifier(id)
-    if os.name != "nt":
-        return directory(root, ".work", "environments", id, create=create)
     parent = directory(root, ".work", "environments", create=create)
     folder = parent / id[:20]
     if validate(folder, True):
@@ -577,7 +596,7 @@ def _exchange(root, id, key=None):
 
 
 def deploy_many(root, id, components, *, problems=None):
-    """Only expand absent components. Leave damaged copies for explicit cleanup."""
+    """Expand absent components. Only an explicit acquisition resets cached inputs."""
     _finish(root, id)
     paths = {}
     with _archive(_stored(root, id, True), index=True) as (archive, _, contents):
@@ -591,9 +610,8 @@ def deploy_many(root, id, components, *, problems=None):
             files = contents[key]
             try:
                 exists = validate(dest, True)
-                if exists and not _ready(dest, files):
-                    raise ValueError(f"{key} 展开文件与原包不一致，已停止。请用 pack purge {id} --yes "
-                                     "清理该包的部署副本后重试，原包和当前选择保留")
+                if exists:
+                    _check_deployment(dest, files)
             except (OSError, ValueError) as exc:
                 # Only local test selection can report individual damaged copies.
                 # Never return their paths or replace them with another source.
@@ -623,25 +641,39 @@ def deploy(root, id, component):
     return deploy_many(root, id, [component])[component]
 
 
-def purge(root, id):
-    """Discard only the deployment. No original or selection is removed."""
+def refresh_deployment(root, id):
+    """Reacquisition invalidates this exact deployment, even for identical bytes.
+
+    The next command expands only what it needs from the acquired archive.
+    Validate every owned tree before moving anything. Leave all ZIPs in place.
+    """
     _finish(root, id)
-    # Also discard any pre-shortening Windows deployment of this exact ID.
-    folders = {deployment(root, id), directory(root, ".work", "environments", id)}
-    existing = [folder for folder in folders if folder.exists()]
-    for folder in existing:
+    # deployment() requires the full digest in the ownership marker. Older
+    # unmarked directories are neither used nor removed.
+    folder = deployment(root, id)
+    if folder.exists():
         for _ in _tree(folder, deleting=True):
             pass
-    for folder in existing:
         with _exchange(root, id) as slot:
             _move(folder, slot / "old")
 
 
-def remove(root, id):
-    """Caller checks profile references and obtains confirmation first."""
-    purge(root, id)
-    folder = directory(root, "resources", "packages")
-    if folder.exists():
-        path = folder / (id + ".zip")
-        if validate(path, False):
-            path.unlink()
+def remove(root, id, *, archive_only=False):
+    """Caller releases a previously owned private package, never a user's export."""
+    path = directory(root, "resources", "packages") / (_identifier(id) + ".zip")
+    if not validate(path, False):
+        if not archive_only:
+            refresh_deployment(root, id)
+        return
+    original = path.lstat()
+    if _hash(path) != id:
+        raise ValueError(f"文件与原环境不一致，已保留 {path}")
+    if not archive_only:
+        refresh_deployment(root, id)
+    if validate(path, False):
+        # Retiring a large SDK can take time. Do not unlink a replacement.
+        current = path.lstat()
+        if (not os.path.samestat(original, current) or original.st_size != current.st_size
+                or original.st_mtime_ns != current.st_mtime_ns):
+            raise ValueError(f"回收期间文件有变化，已保留 {path}")
+        path.unlink()

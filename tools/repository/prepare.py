@@ -24,7 +24,7 @@ def _fixtures(root, dest, offline):
         path = cache / name
         if validate(path, False):
             if digest(path) != expected:
-                raise ValueError(f"样本 {path} 的 SHA-256 不符，请移走后重新准备")
+                raise ValueError(f"样本 {path} 的 SHA-256 不符，请移走后重新获取本机环境")
             if dest:
                 shutil.copy(path, dest / name)
         elif offline:
@@ -63,7 +63,7 @@ def _modules(root, env, offline):
             else:
                 return source
     if offline:
-        raise ValueError(f"仓库内未安装 Playwright {PLAYWRIGHT}，可以联网准备并自动安装")
+        raise ValueError(f"仓库内未安装 Playwright {PLAYWRIGHT}，可以联网获取本机环境时自动安装")
     return None
 
 
@@ -156,8 +156,8 @@ def _preflight(root, env, target, offline, prepare_runtime):
             program_path(env, "cc")
             program_path(env, "c++")
     if errors:
-        hint = "可联网重新准备以获取缺少的依赖。" if offline else ""
-        raise ValueError("准备前检查未通过，请补齐本机工具后重试。" + hint + "\n" + "\n".join(errors))
+        hint = "可联网后重新获取本机环境以补齐依赖。" if offline else ""
+        raise ValueError("本机环境检查未通过，请补齐本机工具后重试。" + hint + "\n" + "\n".join(errors))
     return sources
 
 
@@ -178,7 +178,7 @@ def collect_all(root, env, stage, offline, prepare_runtime):
     # copies, and must not start until all other acquisitions have succeeded.
     order = (*profiles.UI, *(name for name in profiles.available_components() if name not in profiles.UI))
     for part in order:
-        print(f"正在准备 {part}", flush=True)
+        print(f"正在获取本机环境 · {part}", flush=True)
         dest = directory(stage, part, create=True)
         if part == "playwright" and not sources[part]:
             record = _install_playwright(root, env, parts["node"], dest)
@@ -209,6 +209,6 @@ def collect_all(root, env, stage, offline, prepare_runtime):
         if part == "playwright":
             _pinned(record)
         if part == "browser" and record.get("revision") != components["playwright"]["revision"]:
-            raise ValueError("无头 Chromium 与 Playwright 的修订不匹配，请重新准备")
+            raise ValueError("无头 Chromium 与 Playwright 的修订不匹配，请重新获取本机环境")
         parts[part], components[part] = dest, record
     return parts, components

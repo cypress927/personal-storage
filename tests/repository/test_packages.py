@@ -71,11 +71,11 @@ class PackageTests(unittest.TestCase):
         (deployed["rust"] / "许可证").write_bytes(b"oops")
         (deployed["rust"] / "extra").write_bytes(b"unexpected")
         self.assertEqual((deployed["v8"] / "许可证").read_bytes(), b"same")
-        with self.assertRaisesRegex(ValueError, "rust.*pack purge"):
+        with self.assertRaisesRegex(ValueError, "rust/extra.*重新获取"):
             packages.deploy(self.root, digest, "rust")
         self.assertEqual((deployed["rust"] / "extra").read_bytes(), b"unexpected")
-        packages.purge(self.root, digest)
-        packages.purge(self.root, digest)
+        packages.refresh_deployment(self.root, digest)
+        packages.refresh_deployment(self.root, digest)
         self.assertFalse(deployed["rust"].exists())
         self.assertTrue(packages.deploy(self.root, digest, "v8").exists())
         packages.remove(self.root, digest)
@@ -84,6 +84,90 @@ class PackageTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             packages.deploy(self.root, digest, "v8")
 
+    def test_reacquire_reports_each_changed_path_without_accepting_or_fixing_it(self):
+        key = packages.import_pack(self.root, self.path)
+        for name, payload, reason in [
+            ("compiler", b"evil", "内容"),
+            ("许可证", None, "缺少"),
+            (".DS_Store", b"extra", "新增"),
+            ("DEPENDENCIES_VALIDATED", b"", "新增"),
+        ]:
+            with self.subTest(name=name):
+                component = packages.deploy(self.root, key, "rust")
+                path = component / name
+                if payload is None:
+                    path.unlink()
+                else:
+                    path.write_bytes(payload)
+                for check in (lambda: packages.deploy(self.root, key, "rust"),
+                              lambda: packages.check_snapshot(self.root, key)):
+                    with self.assertRaises(ValueError) as failure:
+                        check()
+                    error = str(failure.exception)
+                    self.assertIn(f"rust/{name}", error)
+                    self.assertIn(reason, error)
+                    self.assertIn("重新获取", error)
+                    self.assertIn("重新导入", error)
+                    self.assertNotIn("purge", error)
+                    self.assertEqual(path.read_bytes() if path.exists() else None, payload)
+                self.assertEqual(packages.import_pack(self.root, self.path), key)
+                packages.refresh_deployment(self.root, key)
+                self.assertFalse(component.exists())
+                restored = packages.deploy(self.root, key, "rust")
+                self.assertEqual((restored / "compiler").read_bytes(), b"rust")
+                self.assertEqual((restored / "许可证").read_bytes(), b"same")
+                packages.check_snapshot(self.root, key)
+
+    def test_managed_inputs_cannot_become_sources_lost_on_refresh(self):
+        key = packages.import_pack(self.root, self.path)
+        backup = self.path.read_bytes()
+        deployed = packages.deploy(self.root, key, "rust")
+        for folder in (deployed, self.root / ".work/pending", self.root / "resources/packages"):
+            source = folder / "keep.zip"
+            source.write_bytes(backup)
+            with self.subTest(path=source), self.assertRaisesRegex(ValueError, "另存"):
+                packages.import_pack(self.root, source)
+            self.assertEqual(source.read_bytes(), backup)
+        self.assertEqual(self.path.read_bytes(), backup)
+
+    def test_remove_does_not_unlink_an_unrelated_replacement_even_with_the_same_name(self):
+        key = packages.import_pack(self.root, self.path)
+        deployed = packages.deploy(self.root, key, "rust")
+        stored = self.root / "resources/packages" / (key + ".zip")
+        stored.write_bytes(b"personal")
+        with self.assertRaisesRegex(ValueError, "保留"):
+            packages.remove(self.root, key)
+        self.assertEqual(stored.read_bytes(), b"personal")
+        self.assertEqual((deployed / "compiler").read_bytes(), b"rust")
+        self.assertEqual(packages.import_pack(self.root, self.path), key)
+        packages.remove(self.root, key)
+        self.assertFalse(stored.exists())
+        self.assertEqual(hashlib.sha256(self.path.read_bytes()).hexdigest(), key)
+
+    def test_remove_keeps_a_package_replaced_during_hashing(self):
+        key = packages.import_pack(self.root, self.path)
+        stored = self.root / "resources/packages" / (key + ".zip")
+        replacement = self.root / "personal.zip"
+        replacement.write_bytes(b"personal")
+        digest = packages._hash
+
+        def replace_after_read(path):
+            result = digest(path)
+            replacement.replace(path)
+            return result
+
+        with patch.object(packages, "_hash", side_effect=replace_after_read), self.assertRaisesRegex(ValueError, "保留"):
+            packages.remove(self.root, key)
+        self.assertEqual(stored.read_bytes(), b"personal")
+
+    def test_refresh_does_not_move_a_deployment_with_a_conflicting_owner(self):
+        key = packages.import_pack(self.root, self.path)
+        component = packages.deploy(self.root, key, "rust")
+        (component.parent / ".package.json").write_text(json.dumps({"sha256": "0" * 64}))
+        with self.assertRaisesRegex(ValueError, "归属"):
+            packages.refresh_deployment(self.root, key)
+        self.assertEqual((component / "compiler").read_bytes(), b"rust")
+
     def test_duplicate_import_and_export_retry_reclaims_held_archives(self):
         key = packages.import_pack(self.root, self.path)
         for operation in (lambda: packages.import_pack(self.root, self.path), self.export):
@@ -91,7 +175,7 @@ class PackageTests(unittest.TestCase):
                 with self.assertRaisesRegex(PermissionError, "重试 pack"):
                     operation()
             operation()
-        packages.purge(self.root, key)
+        packages.refresh_deployment(self.root, key)
         packages.remove(self.root, key)
         self.assertEqual([], list((self.root / ".work").rglob("*.zip")))
 
@@ -203,7 +287,7 @@ class PackageTests(unittest.TestCase):
         self.assertFalse(list(tmp.iterdir()))
 
     @unittest.skipUnless(os.name == "posix", "POSIX 目录权限")
-    def test_read_only_component_directory_can_be_purged_on_posix(self):
+    def test_read_only_component_directory_can_be_refreshed_on_posix(self):
         key = packages.import_pack(self.root, self.path)
         component = packages.deploy(self.root, key, "rust")
         outside = self.root / "other"
@@ -212,8 +296,8 @@ class PackageTests(unittest.TestCase):
         before = outside.stat().st_mode
         component.chmod(0o555)
         try:
-            packages.purge(self.root, key)
-            packages.purge(self.root, key)
+            packages.refresh_deployment(self.root, key)
+            packages.refresh_deployment(self.root, key)
             self.assertFalse(component.exists())
             self.assertEqual(before, outside.stat().st_mode)
             self.assertEqual(b"outside", outside.read_bytes())
@@ -243,20 +327,20 @@ class PackageTests(unittest.TestCase):
             nested.chmod(0o755)
             leaf.chmod(0o644)
 
-    def test_purge_retry_reclaims_files_already_moved(self):
+    def test_refresh_retry_reclaims_files_already_moved(self):
         key = packages.import_pack(self.root, self.path)
         packages.deploy(self.root, key, "rust")
         with patch.object(packages, "_discard", side_effect=PermissionError("busy")):
             with self.assertRaises(PermissionError):
-                packages.purge(self.root, key)
+                packages.refresh_deployment(self.root, key)
         self.assertFalse(packages.deployment(self.root, key).exists())
         self.assertTrue(list((self.root / ".work").rglob("compiler")))
         # Retry from a different process without in-memory knowledge of the move.
         subprocess.run([sys.executable, "-B", "-c",
                         "import sys; from pathlib import Path; from tools.repository import packages; "
-                        "packages.purge(Path(sys.argv[1]), sys.argv[2])", self.root, key],
+                        "packages.refresh_deployment(Path(sys.argv[1]), sys.argv[2])", self.root, key],
                        cwd=Path(__file__).resolve().parents[2], check=True)
-        packages.purge(self.root, key)
+        packages.refresh_deployment(self.root, key)
         self.assertEqual([], list((self.root / ".work").rglob("compiler")))
         self.assertEqual(self.details, packages.inspect_pack(self.root, key, verify=True))
 
@@ -287,15 +371,15 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(other.read_bytes(), b"other")
         self.assertEqual(user.read_bytes(), b"keep")
 
-    def test_damaged_component_stops_until_purge_then_publish_can_be_retried(self):
+    def test_damaged_component_stops_until_refresh_then_publish_can_be_retried(self):
         key = packages.import_pack(self.root, self.path)
         binary = packages.deploy(self.root, key, "rust") / "compiler"
         binary.write_bytes(b"stale")
         with patch.object(packages, "_unpack", side_effect=AssertionError("automatic repair")):
-            with self.assertRaisesRegex(ValueError, f"rust.*pack purge {key} --yes"):
+            with self.assertRaisesRegex(ValueError, "rust/compiler.*重新获取"):
                 packages.deploy(self.root, key, "rust")
         self.assertEqual(binary.read_bytes(), b"stale")
-        packages.purge(self.root, key)
+        packages.refresh_deployment(self.root, key)
         with patch.object(packages, "_move", side_effect=PermissionError("publish")), self.assertRaises(PermissionError):
             packages.deploy(self.root, key, "rust")
         self.assertFalse(binary.exists())
@@ -320,16 +404,16 @@ class PackageTests(unittest.TestCase):
         key = packages.import_pack(self.root, self.path)
         packages.deploy(self.root, key, "rust")
         with patch.object(packages, "_discard", side_effect=PermissionError("busy")), self.assertRaises(PermissionError):
-            packages.purge(self.root, key)
+            packages.refresh_deployment(self.root, key)
         slot, record = packages._pending(self.root, key)
         marker = slot / "old/.package.json"
         marker.write_text(json.dumps({"sha256": "0" * 64}))
         with self.assertRaisesRegex(ValueError, "归属"):
-            packages.purge(self.root, key)
+            packages.refresh_deployment(self.root, key)
         self.assertEqual(b"rust", (slot / "old/rust/compiler").read_bytes())
-        # The marker itself may already have been removed in a partial purge.
+        # The marker itself may already have been removed in a partial refresh.
         marker.unlink()
-        packages.purge(self.root, key)
+        packages.refresh_deployment(self.root, key)
         self.assertFalse(slot.exists() or record.exists())
 
     def test_pending_slot_must_have_been_created_by_this_exchange(self):
@@ -345,9 +429,9 @@ class PackageTests(unittest.TestCase):
             other.write_bytes(b"other")
 
         with patch.object(packages, "save_json", side_effect=conflict), self.assertRaises(FileExistsError):
-            packages.purge(self.root, key)
+            packages.refresh_deployment(self.root, key)
         with self.assertRaisesRegex(ValueError, "归属"):
-            packages.purge(self.root, key)
+            packages.refresh_deployment(self.root, key)
         self.assertFalse(record.exists())
         self.assertEqual(b"other", other.read_bytes())
 
@@ -375,7 +459,6 @@ class PackageTests(unittest.TestCase):
         self.assertEqual((result / "compiler").read_bytes(), b"rust")
         self.assertFalse(slot.exists() or marker.exists())
 
-    @unittest.skipUnless(os.name == "nt", "Windows 短部署路径")
     def test_marker_failure_never_publishes_or_adopts_an_unmarked_folder(self):
         key = packages.import_pack(self.root, self.path)
         with patch.object(packages, "save_json", side_effect=PermissionError("marker")), self.assertRaises(PermissionError):
@@ -449,7 +532,7 @@ class PackageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "运行数据"):
             packages.create(self.root, self.parts, self.details, "blocked")
         self.assertFalse((self.path.parent / "blocked.zip").exists())
-        for op in (lambda: packages.deploy(self.root, key, "rust"), lambda: packages.purge(self.root, key)):
+        for op in (lambda: packages.deploy(self.root, key, "rust"), lambda: packages.refresh_deployment(self.root, key)):
             with self.assertRaisesRegex(ValueError, "运行数据"):
                 op()
         self.assertEqual(source.read_bytes(), b"keep")
@@ -467,7 +550,7 @@ class PackageTests(unittest.TestCase):
         key = packages.import_pack(self.root, archive)
         dest = packages.deploy(self.root, key, "rust")
         self.assertEqual((dest / "data/objects").read_bytes(), b"rust")
-        packages.purge(self.root, key)
+        packages.refresh_deployment(self.root, key)
 
     def test_resource_limits(self):
         with patch.object(packages, "MAX_BYTES", 10):
@@ -500,7 +583,7 @@ class PackageTests(unittest.TestCase):
             self.assertEqual(obj.compress_type, ZIP_STORED)
         dest = packages.deploy(self.root, digest, "v8") / "library.gz"
         self.assertEqual(dest.read_bytes(), payload)
-        packages.purge(self.root, digest)
+        packages.refresh_deployment(self.root, digest)
         with patch.object(packages, "_unpack", side_effect=OSError("interruption")):
             with self.assertRaises(OSError):
                 packages.deploy(self.root, digest, "v8")
@@ -525,7 +608,7 @@ class PackageTests(unittest.TestCase):
         (target / "compiler").unlink()
         (target / "compiler").symlink_to(secret)
         with self.assertRaises(ValueError):
-            packages.purge(self.root, digest)
+            packages.refresh_deployment(self.root, digest)
         with self.assertRaises(ValueError):
             packages.deploy(self.root, digest, "rust")
         self.assertEqual(secret.read_bytes(), b"never touch")
@@ -533,11 +616,11 @@ class PackageTests(unittest.TestCase):
         (other / ".work").mkdir(parents=True)
         (other / ".work/environments").symlink_to(self.root / ".work/environments", target_is_directory=True)
         with self.assertRaises(ValueError):
-            packages.purge(other, digest)
+            packages.refresh_deployment(other, digest)
         self.assertEqual(secret.read_bytes(), b"never touch")
 
     @unittest.skipUnless(os.name == "nt", "Windows 目录联接")
-    def test_junction_cannot_redirect_deployment_or_purge(self):
+    def test_junction_cannot_redirect_deployment_or_refresh(self):
         digest = packages.import_pack(self.root, self.path)
         # Deploy outside the checkout from the start. Moving a just-written
         # directory can fail while a Windows indexer still holds a handle.
@@ -551,13 +634,12 @@ class PackageTests(unittest.TestCase):
                        cwd=self.root, capture_output=True, check=True)
         self.assertTrue(base.samefile(other / ".work/environments"))
         with self.assertRaisesRegex(ValueError, "重解析点"):
-            packages.purge(self.root, digest)
+            packages.refresh_deployment(self.root, digest)
         with self.assertRaisesRegex(ValueError, "重解析点"):
             packages.deploy(self.root, digest, "rust")
         self.assertEqual((rust / "compiler").read_bytes(), b"rust")
 
-    @unittest.skipUnless(os.name == "nt", "Windows 短部署路径")
-    def test_short_paths_still_check_full_ownership_and_purge_legacy_deployments(self):
+    def test_short_paths_check_full_ownership_and_leave_unmarked_legacy_directories(self):
         key = packages.import_pack(self.root, self.path)
         deployed = packages.deploy(self.root, key, "rust")
         prefix = deployed.parent.name
@@ -566,12 +648,14 @@ class PackageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "归属"):
             packages.deployment(self.root, conflict, create=True)
         with self.assertRaisesRegex(ValueError, "归属"):
-            packages.purge(self.root, conflict)
+            packages.refresh_deployment(self.root, conflict)
         self.assertEqual((deployed / "compiler").read_bytes(), b"rust")
         old = self.root / ".work/environments" / key
         old.mkdir()
-        packages.purge(self.root, key)
-        self.assertFalse(old.exists() or deployed.exists())
+        (old / "personal").write_bytes(b"keep")
+        packages.refresh_deployment(self.root, key)
+        self.assertFalse(deployed.exists())
+        self.assertEqual((old / "personal").read_bytes(), b"keep")
 
     @unittest.skipUnless(os.name == "nt", "Windows 文件占用和只读属性")
     def test_handle_held_after_move_blocks_remove_until_release(self):
@@ -593,19 +677,19 @@ class PackageTests(unittest.TestCase):
         self.assertFalse(packages.list_packs(self.root))
 
     @unittest.skipUnless(os.name == "nt", "Windows 文件占用和只读属性")
-    def test_busy_deployment_can_be_retried_and_read_only_files_purged(self):
+    def test_busy_deployment_can_be_retried_and_read_only_files_refreshed(self):
         digest = packages.import_pack(self.root, self.path)
         binary = packages.deploy(self.root, digest, "rust") / "compiler"
         binary.write_bytes(b"bad")
-        with binary.open("rb"), self.assertRaisesRegex(ValueError, "pack purge"):
+        with binary.open("rb"), self.assertRaisesRegex(ValueError, "rust/compiler.*重新获取"):
             packages.deploy(self.root, digest, "rust")
         self.assertEqual(binary.read_bytes(), b"bad")
-        packages.purge(self.root, digest)
+        packages.refresh_deployment(self.root, digest)
         packages.deploy(self.root, digest, "rust")
         self.assertEqual(binary.read_bytes(), b"rust")
         binary.chmod(stat.S_IREAD)
         binary.parent.chmod(stat.S_IREAD)
-        packages.purge(self.root, digest)
+        packages.refresh_deployment(self.root, digest)
         self.assertFalse(binary.exists())
         self.assertEqual(packages.inspect_pack(self.root, digest, verify=True), self.details)
 
@@ -620,6 +704,6 @@ class PackageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "硬链接"):
             packages.deploy(self.root, digest, "rust")
         with self.assertRaisesRegex(ValueError, "硬链接"):
-            packages.purge(self.root, digest)
+            packages.refresh_deployment(self.root, digest)
         self.assertEqual(external.read_bytes(), b"private")
         self.assertFalse(external.stat().st_mode & stat.S_IWRITE)

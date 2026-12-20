@@ -14,7 +14,7 @@ A single Rust executable includes SQLite, the web interface and offline OCR for 
 
 ## Quick start
 
-If you already have the executable, skip to [Running the server](#running-the-server). To build from source, start with Python 3.9+ and a trusted, complete environment ZIP for your platform and architecture. You can also use your own Rust and C/C++ tools.
+If you already have the executable, skip to [Running the server](#running-the-server). Building from source requires Python 3.9+. You can import a trusted environment ZIP for your operating system and architecture or use [development tools installed on your computer](docs/构建.md#开发机要准备什么).
 
 ```sh
 git clone https://github.com/cypress927/personal-storage.git
@@ -23,9 +23,12 @@ cd personal-storage
 
 Run `python3 repo.py` or `py -3 repo.py` on Windows to open the local repository manager. Closing the tab leaves the current task running. Use the full address printed in the terminal to return. Choose **Exit** (退出) when the task finishes to shut down the manager.
 
-1. Go to **Environments → Import complete environment** (环境管理 → 导入完整环境). Paste the path to a trusted ZIP or select a local export, then choose **Import and use** (导入并使用). The manager switches environments only after successful validation. The package works offline without installing Rust. Linux still needs native compilers and development headers. Skip this step to use local tools, which may need internet access for the first build.
-2. Choose **Build project → Build release** (构建项目 → 构建发布版). Stop any server using the executable in `dist/` first. Once preflight checks pass, the build clears previous compiler output and the old executable in `dist/`. Start the new server with the command below.
-3. To use the command line instead, run `python3 repo.py pack import "/path/to/environment.zip"` before the build command if you have a package. `python3 repo.py env reset` switches back to local tools and keeps all packages.
+1. Open **Get environment** (获取环境) and choose a source. Return here to refresh local tools or switch packages at any time. The previous selection stays in place if the operation fails.
+   - **Import a package** (导入环境包). Paste the ZIP path or pick a file from `resources/` or `resources/exports/`. Once imported, you can build offline without installing Rust. Linux still needs native compilers and development headers.
+   - **Use local tools** (获取本机环境). The manager detects installed tools and downloads missing dependencies, models and test resources.
+2. Open **Build project** (构建项目), stop any server using the executable in `dist/`, then choose **Start build** (开始构建). You can build without running the full test suite. Once preflight checks pass, the build clears previous compiler output and the old executable in `dist/`. Start the new server with the command below.
+
+The command line uses the same environment. Run `python3 repo.py pack import "/path/to/environment.zip"` to import a package or `python3 repo.py env prepare` to collect local tools. If no environment is selected, the build command below can use your installed Rust and C/C++ tools directly. The first build may need internet access.
 
 | Platform | Native toolchain | Build | Run |
 | --- | --- | --- | --- |
@@ -345,19 +348,17 @@ The [development principles](AGENTS.md) explain how this project keeps shared ru
 
 The Rust server uses Axum and Tokio. It limits concurrency for blocking work and serializes SQLite writes. Upload, verification, saving and storage reclamation are separate steps. The server checks operation IDs, chunk offsets, hashes and revisions so retries can safely resume. For OCR, photo analysis and semantic queries, the host launches the same executable as a child process on demand. It runs embedded V8 and WebAssembly and exits after a period of inactivity. The main process rechecks the account, version and settings before committing results. The repository bundles Vue 3, JavaScript, CSS and Lucide icons. See `web/` and the running server’s `/licenses` page for licenses.
 
-The repository script keeps tool caches, compiler output and temporary files under `.work/`.
-
-**Packaging a tested environment** takes three steps in **Developer tools** (开发者工具). Run `python3 repo.py env prepare` to collect local tools and fetch missing dependencies, `python3 repo.py test --full` to test the complete environment offline, then `python3 repo.py pack export release-kit` to save `resources/exports/release-kit.zip`. Only a locally prepared environment that still matches the successful full test can be exported. Imported packages can be retested but cannot be re-exported. Keep source code and packages separate, and check platform license terms before transferring tools. See the [build guide](docs/构建.md#开发者交付完整环境) in Chinese.
-
-- In local mode, `python3 repo.py fetch` downloads locked dependencies and the [V8 static library](tools/v8.json) in advance for `python3 repo.py build --offline`. Building does not install photo models.
-- `python3 repo.py clean` clears `.work/target/` and the current platform’s executable in `dist/`. You can run it repeatedly. Stop any program using those files first. Each `build` runs this cleanup before compiling and publishing. If compilation fails, the old build has already been removed. Correct the issue and run the build again.
-- `python3 repo.py clean-cache` separately removes Cargo registry and V8 download caches. Both cleanup options preserve `dist/data/`, `dist/models/` and instances in the repository root. Before upgrading a compatible installation, back it up and stop the server safely.
+To [package an environment](docs/构建.md#开发者交付完整环境), choose **Use local tools** (获取本机环境), **Run full tests** (运行全面测试), then **Export environment package** (导出环境包). The equivalent commands are shown below.
 
 ```sh
-python3 repo.py build
-python3 repo.py docs --check
-python3 repo.py verify
+python3 repo.py env prepare
+python3 repo.py test --full --jobs 4
+python3 repo.py pack export release-kit
 ```
+
+Independent tests run in parallel. Omit `--jobs` for automatic scheduling. Export requires the same local environment and source that passed the full suite. Each successful refresh requires a new full test before export. Keep the source separately from `resources/exports/release-kit.zip`, which contains the environment and its validation record. Imported environments can be retested but cannot be re-exported. Keep the original ZIP and check platform license terms before transferring tools.
+
+**Build project → Clean intermediate files** (构建项目 → 清理中间文件) or `python3 repo.py clean` removes only `.work/target/` and `.work/cache/clang/`. It preserves `dist/`, the environment and downloaded dependencies. Once preflight checks pass, `build` and `verify` clear `.work/target/` and remove the previous executable for this platform from `dist/`. If compilation or verification fails after that, fix the issue and rebuild. Back up and stop the server before upgrading.
 
 Run `python3 repo.py docs` after editing the design document or illustrations. The [developer guide](AGENTS.md) maps common scenarios to code and regression tests.
 

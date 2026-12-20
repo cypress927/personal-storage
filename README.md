@@ -14,7 +14,7 @@
 
 ## 快速开始
 
-已有可执行文件可直接跳到[启动和停机](#启动和停机)。从源码构建请先准备 Python 3.9+ 和当前系统、架构对应的完整环境 ZIP。已有 Rust 和本机 C/C++ 工具链时，也可直接用本机环境构建。具体前提见[各平台构建说明](docs/构建.md#环境与首次构建)。
+已有可执行文件可直接跳到[启动和停机](#启动和停机)。从源码构建需要 Python 3.9+。可以导入匹配当前系统和架构的环境包，也可以从[本机开发工具](docs/构建.md#开发机要准备什么)获取环境。
 
 ```sh
 git clone https://github.com/cypress927/personal-storage.git
@@ -23,9 +23,12 @@ cd personal-storage
 
 运行 `python3 repo.py`（Windows 用 `py -3 repo.py`）打开本机仓库管理界面。使用终端中的完整地址可以重新打开页面。关闭页面后任务继续，任务结束后点 **退出** 关闭仓库工具。
 
-1. **环境管理 → 导入完整环境**。粘贴可信 ZIP 的路径，或选择仓库里的导出文件，点 **导入并使用**。校验通过后自动切换，失败保留原选择。完整环境离线使用，无需另装 Rust。Linux 还需要系统编译器和开发头文件。使用本机工具时跳过这一步，首次构建可能需要联网。
-2. **构建项目 → 构建发布版**。预检通过后会清理编译目录和 `dist/` 中的旧程序，再开始构建。停止正在使用该程序的实例。构建完成后按下表启动。
-3. 也可直接用命令行。若要导入，先运行 `python3 repo.py pack import "/path/to/environment.zip"`，再用下表的构建命令。详见[离线构建与恢复](docs/构建.md#用已有包在新机器构建)。
+1. 打开 **获取环境**，任选一种来源。成功后自动使用新环境，失败保留原选择。随时可以回到这里重新获取或换包。
+   - **已有环境包**。粘贴可信 ZIP 的路径，或从 `resources/`、`resources/exports/` 中选择文件，点 **导入环境包**。导入后可离线构建，无需另装 Rust。Linux 仍需系统编译器和开发头文件。
+   - **使用本机工具**。点 **获取本机环境**，工具会探测编译工具，按需下载依赖、模型和测试资源。
+2. 打开 **构建项目**，停止正在使用 `dist/` 内旧程序的实例，点 **开始构建**。构建无需先跑全面测试。预检通过后会清理编译目录和旧程序，成功后按下表启动。
+
+命令行使用同一份环境。导入用 `python3 repo.py pack import "/path/to/environment.zip"`，本机获取用 `python3 repo.py env prepare`。若尚未获取环境，已有 Rust 和本机 C/C++ 工具链也可直接运行下表中的构建命令，首次可能联网。详见[各平台构建说明](docs/构建.md#环境与首次构建)。
 
 | 平台 | 构建 | 启动 |
 | --- | --- | --- |
@@ -310,17 +313,17 @@ python3 repo.py models verify all --dist
 
 Rust、Axum 和 Tokio 处理网络请求。阻塞任务限制并发，SQLite 写入串行提交。上传、校验、保存和回收分开执行，重试通过操作编号、分片偏移、内容摘要和修订号核对。主机按需启动同一可执行文件的分析子进程，通过内嵌 V8 和 WebAssembly 运行 OCR、媒体分析和语义查询，空闲后回收。主进程在提交结果前重新核对账号、版本和开关。前端使用仓库内的 Vue 3、JavaScript、CSS 和 Lucide 图标，许可见 `web/` 和运行时的 `/licenses`。
 
-构建工具将缓存、临时文件和编译目录放在仓库的 `.work/`。**交付完整环境**时，在 **开发者工具** 依次准备完整环境、运行全面测试、导出完整环境。命令行对应 `python3 repo.py env prepare`、`python3 repo.py test --full`、`python3 repo.py pack export release-kit`。导出只封装本机准备、已通过全面测试且仍与测试时一致的环境。导入的包可以复测，不能再次导出。源码和资源包分开保管，请先核对平台工具的许可。详见[开发者交付流程](docs/构建.md#开发者交付完整环境)。
-
-- 本机模式下 `python3 repo.py fetch` 预取锁定的依赖和 [V8 静态库](tools/v8.json)。缓存齐全后可用 `python3 repo.py build --offline`。构建不会下载照片分析模型。
-- `python3 repo.py clean` 清理 `.work/target/` 和 `dist/` 内当前平台的可执行文件。重复执行安全。每次 `build` 先执行同一清理，再编译并发布。请先停止正在使用这些产物的程序。清理后如构建失败，旧发布程序也已移除，请修复并重新构建。
-- `python3 repo.py clean-cache` 单独清理 Cargo 注册表和 V8 下载缓存。两种清理都保留 `dist/data/`、`dist/models/` 和仓库根目录的实例。升级兼容版本前请先备份并安全停机。
+要[交付环境包](docs/构建.md#开发者交付完整环境)，依次使用 **获取环境 → 获取本机环境**、**全面测试 → 运行全面测试**、**导出环境 → 导出环境包**。命令行示例如下。
 
 ```sh
-python3 repo.py build
-python3 repo.py docs --check
-python3 repo.py verify
+python3 repo.py env prepare
+python3 repo.py test --full --jobs 4
+python3 repo.py pack export release-kit
 ```
+
+独立模块可并发测试，省略 `--jobs` 由工具安排。只有与全面测试通过时一致的本机环境和源码可以导出。每次重新获取本机环境后都要重新全面测试才能导出。导出的 `resources/exports/release-kit.zip` 只含环境资源及验证记录，源码单独保管。导入的环境可复测，不能再次导出，请自行保管原 ZIP。转交前请核对平台工具的许可。
+
+**构建项目 → 清理中间文件** 或 `python3 repo.py clean` 只清理 `.work/target/` 和 `.work/cache/clang/`，保留 `dist/`、环境和下载的依赖。`build` 和 `verify` 通过预检后会清理 `.work/target/` 并移除 `dist/` 内当前平台的旧程序，后续失败时需重新构建。升级前请先备份并安全停机。
 
 修改设计文档或插图后，运行 `python3 repo.py docs` 更新离线预览。[开发原则和代码入口](AGENTS.md)列出了常见场景的实现和测试位置。
 

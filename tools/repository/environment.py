@@ -207,7 +207,7 @@ def required_tools(root, env, suite, ui, *, rust=True, selected=None, problems=N
         node = executable(env, "node")
         versions["node"] = probe(root, env, node, "--version")
         if not versions["node"]:
-            raise ValueError("界面测试需要 Node，请切换环境或准备 node 组件")
+            raise ValueError("界面测试需要 Node，请先安装 Node 或导入环境包")
         selected_node = Path(program_path(env, "node")).resolve()
         for base in (selected_node.parent / "node_modules", selected_node.parent.parent / "lib/node_modules"):
             manifest = base / "npm/package.json"
@@ -351,7 +351,7 @@ def browser_session(profile, env, versions):
     shell = "chromium_headless_shell-" + revision
     marker = directory(cache, shell) / "DEPENDENCIES_VALIDATED"
     if validate(marker, False):
-        raise ValueError("浏览器目录已有主机校验标记，请清理部署副本后重试")
+        raise ValueError("浏览器目录已有主机校验标记，请重新获取本机环境或重新导入环境包")
     try:
         yield
     finally:
@@ -359,5 +359,5 @@ def browser_session(profile, env, versions):
         if validate(cache, True) and validate(cache / shell, True) and validate(marker, False):
             info = marker.lstat()
             if info.st_size or info.st_nlink != 1:
-                raise ValueError("浏览器校验标记异常，请检查部署副本后重试")
+                raise ValueError("浏览器校验标记异常，请重新获取本机环境或重新导入环境包")
             marker.unlink()

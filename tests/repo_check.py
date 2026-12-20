@@ -130,7 +130,7 @@ class RepositoryTests(unittest.TestCase):
         for _ in range(2):
             self.assertEqual(self.invoke("clean"), 0)
             self.assertFalse(self.repo.TARGET.exists())
-            self.assertFalse(self.output.exists())
+            self.assertEqual(self.output.read_bytes(), b"keep")
 
     def test_default_gui_and_headless_do_not_clean_or_hold_the_repository_lock(self):
         write(self.stale)
@@ -195,22 +195,24 @@ class RepositoryTests(unittest.TestCase):
             self.assertEqual((dest / "second").read_bytes(), b"good")
         self.assertFalse(any(self.repo.WORK.glob("models-*")))
 
-    def test_clean_cache_preserves_build_data_models_and_work(self):
-        registry = self.protected.pop(2)
-        archive = write(self.repo.WORK / "cargo/.rusty_v8/archive")
+    def test_clean_only_removes_intermediates_and_validates_both_trees_first(self):
         self.protected.extend(write(p) for p in (
-            self.output, self.stale, self.repo.DIST / "models/clip.onnx", self.root / "models/vocab.txt",
+            self.output, self.repo.WORK / "cargo/.rusty_v8/archive", self.repo.DIST / "models/clip.onnx",
+            self.repo.WORK / "environments/active/sdk", self.root / "resources/exports/keep.zip",
             self.repo.WORK / "home/Library/Preferences/sample", self.repo.WORK / "cargo/config.toml"))
-        guard = write(registry.parent / "data/state/drive.sqlite3")
+        cache = self.repo.WORK / "cache/clang"
+        guard = write(cache / "data/state/drive.sqlite3")
+        write(self.stale)
         with self.assertRaises(ValueError):
-            self.invoke("clean-cache")
+            self.invoke("clean")
         self.assertEqual(guard.read_bytes(), b"keep")
-        self.assertEqual(archive.read_bytes(), b"keep")
+        self.assertEqual(self.stale.read_bytes(), b"keep")
         shutil.rmtree(guard.parent.parent)
+        write(cache / "module-cache")
         for _ in range(2):
-            self.assertEqual(self.invoke("clean-cache"), 0)
-            self.assertFalse(registry.exists())
-            self.assertFalse(archive.exists())
+            self.assertEqual(self.invoke("clean"), 0)
+            self.assertFalse(self.repo.TARGET.exists())
+            self.assertFalse(cache.exists())
 
     def test_dev_cargo_reuses_verified_archive_even_offline(self):
         write(self.output)
@@ -570,6 +572,7 @@ class RepositoryTests(unittest.TestCase):
         targets = [
             (self.repo.TARGET / "nested", redirect),
             (self.repo.TARGET / "file", sentinel),
+            (self.repo.WORK / "cache", redirect),
             (self.output, sentinel),
             (self.repo.DIST, redirect),
             (self.repo.TARGET, redirect),
@@ -583,7 +586,7 @@ class RepositoryTests(unittest.TestCase):
                 try:
                     self.symlink_if_allowed(path, destination)
                     with self.assertRaises(ValueError):
-                        self.invoke("clean")
+                        self.invoke("build" if path in (self.output, self.repo.DIST) else "clean")
                     self.assertTrue(path.is_symlink())
                     self.assertEqual(sentinel.read_bytes(), b"keep")
                 finally:

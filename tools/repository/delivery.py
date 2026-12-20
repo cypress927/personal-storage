@@ -1,42 +1,67 @@
 """Prepare once, verify the deployed materials, then export that exact snapshot."""
 import json
 import os
+from pathlib import Path
 
 from . import packages, profiles, reports, runner, suites
-from .paths import digest, directory, load, lock_info, project_version, save_json, validate
+from .paths import digest, directory, lock_info, project_version, validate
 
 
 def prepare_environment(root, env, offline, prepare_runtime):
     from . import prepare
     offline = offline or env.get("CARGO_NET_OFFLINE", "").lower() in ("1", "true")
-    print("正在从本机准备完整环境 · " + ("只用本地材料" if offline else "允许获取缺少的依赖"), flush=True)
+    print("正在重新探测本机工具、依赖和模型 · " + ("只用本地材料" if offline else "允许获取缺少的依赖"), flush=True)
     with packages.staging(root, "bundle") as stage:
         parts, info = prepare.collect_all(root, env, stage, offline, prepare_runtime)
         meta = {"environment": 1, "target": profiles.target(), "components": info,
                 **lock_info(root / "Cargo.lock")}
         profiles.check_environment(root, meta)
-        print("正在保存本地快照，尚未导出", flush=True)
+        print("正在保存本机环境，完成后即可构建", flush=True)
+        existing = _existing_archives(root)
         key = packages.create(root, parts, meta).stem
-    profiles.activate(root, key)
-    print("运行 test --full 全面测试，通过后再执行 pack export 文件名。")
+    _acquire(root, key, existing)
+    print("已获取本机环境，可以构建。需要导出时，先运行 test --full，再执行 pack export 文件名。")
     return 0
 
 
-def _stamp(root, key, *, create=False):
-    return directory(root, ".local", "full", create=create) / (packages._identifier(key) + ".json")
+def _existing_archives(root):
+    return {p.stem for p in directory(root, "resources", "packages").glob("*.zip")}
 
 
-def _revoke(root, key):
-    stamp = _stamp(root, key)
-    if validate(stamp, False):
-        stamp.unlink()
+def _acquire(root, key, existing, filename=""):
+    """Only explicit acquisition replaces a working environment or its runtime files."""
+    try:
+        previous = profiles.current(root)
+    except (OSError, ValueError):
+        # Getting an environment must work even with unreadable old settings.
+        previous = {}
+    old = previous.get("active")
+    print("正在启用环境，下次构建或测试将从已校验的材料开始。", flush=True)
+    managed = key not in existing or (old == key and previous.get("managed") is True)
+    try:
+        packages.refresh_deployment(root, key)
+        profiles.activate(root, key, filename=filename, managed=managed)
+    except (OSError, ValueError):
+        if key not in existing and key != old:
+            try:
+                packages.remove(root, key, archive_only=True)
+            except (OSError, ValueError) as exc:
+                print(f"本次未启用的内部文件未能回收 · {exc}")
+        raise
+    if old and old not in ("system", key) and previous.get("managed") is True:
+        # The new choice is committed. Only retire the previous internal copy.
+        # The selected ZIP, user exports and older untracked packages are untouched.
+        try:
+            packages.remove(root, old)
+        except (OSError, ValueError) as exc:
+            print(f"新环境已生效。上次获取的内部文件未能完全回收 · {exc}")
 
 
 def full_test(root, args, command):
     key = profiles.active(root)
     if key == "system":
-        raise ValueError("请先用 env prepare 准备完整环境，或用 pack import 导入已验证的交付包")
-    _revoke(root, key)
+        raise ValueError("请先获取本机环境（env prepare）或导入环境包（pack import）")
+    profiles.qualify(root, key, None)
     args.profile, args.ui, args.real, args.offline = key, True, "all", True
     args.execution_result = None
     status = reports.operation(root, args, command)
@@ -71,25 +96,26 @@ def _finish_test(root, key, result):
         return 130
     if "validation" in meta:
         reports.publish_execution(root, result)
-        print("已导入的交付包复测通过。原文件可直接使用。")
+        print("导入的环境包复测通过，可直接使用原 ZIP。")
         return 0
     stamp = {k: result[k] for k in ("source", "scope", "time", "host", "tools", "status", "sources", "network")}
     stamp.update(snapshot=key, materials=materials)
     profiles.validate_record(stamp, meta)
     reports.publish_execution(root, result)
-    save_json(_stamp(root, key, create=True), stamp)
+    profiles.qualify(root, key, stamp)
     print("全面测试通过，当前环境可以导出。")
     return 0
 
 
 def _qualified(root, key, meta):
     if key == "system":
-        raise ValueError("请先从本机准备完整环境，再运行全面测试")
+        raise ValueError("请先获取本机环境，再运行全面测试")
     profiles.check_environment(root, meta)
     if "validation" in meta:
-        raise ValueError("已导入的交付包可直接使用。发布新环境请先从本机准备并全面测试")
-    record = load(_stamp(root, key))
-    if not record or record.get("snapshot") != key:
+        raise ValueError("当前环境来自已导出的 ZIP，请直接使用原文件。要导出新环境，请先获取本机环境并通过全面测试")
+    selected = profiles.current(root)
+    record = selected.get("qualification")
+    if selected["active"] != key or not isinstance(record, dict) or record.get("snapshot") != key:
         raise ValueError("请先运行「全面测试」（test --full）")
     profiles.validate_record(record, meta)
     if reports._source(root, os.environ) != record["source"]:
@@ -106,7 +132,7 @@ def export(root, name):
     packages._name(name)
     print("正在复核完整环境，导出期间不会重新采集或下载材料", flush=True)
     if packages.check_snapshot(root, key) != record["materials"]:
-        raise ValueError("环境材料与全面测试记录不符，请重新准备并测试")
+        raise ValueError("环境材料与全面测试记录不符，请重新获取本机环境并测试")
     if reports._source(root, os.environ) != record["source"]:
         raise ValueError(reports.UNSTABLE_INPUTS)
     path = packages.publish_verified(root, key, name, record)
@@ -114,17 +140,32 @@ def export(root, name):
     return path
 
 
+def _choices(root):
+    # Show files the user can choose, never internal archives or deployments.
+    for folder in (directory(root, "resources"), directory(root, "resources", "exports")):
+        if folder.exists():
+            for path in sorted(folder.iterdir()):
+                if path.suffix.lower() != ".zip":
+                    continue
+                try:
+                    if validate(path, False):
+                        yield path.relative_to(root).as_posix()
+                except (ValueError, OSError):
+                    continue
+
+
 def status(root):
-    """Read only small manifests for the dashboard. Commands recheck the actual bytes."""
+    """A single selection. Recheck the actual bytes when they are used."""
     program = root / "dist" / ("cloud-drive.exe" if os.name == "nt" else "cloud-drive")
     state = dict(version=project_version(root), platform=profiles.target(), root=str(root), program=str(program),
-                 built=program.is_file(), active="", packages=[], canExport=False, reason="", warning="",
-                 report="", components=list(profiles.available_components()), exports=[])
+                 built=program.is_file(), active="", kind="none", name="", acquired="", files=[],
+                 canExport=False, reason="请先获取本机环境并通过全面测试", warning="", report="",
+                 components=list(profiles.available_components()))
     warnings = []
     try:
-        state["active"] = profiles.active(root)
-    except (ValueError, OSError) as exc:
-        warnings.append(str(exc))
+        state["files"] = list(_choices(root))
+    except (OSError, ValueError) as exc:
+        warnings.append(f"无法列出 ZIP，请填写文件路径 · {exc}")
     try:
         recent = reports.latest(root)
         if recent:
@@ -132,37 +173,22 @@ def status(root):
     except (ValueError, OSError, AttributeError) as exc:
         warnings.append(f"无法读取最近报告 · {exc}")
     try:
-        state["exports"] = [p.relative_to(root).as_posix() for p in sorted(
-            directory(root, "resources", "exports").glob("*.zip")) if p.is_file() and not p.is_symlink()]
-        items = packages.list_packs(root)
-        for key, meta in items.items():
-            item = dict(id=key, kind="invalid", target=meta.get("target", ""), size=0, error="", tested="", source="")
-            state["packages"].append(item)
+        selection = profiles.current(root)
+        key = state["active"] = selection["active"]
+        if key != "system":
+            meta = packages.inspect_pack(root, key)
+            profiles.check_environment(root, meta)
+            imported = "validation" in meta
+            state.update(kind="imported" if imported else "local", acquired=selection.get("acquired", ""),
+                         name=(selection.get("filename") or "已导入的环境包") if imported else "本机环境")
             try:
-                profiles.check_environment(root, meta)
-                item["size"] = (root / "resources/packages" / (key + ".zip")).stat().st_size
-                item["kind"] = "verified" if "validation" in meta else "prepared"
-                try:
-                    record = meta.get("validation") or load(_stamp(root, key))
-                    if record:
-                        profiles.validate_record(record, meta)
-                        item.update(tested=record["time"], source=record["source"]["code"])
-                except (ValueError, OSError):
-                    warnings.append(f"环境 {key[:12]} 的本机测试记录损坏，请重新全面测试")
-            except (OSError, ValueError) as exc:
-                item["error"] = str(exc)
-                if key == state["active"]:
-                    warnings.append(str(exc))
-        key = state["active"]
-        if key not in ("system", "") and key not in items:
-            warnings.append("当前环境已丢失，请重新导入或切换到本机环境")
-        try:
-            _qualified(root, key, items.get(key, {}))
-            state["canExport"] = True
-        except (ValueError, OSError) as exc:
-            state["reason"] = str(exc)
+                _qualified(root, key, meta)
+                state.update(canExport=True, reason="")
+            except (ValueError, OSError) as exc:
+                state["reason"] = str(exc)
     except (OSError, ValueError) as exc:
-        warnings.append(str(exc))
+        state.update(kind="invalid", reason="请重新获取本机环境或重新导入环境包")
+        warnings.append(f"{exc} · {state['reason']}")
     state["warning"] = " · ".join(warnings)
     return state
 
@@ -171,52 +197,25 @@ def run(root, args):
     op = args.operation
     if op == "list":
         state = status(root)
-        print("当前环境", state["active"], state["warning"])
-        for item in state["packages"]:
-            kind = {"prepared": "本机快照", "verified": "已导入", "invalid": "不可用"}[item["kind"]]
-            print(kind, item["id"], item["target"], item["error"])
+        print("当前环境 · " + (state["name"] or ("不可用" if state["kind"] == "invalid" else "尚未获取")))
+        if state["acquired"]:
+            print("获取时间", state["acquired"])
+        if state["warning"]:
+            print(state["warning"])
         print("可以导出" if state["canExport"] else state["reason"])
-        for path in state["exports"]:
-            print(path)
     elif op == "report":
         result = reports.latest(root, args.scope)
         print(json.dumps(result, indent=2, ensure_ascii=False) if result else "尚未执行预检、构建或测试")
     elif op == "import":
-        print("正在校验整包及全面测试记录", flush=True)
+        print("正在校验环境包、平台与全面测试记录", flush=True)
+        existing = _existing_archives(root)
         key = packages.import_pack(root, args.path, args.sha256,
                                    check=lambda data: profiles.check_environment(root, data, importing=True))
-        profiles.activate(root, key)
+        name = Path(args.path).name
+        _acquire(root, key, existing, name)
+        print(f"已导入 {name}，可以离线构建。原 ZIP 已保留，可直接使用。")
     elif op == "export":
         export(root, args.name)
-    elif args.action == "env":
-        if op == "show":
-            profile = profiles.read(root, args.name)
-            print(profiles.summary(profile))
-            for key in profiles.available_components():
-                print(f"  {key:<12} {profile['sources'][key]}")
-        else:
-            key = "system" if op == "reset" else profiles.read(root, args.name)["name"]
-            if key != "system":
-                packages.inspect_pack(root, key, verify=True)
-            profiles.activate(root, key)
     else:
-        key = profiles.identify(root, args.id)
-        if op in ("verify", "show"):
-            meta = packages.inspect_pack(root, key, verify=op == "verify")
-            if op == "show":
-                print(json.dumps(meta, indent=2, ensure_ascii=False))
-            else:
-                profiles.check_environment(root, meta)
-                print("完整环境归档校验通过", key)
-        elif not args.yes:
-            raise ValueError("请确认清理范围后加 --yes")
-        elif op == "purge":
-            packages.purge(root, key)
-            print("已清理展开副本，完整环境保留")
-        elif op == "remove":
-            if profiles.active(root) == key:
-                raise ValueError("不能移除当前环境，请先切换到其他环境或使用 env reset")
-            packages.remove(root, key)
-            _revoke(root, key)
-            print("已移除环境和展开副本，保留已导出的文件")
+        raise ValueError("未知的环境操作")
     return 0

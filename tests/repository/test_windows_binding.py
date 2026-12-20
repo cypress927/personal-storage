@@ -171,7 +171,7 @@ class WindowsBindingTests(unittest.TestCase):
         path.parent.mkdir()
         for bad in (False, "", "msvc", "off"):
             path.write_text(json.dumps({"active": bad}), encoding="utf-8")
-            with self.assertRaisesRegex(ValueError, "env reset"):
+            with self.assertRaisesRegex(ValueError, "重新获取"):
                 profiles.read(self.root)
-            repo.run_action(repo.parse(["env", "reset"]))
+            profiles.activate(self.root, "system")
             self.assertEqual(profiles.active(self.root), "system")

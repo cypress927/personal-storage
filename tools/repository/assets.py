@@ -70,13 +70,13 @@ def local_source(root, env, part):
 
 def collect(root, env, args, part, dest, source=None):
     if part == "fixtures":
-        raise ValueError("测试样本需要先准备或导入完整环境")
+        raise ValueError("测试样本需要先获取本机环境或导入环境包")
     source = source or local_source(root, env, part)
     if source:
         copy_files(root, source, directory(dest, folder(part), create=True), part)
     else:
         if args.offline:
-            raise ValueError(f"本地缺少或未通过校验的 {part}，请允许联网后重新准备")
+            raise ValueError(f"本地缺少或未通过校验的 {part}，请允许联网后重新获取本机环境")
         cmd = ([sys.executable, "-B", "tools/models.py", "install", part, "--directory", str(dest)]
                if part in MODELS else helper_command(dest, part))
         if subprocess.run(cmd, cwd=root, env=env).returncode:
@@ -104,11 +104,11 @@ def stage(root, env, args, parts, base, *, problems=None):
 def _stage_part(root, env, args, paths, part, base):
     if part not in paths:
         if part == "fixtures":
-            raise ValueError("请先用 env prepare 准备完整环境，或用 pack import 导入已验证的环境")
+            raise ValueError("请先用 env prepare 获取本机环境，或用 pack import 导入已验证的环境")
         if getattr(args, "real", None) or getattr(args, "only", None):
             source = local_source(root, env, part)
             if not source:
-                raise ValueError(f"本机缺少 {part}，请先用 env prepare 准备材料或导入完整环境")
+                raise ValueError(f"本机缺少 {part}，请先用 env prepare 获取本机环境或导入环境包")
             collect(root, env, args, part, base, source)
         else:
             collect(root, env, args, part, base)

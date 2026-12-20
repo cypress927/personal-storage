@@ -76,6 +76,8 @@ class WorkflowTests(unittest.TestCase):
         original = self.root / "resources/packages" / (key + ".zip")
         self.assertFalse((self.root / "resources/exports").exists())
         for args in (["env", "save", "mix", "--set", "rust=system"],
+                     ["env", "use", key], ["env", "reset"], ["clean-cache"],
+                     ["pack", "purge", key, "--yes"], ["pack", "remove", key, "--yes"],
                      ["pack", "export", "partial", "--components", "cargo"],
                      ["pack", "export", "partial", "--online"], ["test", "--full", "--filter", "upload"],
                      ["test", "--full", "--profile", "system"]):
@@ -94,23 +96,58 @@ class WorkflowTests(unittest.TestCase):
             for name in source.namelist():
                 self.assertEqual(source.read(name), archive.read(name))
             self.assertNotIn(str(self.root), archive.read("validation.json").decode())
-        self.cli("env", "reset")
         self.cli("pack", "import", str(dest), "--sha256", "0" * 64, success=False)
-        self.assertEqual(profiles.active(self.root), "system")
-        for _ in range(2):
+        self.assertEqual(profiles.active(self.root), key)
+        self.assertTrue(delivery.status(self.root)["canExport"])
+        for attempt in range(2):
             self.cli("pack", "import", str(dest), "--sha256", checksum)
             selected = profiles.read(self.root)
             self.assertEqual(set(selected["sources"].values()), {checksum})
             self.assertEqual(selected["network"], "offline")
-            self.assertFalse(delivery.status(self.root)["canExport"])
-        self.cli("pack", "remove", checksum, "--yes", success=False)
+            state = delivery.status(self.root)
+            self.assertEqual((state["kind"], state["name"]), ("imported", "distribution.zip"))
+            self.assertEqual(state["files"], ["resources/exports/distribution.zip"])
+            self.assertFalse(state["canExport"])
+            self.assertFalse(original.exists())
+            self.assertFalse(packages.deployment(self.root, checksum).exists())
+            file = packages.deploy(self.root, checksum, "rust") / "input"
+            self.assertEqual(file.read_bytes(), b"rust1")
+            if attempt == 0:
+                file.write_bytes(b"corrupt")
         self.cli("pack", "export", "repack", success=False)
         self.assertEqual(self.full(), 0)
         self.assertFalse(delivery.status(self.root)["canExport"])
-        self.cli("env", "use", key[:12])
-        self.cli("pack", "remove", checksum, "--yes")
-        self.assertTrue(dest.exists())
-        self.assertTrue(delivery.status(self.root)["canExport"])
+        self.cli("pack", "export", "repack", success=False)
+        self.prepare()
+        self.assertEqual(delivery.status(self.root)["kind"], "local")
+        self.assertFalse(delivery.status(self.root)["canExport"])
+        self.assertNotIn(checksum, packages.list_packs(self.root))
+        self.assertEqual(hashlib.sha256(dest.read_bytes()).hexdigest(), checksum)
+
+    def test_reacquisition_preserves_legacy_zip_and_requires_fresh_full_test(self):
+        key = self.prepare()
+        profiles.activate(self.root, key)  # No ownership record from an earlier version.
+        self.assertEqual(self.full(), 0)
+        self.assertEqual(self.prepare(), key)
+        self.assertFalse(delivery.status(self.root)["canExport"])
+        self.prepare("new")
+        self.assertIn(key, packages.list_packs(self.root))
+
+    def test_failed_activation_preserves_selection_and_pass_without_orphan_archives(self):
+        key = self.prepare()
+        self.full()
+        previous = profiles.current(self.root)
+        for revision in ("1", "2"):
+            with patch.object(profiles, "activate", side_effect=PermissionError("busy")):
+                with self.assertRaisesRegex(PermissionError, "busy"):
+                    self.prepare(revision)
+            self.assertEqual(profiles.current(self.root), previous)
+            self.assertTrue(delivery.status(self.root)["canExport"])
+            self.assertEqual(list(packages.list_packs(self.root)), [key])
+        self.prepare("2")
+        self.assertFalse(delivery.status(self.root)["canExport"])
+        final = self.prepare("3")
+        self.assertEqual(list(packages.list_packs(self.root)), [final])
 
     def test_only_successful_full_test_qualifies_exact_source_and_environment(self):
         key = self.prepare()
@@ -118,7 +155,7 @@ class WorkflowTests(unittest.TestCase):
         another = self.prepare("2")
         self.assertNotEqual(key, another)
         self.assertFalse(delivery.status(self.root)["canExport"])
-        profiles.activate(self.root, key)
+        self.assertEqual(self.full(), 0)
         for extra in ([], ["--all"], ["--ui"], ["--real", "all"]):
             args = repo.parse(["test", *extra])
             with patch.object(reports, "host_info", return_value={}):
@@ -158,16 +195,18 @@ class WorkflowTests(unittest.TestCase):
         self.full()
         file = packages.deployment(self.root, key) / "rust/input"
         file.write_bytes(b"corrupt")
-        with self.assertRaisesRegex(ValueError, "purge"):
+        with self.assertRaisesRegex(ValueError, "rust.*input.*重新获取"):
             delivery.export(self.root, "release")
-        self.cli("pack", "purge", key, "--yes")
+        self.assertEqual(self.prepare(), key)
         self.assertFalse(file.exists())
+        self.assertFalse(delivery.status(self.root)["canExport"])
+        self.full()
         original = delivery.export(self.root, "release")
         with self.assertRaisesRegex(ValueError, "展开文件"):
             self.full(change=lambda: file.write_bytes(b"broken"))
         self.assertEqual(reports.latest(self.root, profiles.FULL)["status"], 1)
         self.assertFalse(delivery.status(self.root)["canExport"])
-        self.cli("pack", "purge", key, "--yes")
+        self.assertEqual(self.prepare(), key)
         self.full()
         with self.assertRaisesRegex(ValueError, "同名"):
             delivery.export(self.root, "release")
@@ -177,12 +216,14 @@ class WorkflowTests(unittest.TestCase):
             delivery.export(self.root, "changed")
         self.assertIn("Cargo.lock", self.cli("pack", "import", str(original), success=False))
         self.assertEqual(profiles.active(self.root), key)
-        self.cli("env", "reset")
+        self.prepare()
+        self.assertEqual(delivery.status(self.root)["kind"], "local")
 
     def test_mismatched_platform_missing_component_and_swapped_evidence(self):
         key = self.prepare()
         self.full()
         first = delivery.export(self.root, "first")
+        metadata = packages.inspect_pack(self.root, key)
         self.prepare("other")
         self.full()
         other = delivery.export(self.root, "other")
@@ -191,7 +232,6 @@ class WorkflowTests(unittest.TestCase):
             for name in source.namelist():
                 out.writestr(name, (second if name == "validation.json" else source).read(name))
         self.assertIn("材料不一致", self.cli("pack", "import", str(bad), success=False))
-        metadata = packages.inspect_pack(self.root, key)
         with self.assertRaisesRegex(ValueError, "平台"):
             profiles.check_environment(self.root, dict(metadata, target="other"))
         del metadata["components"]["speech"]
@@ -208,5 +248,6 @@ class WorkflowTests(unittest.TestCase):
         self.assertFalse(list((self.root / ".work/tmp").iterdir()))
         (self.root / ".local/settings.json").write_bytes(b"{")
         self.assertTrue(delivery.status(self.root)["warning"])
-        self.cli("env", "reset")
-        self.assertEqual(profiles.active(self.root), "system")
+        self.assertEqual(delivery.status(self.root)["kind"], "invalid")
+        self.prepare()
+        self.assertEqual(delivery.status(self.root)["kind"], "local")

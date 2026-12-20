@@ -1,7 +1,5 @@
 """Only temporary profiles, packages and publication targets."""
-from contextlib import redirect_stdout
 from pathlib import Path
-import io
 import os
 import shutil
 import subprocess
@@ -11,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 import repo
-from tools.repository import delivery, environment, profiles, packages
+from tools.repository import environment, profiles, packages
 
 
 class EnvironmentTests(unittest.TestCase):
@@ -31,14 +29,10 @@ class EnvironmentTests(unittest.TestCase):
         }, "demo")
         return packages.import_pack(self.root, archive)
 
-    def action(self, *args):
-        with redirect_stdout(io.StringIO()):
-            return delivery.run(self.root, repo.parse(["env", *args]))
-
     def test_partial_package_cannot_be_activated(self):
         key = self.pack()
         with self.assertRaisesRegex(ValueError, "完整环境"):
-            self.action("use", key)
+            profiles.read(self.root, key)
         self.assertEqual(profiles.active(self.root), "system")
 
     @patch("platform.system", return_value="Darwin")
@@ -62,13 +56,13 @@ class EnvironmentTests(unittest.TestCase):
         self.assertFalse(list((self.root / ".work").iterdir()))
 
     def test_invalid_override_never_changes_active_choice(self):
-        self.action("reset")
+        profiles.activate(self.root, "system")
         for value in ("rust=1234", "oops=off", "cargo=../local", "../../path"):
             with self.assertRaises(ValueError):
-                self.action("use", value)
+                profiles.read(self.root, value)
             self.assertEqual(profiles.active(self.root), "system")
         (self.root / ".local/settings.json").write_bytes(b"{")
-        self.action("reset")
+        profiles.activate(self.root, "system")
         self.assertEqual(profiles.read(self.root)["name"], "system")
 
     def test_symlink_cannot_redirect_settings(self):
@@ -79,7 +73,7 @@ class EnvironmentTests(unittest.TestCase):
         except OSError:
             self.skipTest("需要创建符号链接的权限")
         with self.assertRaises(ValueError):
-            self.action("reset")
+            profiles.activate(self.root, "system")
         self.assertFalse(list(outside.iterdir()))
 
     def test_preflight_failure_preserves_previous_release(self):

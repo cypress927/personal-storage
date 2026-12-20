@@ -19,7 +19,6 @@ class CommandTests(unittest.TestCase):
     def test_browser_maps_to_cli(self):
         for action, values, command in (
             ("build", {}, ["build"]),
-            ("debug", {}, ["build", "--debug"]),
             ("prepare", {}, ["env", "prepare"]),
             ("prepare", {"offline": True}, ["env", "prepare", "--offline"]),
             ("full", {}, ["test", "--full"]),
@@ -37,20 +36,16 @@ class CommandTests(unittest.TestCase):
             ("import", {"path": '"C:\\my files\\环境.zip"', "sha256": KEY},
              ["pack", "import", "--sha256", KEY, "--", "C:\\my files\\环境.zip"]),
             ("import", {"path": "--help.zip"}, ["pack", "import", "--", "--help.zip"]),
-            ("use", {"key": "system"}, ["env", "use", "system"]),
-            ("use", {"key": KEY}, ["env", "use", KEY]),
-            ("verify", {"key": KEY}, ["pack", "verify", KEY]),
-            ("purge", {"key": KEY, "confirmed": True}, ["pack", "purge", KEY, "--yes"]),
-            ("remove", {"key": KEY, "confirmed": True}, ["pack", "remove", KEY, "--yes"]),
             ("clean", {"confirmed": True}, ["clean"]),
-            ("clean-cache", {"confirmed": True}, ["clean-cache"]),
-            ("git-status", {}, ["git", "status"]),
         ):
             with self.subTest(action=action):
                 self.assertEqual(gui_server.command(action, values), command)
 
     def test_reject_unknown_operations_and_unsafe_parameters(self):
         for action, values in (
+            ("purge", {"key": KEY, "confirmed": True}), ("remove", {"key": KEY, "confirmed": True}),
+            ("use", {"key": "system"}), ("verify", {"key": KEY}), ("git-status", {}),
+            ("clean-cache", {"confirmed": True}), ("doctor", {}), ("debug", {}),
             ("shell", {}), ("build", {"args": ["--help"]}), ("prepare", {"offline": "true"}),
             ("test", {"suite": "rust", "filter": "--ignored"}), ("test", {"suite": "all", "filter": "abc"}),
             ("test", {"suite": "only", "modules": ["docs", "--full"]}),
@@ -238,7 +233,7 @@ else:
         self.request("/api/run", [], 400)
         self.request("/api/run", {"id": "1", "action": "shell"}, 400)
         self.request("/api/run", {"id": "1", "action": "build", "active": "system"}, 409)
-        self.request("/api/run", {"id": "1", "action": "remove", "key": KEY, "confirmed": True}, 409)
+        self.request("/api/run", {"id": "1", "action": "remove", "key": KEY, "confirmed": True}, 400)
         self.assertFalse((self.root / "calls").exists())
 
     def test_test_events_and_stop_are_bound_to_current_task(self):
@@ -269,11 +264,11 @@ else:
         self.status.return_value = {"active": "system"}
         self.request("/api/refresh", {})
         self.request("/api/run", dict(run, id="two"), 409)
-        self.request("/api/run", {"id": "three", "action": "doctor"})
+        self.request("/api/run", {"id": "three", "action": "prepare"})
         self.request("/api/run", stop, 409)
         self.request("/api/run", dict(stop, id="three"), 409)
         self.assertNotIn("modules", self.wait_for_job())
-        self.assertEqual((self.root / "calls").read_text().splitlines(), ["test --only docs repo", "doctor"])
+        self.assertEqual((self.root / "calls").read_text().splitlines(), ["test --only docs repo", "env prepare"])
 
     def test_interrupted_cli_leaves_no_modules_running(self):
         (self.root / "interrupt").touch()
@@ -311,8 +306,8 @@ else:
         self.request("/api/run", start)
         self.assertEqual(self.wait_for_job(False)["status"], "running")
         self.assertIn("已开始", self.request("/api/run", start)["job"]["log"])
-        self.request("/api/run", {"id": "1", "action": "doctor"}, 409)
-        self.request("/api/run", {"id": "2", "action": "doctor"}, 409)
+        self.request("/api/run", {"id": "1", "action": "prepare"}, 409)
+        self.request("/api/run", {"id": "2", "action": "prepare"}, 409)
         self.request("/api/run", {"id": "3", "action": "exit"}, 409)
         self.request("/api/refresh", {}, 409)
         self.assertEqual(self.status.call_count, 2)
@@ -322,7 +317,7 @@ else:
         self.assertEqual(result["code"], 0)
         self.assertIn("完成", result["log"])
         self.assertEqual(self.request("/api/run", start)["job"], result)
-        self.request("/api/run", {"id": "2", "action": "doctor"})
+        self.request("/api/run", {"id": "2", "action": "prepare"})
         failed = self.wait_for_job()
         self.assertEqual(failed["status"], "failed")
         self.assertEqual(failed["code"], 3)
@@ -330,7 +325,7 @@ else:
         self.assertLess(len(failed["log"]), 70000)
         self.assertEqual(self.status.call_count, 4)
         self.request("/api/run", start, 409)
-        self.assertEqual((self.root / "calls").read_text().splitlines(), ["build", "doctor"])
+        self.assertEqual((self.root / "calls").read_text().splitlines(), ["build", "env prepare"])
         self.assertEqual(self.request("/api/run", {"id": "3", "action": "exit"}), {"ok": True})
         self.thread.join(2)
         self.assertFalse(self.thread.is_alive())

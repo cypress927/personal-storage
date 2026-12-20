@@ -1,5 +1,5 @@
 """Select a whole environment. Only deploy the parts needed by the operation."""
-from datetime import datetime
+from datetime import datetime, timezone
 import platform
 import re
 
@@ -82,35 +82,54 @@ def check_environment(root, meta, *, importing=False):
     check_lock(root / "Cargo.lock", parts["cargo"])
     revision = parts["playwright"].get("revision")
     if not revision or revision != parts["browser"].get("revision"):
-        raise ValueError("Playwright 和 Chromium 版本不匹配，请重新准备环境")
+        raise ValueError("Playwright 和 Chromium 版本不匹配，请重新获取本机环境或更换环境包")
     if "validation" in meta:
         validate_record(meta["validation"], meta)
     elif importing:
-        raise ValueError("这是开发者准备的快照，缺少全面测试记录，请导入正式导出的完整环境")
+        raise ValueError("缺少全面测试记录，请导入通过全面测试后导出的环境 ZIP")
 
 
 def system():
     return {"name": "system", "network": "allow", "sources": dict.fromkeys(COMPONENTS, "system")}
 
 
-def active(root):
+def current(root):
     path = directory(root, ".local") / "settings.json"
-    name = load(path, {"active": "system"}).get("active")
-    if name != "system" and (not isinstance(name, str) or not re.fullmatch("[0-9a-f]{64}", name)):
-        raise ValueError("当前环境设置已失效，请用 env reset 恢复本机环境或重新导入整包")
-    return name
+    selected = load(path, {"active": "system"})
+    name = selected.get("active")
+    if name != "system" and (not isinstance(name, str) or not packages.SHA.fullmatch(name)):
+        raise ValueError("当前环境设置已失效，请重新获取本机环境或重新导入环境包")
+    return selected
 
 
-def activate(root, key):
-    save_json(directory(root, ".local", create=True) / "settings.json", {"active": key})
-    print("已切换到本机环境" if key == "system" else f"已启用完整环境 {key} · 离线使用")
+def active(root):
+    return current(root)["active"]
+
+
+def activate(root, key, *, filename="", managed=False):
+    save_json(directory(root, ".local", create=True) / "settings.json",
+              dict(active=key, filename=filename, acquired=datetime.now(timezone.utc).isoformat(), managed=managed))
+
+
+def qualify(root, key, record):
+    """A pass belongs to one acquisition, even if another has identical bytes."""
+    selected = current(root)
+    if selected["active"] != key:
+        raise ValueError("环境已变化，请重新运行全面测试")
+    if record is None:
+        if "qualification" not in selected:
+            return
+        del selected["qualification"]
+    else:
+        selected["qualification"] = record
+    save_json(directory(root, ".local") / "settings.json", selected)
 
 
 def read(root, name=None):
     name = active(root) if name is None else name
     if name == "system":
         return system()
-    key = name if re.fullmatch("[0-9a-f]{64}", name) else identify(root, name)
+    key = packages._identifier(name)
     check_environment(root, packages.inspect_pack(root, key))
     return {"name": key, "network": "offline", "sources": dict.fromkeys(COMPONENTS, key)}
 
@@ -118,15 +137,6 @@ def read(root, name=None):
 def summary(profile):
     label = "本机" if profile["name"] == "system" else "完整环境 " + profile["name"][:12]
     return label + (" · 仅用本地资源" if profile["network"] == "offline" else " · 可联网获取依赖")
-
-
-def identify(root, prefix):
-    if not re.fullmatch("[0-9a-f]{8,64}", prefix):
-        raise ValueError("请输入资源包 SHA-256 或至少 8 位的唯一前缀")
-    matches = [key for key in packages.list_packs(root) if key.startswith(prefix)]
-    if len(matches) != 1:
-        raise ValueError(f"找不到唯一资源包 {prefix}，请用 pack list 核对或重新导入")
-    return matches[0]
 
 
 def resolve(root, sources, components, *, problems=None):

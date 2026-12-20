@@ -120,10 +120,10 @@ class InstalledSdkTests(unittest.TestCase):
             dll.unlink()
             with self.assertRaisesRegex(ValueError, "rcdll.dll"):
                 sdk.verify_package(deployed, info)
-            with self.assertRaisesRegex(ValueError, "windows-sdk.*pack purge"):
+            with self.assertRaisesRegex(ValueError, "windows-sdk.*重新获取"):
                 packages.deploy(receiver, key, "windows-sdk")
             self.assertFalse(dll.exists())
-            packages.purge(receiver, key)
+            packages.refresh_deployment(receiver, key)
             packages.deploy(receiver, key, "windows-sdk")
             self.assertEqual(dll.read_bytes(), PE)
             sdk.verify_package(deployed, info)

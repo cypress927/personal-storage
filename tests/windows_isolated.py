@@ -324,7 +324,7 @@ def main():
         missing = [key for key in required if (key != "msvc" or portable)
                    and selected["sources"][key] in ("off", "system")]
         if missing:
-            parser.error("请先为这些组件选择资源包并切换方案 · " + "、".join(missing))
+            parser.error("请先获取本机环境或导入环境包，缺少组件 · " + "、".join(missing))
         status = verify(args, selected, portable, run, summary)
     finally:
         with repo.repository_lock():
@@ -367,7 +367,8 @@ def verify(args, selected, portable, run, summary):
         check_control(check, controls)
         summary["controls"] = len(controls)
         print(f"跟踪对照通过 · {len(controls)} 个文件 · 仅审计读取，不拦截文件访问或网络", flush=True)
-        cmd = ["repo.py", args.action, "--profile", selected["name"]]
+        env["CLOUD_DRIVE_EXPECTED_ENVIRONMENT"] = selected["name"]
+        cmd = ["repo.py", args.action]
         if args.action != "doctor":
             cmd.append("--offline")
         if args.ui:

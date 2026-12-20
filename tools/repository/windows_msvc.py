@@ -183,7 +183,7 @@ def _plan(vc, discover):
     """Decide what may leave this machine before writing the first file."""
     if vc.name != REVIEWED_VERSION:
         raise ValueError(f"MSVC 版本目录 {vc.name} 尚未验证采集清单，仅支持 {REVIEWED_VERSION}。"
-                         "可用 build --profile system 在本机构建，或用 --profile 环境ID 选择已验证的包")
+                         "请核对本机开发工具或导入已通过全面测试的环境包")
     target = Path(*ROOT, vc.name)
     files = {item: target / item.relative_to(vc) for item in _check(vc)}
     for subtree in SUBTREES:

@@ -28,6 +28,7 @@ async function testModules(page) {
     await route.fulfill({json: {state, job}});
   });
   await page.reload();
+  await find("#partial > summary").click();
   await find("#test-picker").waitFor();
   const submit = find("#test-form [type=submit]");
   assert(await submit.isDisabled());
@@ -114,12 +115,19 @@ async function exercise(page) {
   page.setDefaultTimeout(8000);
   await page.goto(process.env.REPO_GUI_URL);
   await wait("#workspace");
-  await nav("developer");
+  assert.deepEqual(await locate("nav button").allTextContents(), ["获取环境", "全面测试", "构建项目", "导出环境"]);
+  assert.equal(await locate("[data-action=remove], [data-action=use], [data-action=purge]").count(), 0);
+  assert(await locate("[data-action=prepare]").isVisible());
+  assert(await locate("[data-action=build]").isDisabled());
+  await nav("test");
+  assert(await locate("#test-jobs").isVisible());
+  assert(await locate("#test-picker").isHidden());
   assert(await locate("[data-action=full]").isDisabled());
   assert(await locate("#export-form button").isDisabled());
 
   await testModules(page);
   // Run a small module through the real scheduler in the throwaway checkout.
+  await click("#partial > summary");
   await click("#test-groups details:first-child summary");
   await locate('#test-groups input[value="repo"]').check();
   await click("#test-form [type=submit]");
@@ -135,28 +143,80 @@ async function exercise(page) {
   await locate("#test-form select").selectOption("rust");
   assert.equal(await locate("#filter").inputValue(), "upload::");
 
-  // UI permission transitions only. The server tests make the trust decision independently.
-  const snapshot = "**/api/refresh";
-  let kind = "prepared", canExport = true;
-  await page.route(snapshot, async route => {
-    const response = await route.fetch();
-    const json = await response.json();
-    const item = {id: "a".repeat(64), kind, size: 200, target: json.state.platform};
-    Object.assign(json.state, {packages: [item], active: item.id, canExport});
-    await route.fulfill({response, json});
+  // UI transitions only. Server tests check the actual eligibility of each operation.
+  const fixture = "**/api/{state,refresh,run}";
+  const calls = [];
+  let mock;
+  await page.route(fixture, async route => {
+    mock ||= (await (await route.fetch()).json()).state;
+    if (route.request().url().endsWith("/run")) calls.push(route.request().postDataJSON());
+    await route.fulfill({json: {state: mock, job: null}});
   });
-  await click("#refresh");
-  await wait("#export-form button:enabled");
-  kind = "verified";
-  canExport = false;
-  await click("#refresh");
+  const refresh = async () => {
+    await click("#refresh");
+    await wait("#refresh:enabled");
+  };
+  await refresh();
+  Object.assign(mock, {active: "a".repeat(64), kind: "local", name: "本机环境", acquired: "2026-12-20T00:00:00Z",
+                       canExport: false, reason: "需要通过全面测试"});
+  await refresh();
+  await nav("export");
+  assert(await locate("#export-form").isHidden());
+  await click("#before-export [data-page=test]");
+  await locate("#test-jobs").selectOption("4");
+  await click("[data-action=full]");
   await wait("#refresh:enabled");
-  assert(await locate("#export-form button").isDisabled());
+  assert.equal(calls[0].action, "full");
+  assert.equal(calls[0].jobs, 4);
+  mock.canExport = true;
+  await refresh();
+  await nav("export");
+  assert.equal(await locate("#name").inputValue(), "cloud-drive-" + mock.version + "-" + mock.platform);
+  await locate("#name").fill("environment.zip");
+  await click("#export-form button");
+  await wait("#refresh:enabled");
+  assert.equal(calls[1].name, "environment");
+  assert.equal(calls[1].action, "export");
+
+  Object.assign(mock, {kind: "imported", name: "offline.zip", canExport: false});
+  await refresh();
+  assert(await locate("#export-form").isHidden());
+  assert.match(await locate("#reason").innerText(), /不能再次导出/);
   assert(await locate("[data-action=full]").isEnabled(), "交付包可以复测");
-  assert(await locate("[data-action=remove]").last().isDisabled(), "使用中的环境不能删除");
-  await page.unroute(snapshot);
-  await nav("environments");
+  // A fresh tab with a usable environment starts on Build and exposes reacquisition.
+  await page.evaluate(() => history.replaceState(null, ""));
+  await page.reload();
+  await wait("[data-action=build]:enabled");
+  assert.match(await locate("#environment-name").innerText(), /offline.zip/);
+  await click("[data-action=build]");
+  await wait("#refresh:enabled");
+  assert.equal(calls[2].action, "build");
+  assert.equal(calls[2].active, mock.active);
+  await click("#current [data-page=acquire]");
+  assert.equal(await locate("[data-action=prepare]").innerText(), "重新获取本机环境");
+  assert.equal(await locate("#import-form button").innerText(), "导入环境包");
+  assert.match(await locate("#import-info").innerText(), /重新导入同一 ZIP/);
+  await locate("#offline").check();
+  await click("[data-action=prepare]");
+  await wait("#refresh:enabled");
+  assert.equal(calls[3].action, "prepare");
+  assert.equal(calls[3].offline, true);
   const path = locate("#archive");
+  await path.fill("C:/external/source.zip");
+  mock.files.push("resources/other.zip");
+  await refresh();
+  assert.equal(await path.inputValue(), "C:/external/source.zip");
+  await click("#import-form button");
+  await wait("#refresh:enabled");
+  assert.equal(calls[4].action, "import");
+  assert.equal(calls[4].path, "C:/external/source.zip");
+  mock.kind = "invalid";
+  await refresh();
+  assert(await locate("[data-action=full]").isDisabled());
+  assert(await locate("[data-action=build]").isDisabled());
+  assert(await locate("[data-action=prepare]").isEnabled());
+  await page.unroute(fixture);
+  await refresh();
   await path.fill("not-a-zip");
   await click("#import-form button[type=submit]");
   await wait("#problem");
@@ -171,7 +231,7 @@ async function exercise(page) {
     const response = await route.fetch();
     await route.fulfill({response, body: "{"});
   });
-  await locate("#exports").selectOption({index: 1});
+  await locate("#files").selectOption({index: 1});
   const submit = locate("#import-form button[type=submit]");
   await submit.evaluate(button => {button.click(); button.click();});
   await locate("#retry", {hasText: "重试同一请求"}).waitFor();
@@ -192,7 +252,7 @@ async function exercise(page) {
 
   for (const [width, height] of [[1280, 720], [820, 380], [512, 280], [320, 220]]) {
     await page.setViewportSize({width, height});
-    for (const section of ["build", "environments", "developer", "git", "cleanup"]) {
+    for (const section of ["acquire", "test", "export", "build"]) {
       await nav(section);
       await page.evaluate(() => document.querySelectorAll("details").forEach(el => el.open = true));
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
@@ -205,7 +265,7 @@ async function exercise(page) {
     await page.keyboard.press("Escape");
     assert(await locate("dialog").isHidden());
   }
-  await click("[data-action=clean-cache]");
+  await click("[data-action=clean]");
   await click("#confirm");
   await wait("#result.positive");
   await click("#refresh");

@@ -22,14 +22,10 @@ ASSETS = {
     "/tests.js": ("tests.js", "text/javascript"),
     "/app.css": ("app.css", "text/css"),
 }
-COMMANDS = {
-    "build": ["build"], "debug": ["build", "--debug"], "doctor": ["doctor"],
-    "full": ["test", "--full"], "clean": ["clean"], "clean-cache": ["clean-cache"],
-    "git-status": ["git", "status"], "git-log": ["git", "log"], "git-branches": ["git", "branches"],
-}
+COMMANDS = {"build": ["build"], "full": ["test", "--full"], "clean": ["clean"]}
 SUITES = {"rust": ["test"], "all": ["test", "--all"], "ui": ["test", "--ui"], "check": ["check"],
           "only": ["test", "--only"]}
-BOUND_TO_ENVIRONMENT = {"build", "debug", "doctor", "test", "full", "export"}
+BOUND_TO_ENVIRONMENT = {"build", "test", "full", "export"}
 LOG_LIMIT = 64 * 1024
 MODULE_LOG_LIMIT = 16 * 1024
 
@@ -43,7 +39,7 @@ def command(action, values):
     if not isinstance(action, str):
         raise ValueError("缺少操作名称")
     fields = values.copy()
-    if action in ("clean", "clean-cache", "purge", "remove"):
+    if action == "clean":
         if fields.pop("confirmed", None) is not True:
             raise ValueError("请先确认清理范围")
     if action in COMMANDS:
@@ -68,7 +64,7 @@ def command(action, values):
     elif action == "prepare":
         offline = fields.pop("offline", False)
         if not isinstance(offline, bool):
-            raise ValueError("请指定是否离线准备环境")
+            raise ValueError("请指定是否仅使用本地资源")
         args = ["env", "prepare"] + (["--offline"] if offline else [])
     elif action == "export":
         args = ["pack", "export", packages._name(fields.pop("name", None))]
@@ -88,13 +84,6 @@ def command(action, values):
         if sha:
             args.extend(["--sha256", packages._identifier(sha.lower())])
         args.extend(["--", path])
-    elif action == "use":
-        key = fields.pop("key", None)
-        args = ["env", "use", "system" if key == "system" else packages._identifier(key)]
-    elif action in ("verify", "purge", "remove"):
-        args = ["pack", action, packages._identifier(fields.pop("key", None))]
-        if action != "verify":
-            args.append("--yes")
     elif action == "exit":
         args = []
     else:
@@ -172,8 +161,10 @@ class Session:
             if action == "exit":
                 self.closing = True
                 return {"ok": True}
-            if action == "remove" and body["key"] == self.state["active"]:
-                raise RequestError(409, "请先切换到其他环境，再删除此环境")
+            if action in ("build", "full") and self.state.get("kind") in ("none", "invalid"):
+                raise RequestError(409, "请先获取本机环境或导入环境包")
+            if action == "export" and not self.state.get("canExport"):
+                raise RequestError(409, self.state.get("reason") or "当前环境无法导出")
             self.seen.add(request_id)
             self.args = args
             self.job = {"id": request_id, "action": action, "status": "running", "code": None, "log": ""}

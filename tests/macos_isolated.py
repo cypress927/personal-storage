@@ -66,7 +66,7 @@ def main():
         flags = ["--all"]
     missing = [part for part in required if selected["sources"][part] in ("off", "system")]
     if missing:
-        parser.error("请先为这些组件选择资源包并切换方案 · " + "、".join(missing))
+        parser.error("请先获取本机环境或导入环境包，缺少组件 · " + "、".join(missing))
     if args.action != "doctor":
         flags.append("--offline")
     work = directory(ROOT, ".work", "tmp", create=True)
@@ -82,7 +82,8 @@ def main():
         if result.returncode:
             raise SystemExit("无法验证隔离，请检查 macOS 权限并使用独立于 CLT 和 Xcode 的 Python")
         print("执行 repo.py", args.action, *flags, "· 仅允许本机 IP 回环", flush=True)
-        return subprocess.run([*cmd, "repo.py", args.action, *flags, "--profile", selected["name"]],
+        env["CLOUD_DRIVE_EXPECTED_ENVIRONMENT"] = selected["name"]
+        return subprocess.run([*cmd, "repo.py", args.action, *flags],
                               cwd=ROOT, env=env).returncode
 
 

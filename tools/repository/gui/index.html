@@ -14,8 +14,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" class="symbols" aria-hidden="true">
   <symbol id="box" viewBox="0 0 24 24"><path d="m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5M12 12v10M7.5 4.5l9 5"/></symbol>
   <symbol id="layers" viewBox="0 0 24 24"><path d="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5"/></symbol>
-  <symbol id="code" viewBox="0 0 24 24"><path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/></symbol>
-  <symbol id="branch" viewBox="0 0 24 24"><circle cx="6" cy="18" r="3"/><circle cx="18" cy="6" r="3"/><path d="M6 3v12c0-6 12 0 12-6"/></symbol>
   <symbol id="bin" viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15m-9 4v7m4-7v7"/></symbol>
   <symbol id="power" viewBox="0 0 24 24"><path d="M12 2v10M7 5a9 9 0 1 0 10 0"/></symbol>
   <symbol id="rotate" viewBox="0 0 24 24"><path d="M20 4v6h-6M4 20v-6h6M4 10a8.2 8.2 0 0 1 16 0M4 14a8.2 8.2 0 0 0 16 0"/></symbol>
@@ -58,11 +56,10 @@
 <div id="workspace" hidden>
   <aside>
     <nav aria-label="仓库工具">
-      <button data-page="build" aria-current="page"><svg class="icon" aria-hidden="true"><use href="#box"/></svg>构建项目</button>
-      <button data-page="environments"><svg class="icon" aria-hidden="true"><use href="#layers"/></svg>环境管理</button>
-      <button data-page="developer"><svg class="icon" aria-hidden="true"><use href="#code"/></svg>开发者工具</button>
-      <button data-page="git"><svg class="icon" aria-hidden="true"><use href="#branch"/></svg>Git 信息</button>
-      <button data-page="cleanup"><svg class="icon" aria-hidden="true"><use href="#bin"/></svg>清理</button>
+      <button data-page="acquire"><svg class="icon" aria-hidden="true"><use href="#layers"/></svg>获取环境</button>
+      <button data-page="test"><svg class="icon" aria-hidden="true"><use href="#shield"/></svg>全面测试</button>
+      <button data-page="build"><svg class="icon" aria-hidden="true"><use href="#box"/></svg>构建项目</button>
+      <button data-page="export"><svg class="icon" aria-hidden="true"><use href="#export"/></svg>导出环境</button>
     </nav>
     <div class="repository">
       <h2><svg class="icon" aria-hidden="true"><use href="#folder"/></svg>当前仓库</h2>
@@ -73,20 +70,95 @@
   <main>
     <div class="content">
       <div class="title">
-        <h1 id="title" tabindex="-1">构建项目</h1>
-        <label id="parallelism" class="line" hidden>模块并发
-          <select id="test-jobs">
-            <option value="">自动</option>
-            <option value="1">1 · 串行</option>
-            <option>2</option><option>3</option><option>4</option><option>5</option>
-            <option>6</option><option>7</option><option>8</option>
-          </select>
-        </label>
+        <h1 id="title" tabindex="-1"></h1>
         <span><svg class="icon" aria-hidden="true"><use href="#monitor"/></svg><span id="platform"></span></span>
       </div>
       <div id="warning" class="notice" hidden></div>
 
-      <section data-view="build">
+      <div class="panel field-row" id="current">
+        <div>
+          <p class="caption">当前环境</p>
+          <h2 id="environment-name"></h2>
+          <p class="note" id="environment-info"></p>
+        </div>
+        <button data-page="acquire">获取环境</button>
+        <button data-page="build">前往构建项目<svg class="icon" aria-hidden="true"><use href="#next"/></svg></button>
+      </div>
+
+      <section data-view="acquire" hidden>
+        <p class="note" id="acquire-note">获取成功后切换到新环境，失败时保留当前环境。重新获取本机环境后，导出前需要重新全面测试。</p>
+        <div class="panel">
+          <h2><svg class="icon" aria-hidden="true"><use href="#monitor"/></svg>从本机获取</h2>
+          <p>检测本机编译工具，下载缺少的依赖、模型和测试资源。</p>
+          <p id="native-notice" class="note"></p>
+          <details><summary>查看包含的资源</summary><p class="note" id="components"></p></details>
+          <div class="actions">
+            <button class="primary" data-action="prepare">获取本机环境</button>
+            <label class="check"><input type="checkbox" id="offline">仅使用本地资源</label>
+          </div>
+        </div>
+        <form class="panel" id="import-form">
+          <h2><svg class="icon" aria-hidden="true"><use href="#import"/></svg>从环境包导入</h2>
+          <p id="import-info"></p>
+          <div class="field-row">
+            <input id="archive" name="path" aria-label="环境包路径" placeholder="粘贴 ZIP 文件路径" required autocomplete="off" spellcheck="false">
+            <select id="files" aria-label="从仓库选择 ZIP" hidden></select>
+          </div>
+          <details>
+            <summary>核对 SHA-256 摘要<span id="checksum-state">（可选）</span></summary>
+            <input name="sha256" aria-label="SHA-256 摘要" placeholder="粘贴提供者给出的 64 位摘要" autocomplete="off" spellcheck="false">
+          </details>
+          <div class="actions"><button class="primary" type="submit">导入环境包</button></div>
+        </form>
+      </section>
+
+      <section data-view="test" hidden>
+        <div class="panel">
+          <h2><svg class="icon" aria-hidden="true"><use href="#shield"/></svg>验证当前环境和项目</h2>
+          <p id="full-info"></p>
+          <div class="actions">
+            <label id="parallelism" class="line">模块并发
+              <select id="test-jobs">
+                <option value="">自动</option>
+                <option value="1">1 · 串行</option>
+                <option>2</option><option>3</option><option>4</option><option>5</option>
+                <option>6</option><option>7</option><option>8</option>
+              </select>
+            </label>
+            <button data-action="full" class="primary"><svg class="icon" aria-hidden="true"><use href="#play"/></svg>运行全面测试</button>
+          </div>
+          <details id="latest" hidden><summary>查看最近的命令报告</summary><p class="note" id="report"></p></details>
+        </div>
+        <details class="panel" id="partial">
+          <summary>局部测试</summary>
+          <p id="partial-info"></p>
+          <form id="test-form">
+            <div class="actions">
+              <select name="suite" aria-label="局部测试范围">
+                <option value="only">按模块选择</option>
+                <option value="all">Rust 与接口测试</option>
+                <option value="ui">含浏览器界面的回归测试</option>
+                <option value="rust">Rust 单元测试</option>
+                <option value="check">检查编译目标</option>
+              </select>
+              <input id="filter" name="filter" aria-label="Rust 测试名称" placeholder="按名称筛选（可选）" autocomplete="off" maxlength="160" hidden>
+              <button type="submit" class="primary">运行局部测试</button>
+            </div>
+            <div id="test-picker">
+              <div class="field-row">
+                <div>
+                  <p id="selection" aria-live="polite"></p>
+                  <p id="requires" class="note"></p>
+                </div>
+                <button type="button" id="clear-tests" class="quiet">清空选择</button>
+              </div>
+              <div id="test-groups"></div>
+            </div>
+          </form>
+        </details>
+      </section>
+
+      <section data-view="build" hidden>
         <div class="panel hero">
           <svg class="illustration" aria-hidden="true" viewBox="0 0 330 214" fill="none">
             <defs>
@@ -114,17 +186,13 @@
               <path transform="translate(1 -58) scale(1 .55) rotate(45)" fill="white" d="M-19 14a10 10 0 0 1-2-20 16 16 0 0 1 31-1A11 11 0 1 1 13 14Z"/>
             </g>
           </svg>
-          <p class="caption">当前环境</p>
-          <div class="line">
-            <h2 class="environment-name"></h2>
-            <button class="link" data-page="environments">切换环境<svg class="icon" aria-hidden="true"><use href="#next"/></svg></button>
-          </div>
+          <h2>构建发布版</h2>
           <p id="build-info"></p>
-          <div class="actions">
-            <button class="primary" data-action="build"><svg class="icon" aria-hidden="true"><use href="#play"/></svg>构建发布版</button>
-            <button data-action="doctor"><svg class="icon" aria-hidden="true"><use href="#shield"/></svg>检查环境</button>
-          </div>
           <p class="note">构建前会清理旧编译产物和 dist 中的程序，保留数据、模型和助手。</p>
+          <div class="actions">
+            <button class="primary" data-action="build"><svg class="icon" aria-hidden="true"><use href="#play"/></svg>开始构建</button>
+            <button data-action="clean"><svg class="icon" aria-hidden="true"><use href="#bin"/></svg>清理中间文件</button>
+          </div>
         </div>
         <div class="panel">
           <div class="line">
@@ -147,156 +215,25 @@
         </div>
       </section>
 
-      <section data-view="environments" hidden>
-        <form class="panel" id="import-form">
-          <h2><svg class="icon" aria-hidden="true"><use href="#import"/></svg>导入完整环境</h2>
-          <p>仅使用可信来源的 ZIP。整包校验通过后自动切换，失败时保留原环境。</p>
-          <label for="archive">本机 ZIP 路径</label>
-          <div class="field-row">
-            <input id="archive" name="path" placeholder="粘贴文件路径，包括文件名和 .zip" required autocomplete="off" spellcheck="false">
-            <select id="exports" aria-label="选择已导出的 ZIP" hidden></select>
-          </div>
-          <details>
-            <summary>核对 SHA-256 摘要（可选）</summary>
-            <input name="sha256" aria-label="SHA-256 摘要" placeholder="粘贴提供者给出的 64 位摘要" autocomplete="off" spellcheck="false">
-          </details>
-          <div class="actions">
-            <button type="submit" class="primary">导入并使用</button>
-            <button type="button" class="link" data-page="build">返回构建项目<svg class="icon" aria-hidden="true"><use href="#next"/></svg></button>
-          </div>
-        </form>
+      <section data-view="export" hidden>
         <div class="panel">
-          <h2><svg class="icon" aria-hidden="true"><use href="#layers"/></svg>本机环境</h2>
-          <div id="packages"></div>
-          <template id="environment">
-            <article>
-              <div class="field-row">
-                <div>
-                  <div class="line"><h3></h3><span class="badge positive">使用中</span></div>
-                  <p class="note"></p>
-                </div>
-                <div class="line">
-                  <button data-action="verify">校验</button>
-                  <button data-action="use">切换使用</button>
-                </div>
-              </div>
-              <details>
-                <summary>详情与清理</summary>
-                <p class="meta"></p>
-                <p class="error"></p>
-                <div class="actions">
-                  <button data-action="purge">清理部署副本</button>
-                  <button class="danger" data-action="remove">删除环境</button>
-                </div>
-                <p class="note active-hint">请先切换到其他环境，再删除当前环境。</p>
-              </details>
-            </article>
-          </template>
-        </div>
-      </section>
-
-      <section data-view="developer" hidden>
-        <div class="panel">
-          <div class="field-row">
-            <div>
-              <h2>局部测试</h2>
-              <p>使用<span class="environment-name"></span>。局部测试不改变导出资格。</p>
-            </div>
-            <button data-page="environments">切换环境</button>
+          <h2><svg class="icon" aria-hidden="true"><use href="#export"/></svg>导出环境包</h2>
+          <p id="reason"></p>
+          <div class="actions" id="before-export" hidden>
+            <button data-page="test">前往全面测试<svg class="icon" aria-hidden="true"><use href="#next"/></svg></button>
           </div>
-          <form id="test-form">
-            <div class="actions">
-              <select name="suite" aria-label="局部测试范围">
-                <option value="only">按模块选择</option>
-                <option value="all">Rust 与接口测试</option>
-                <option value="ui">含浏览器界面的回归测试</option>
-                <option value="rust">Rust 单元测试</option>
-                <option value="check">检查编译目标</option>
-              </select>
-              <input id="filter" name="filter" aria-label="Rust 测试名称" placeholder="按名称筛选（可选）" autocomplete="off" maxlength="160" hidden>
-              <button type="submit" class="primary">运行局部测试</button>
-            </div>
-            <div id="test-picker">
-              <div class="field-row">
-                <div>
-                  <p id="selection" aria-live="polite"></p>
-                  <p id="requires" class="note"></p>
-                </div>
-                <button type="button" id="clear-tests" class="quiet">清空选择</button>
-              </div>
-              <div id="test-groups"></div>
-            </div>
-          </form>
-        </div>
-        <div class="panel">
-          <h2><svg class="icon" aria-hidden="true"><use href="#box"/></svg>交付完整环境</h2>
-          <div class="step">
-            <h3>准备开发环境</h3>
-            <p>收集本机工具并下载缺少的依赖。仅需准备一次，成功后自动切换。</p>
-            <p id="native-notice" class="note"></p>
-            <details><summary>查看本平台所需资源</summary><p id="components"></p></details>
-            <div class="actions">
-              <button data-action="prepare">准备完整环境</button>
-              <label class="check"><input type="checkbox" id="offline">只用本地资源</label>
-            </div>
-          </div>
-          <div class="step">
-            <h3>全面测试</h3>
-            <p id="full-info"></p>
-            <p class="note">重建测试目录，保留 dist 中的程序。重新测试会使之前的导出资格失效。</p>
-            <div class="actions"><button data-action="full">运行全面测试</button></div>
-          </div>
-          <form id="export-form" class="step">
-            <h3>导出完整环境</h3>
-            <p id="reason"></p>
-            <label for="name">文件名</label>
+          <form id="export-form" hidden>
+            <label for="name">环境包文件名</label>
             <div class="field-row">
               <div class="suffix"><input id="name" name="name" required autocomplete="off" spellcheck="false"><span>.zip</span></div>
-              <button class="primary" type="submit"><svg class="icon" aria-hidden="true"><use href="#export"/></svg>导出完整环境</button>
+              <button class="primary" type="submit">导出环境包</button>
             </div>
-            <p class="note">保存到 resources/exports/，不覆盖同名的不同内容。请单独保管源码。</p>
-            <p class="meta" id="report"></p>
+            <p class="note">仅保存环境资源到 <code>resources/exports/</code>，不覆盖同名的不同内容。源码需单独保存。请在许可范围内使用和转交。</p>
           </form>
         </div>
-        <details class="panel">
-          <summary>构建调试版</summary>
-          <p>清理旧编译产物并替换 dist 中的程序，与发布版使用相同的运行数据。</p>
-          <div class="actions"><button data-action="debug">构建调试版</button></div>
-        </details>
       </section>
 
-      <section data-view="git" hidden>
-        <div class="panel">
-          <h2><svg class="icon" aria-hidden="true"><use href="#branch"/></svg>本地 Git 信息</h2>
-          <p>只读取当前仓库，结果显示在下方的操作记录中。</p>
-          <div class="actions">
-            <button data-action="git-status">工作区状态</button>
-            <button data-action="git-log">最近提交</button>
-            <button data-action="git-branches">分支列表</button>
-          </div>
-        </div>
-      </section>
-
-      <section data-view="cleanup" hidden>
-        <div class="panel">
-          <h2>构建与缓存</h2>
-          <p>保留网盘数据、模型、助手和完整环境。</p>
-          <article class="field-row">
-            <div><h3>编译产物</h3><p>包含 .work/target/ 和 dist 中的程序。清理后需要重新构建。</p></div>
-            <button class="danger" data-action="clean">清理编译产物</button>
-          </article>
-          <article class="field-row">
-            <div><h3>依赖缓存</h3><p>清除托管的 Cargo 和 V8 缓存。使用本机工具时可能需要重新下载。</p></div>
-            <button class="danger" data-action="clean-cache">清理依赖缓存</button>
-          </article>
-          <article class="field-row">
-            <div><h3>完整环境与部署副本</h3><p>在环境的「详情与清理」中逐个管理。</p></div>
-            <button data-page="environments">环境管理</button>
-          </article>
-        </div>
-      </section>
-
-      <section id="activity" tabindex="-1" class="panel">
+      <section id="activity" tabindex="-1" class="panel" hidden>
         <div class="field-row">
           <div class="line">
             <h2><svg class="icon" aria-hidden="true"><use href="#terminal"/></svg>操作记录</h2>
@@ -335,18 +272,17 @@
           <h3>总日志</h3>
         </div>
         <pre id="log" tabindex="0" aria-label="最近一次操作的输出" hidden></pre>
-        <p id="empty">执行操作后，这里会显示进度和结果。</p>
       </section>
     </div>
   </main>
 </div>
 
 <dialog aria-labelledby="question" aria-describedby="effect">
-  <h2 id="question"></h2>
-  <p id="effect"></p>
+  <h2 id="question">清理项目中间文件？</h2>
+  <p id="effect">将删除 .work/target/ 和 .work/cache/clang/ 下的编译产物与缓存。保留 dist 中的程序、网盘数据、当前环境和已导出的 ZIP。</p>
   <div class="actions">
     <button id="cancel" autofocus>取消</button>
-    <button class="danger" id="confirm">确认</button>
+    <button class="danger" id="confirm">清理中间文件</button>
   </div>
 </dialog>
 <p id="copy-feedback" role="status"></p>

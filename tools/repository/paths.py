@@ -115,7 +115,7 @@ def check_lock(path, info):
     if expected != current["lock"]:
         if "lock_format" in info or expected not in (
                 digest(path), hashlib.sha256(_text_bytes(path).replace(b"\n", b"\r\n")).hexdigest()):
-            raise ValueError("Cargo.lock 已变化，请更换完整环境或用 env reset 切换到本机")
+            raise ValueError("Cargo.lock 已变化，请重新获取本机环境或导入匹配的环境包")
     return {**info, **current, "version": current["lock"][:12]}
 
 
@@ -130,7 +130,7 @@ def load(path, default=None):
             return value
     except (ValueError, RecursionError):
         pass
-    raise ValueError(f"无法读取 {path}，可用 env reset 恢复本机方案")
+    raise ValueError(f"无法读取 {path}，请检查文件内容")
 
 
 def save(path, text):

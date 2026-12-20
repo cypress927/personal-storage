@@ -166,7 +166,7 @@ function setupTests() {
         : items.length ? "模块已结束，正在汇总并复核结果。" : "正在检查环境与测试材料。"
       : errors ? job.active === state.active
         ? "仅重试失败、受阻的模块及其前置步骤。局部重试不授予完整环境导出资格。"
-        : "环境已变化，请在开发者工具中重新选择模块。"
+        : "环境已变化，请在全面测试页重新选择模块。"
       : items.length ? "展开模块查看结果与日志。" : "请查看下方总日志。";
 
     // Rows stay in plan order. A poll must never replace an open panel or its focused controls.

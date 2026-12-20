@@ -55,15 +55,16 @@ def repository_lock():
         yield
 
 
-def check_clean_target():
+def check_clean_target(folder=None):
     """Both cleanup entry points must protect data created by cargo run."""
-    if not validate(TARGET, True):
+    folder = TARGET if folder is None else folder
+    if not validate(folder, True):
         return False
 
     def stop(error):
         raise error
 
-    for parent, dirs, files in os.walk(TARGET, onerror=stop):
+    for parent, dirs, files in os.walk(folder, onerror=stop):
         for child in dirs:
             path = Path(parent) / child
             if child.casefold() == "data":
@@ -74,40 +75,24 @@ def check_clean_target():
     return True
 
 
-def clean():
-    # Check both targets before removing anything. Never recurse into dist.
+def clean(*, publishing=False):
+    """Check every affected path first. Only a new build retires the old program."""
     executable = DIST / PROGRAM
-    published = validate(DIST, True) and validate(executable, False)
+    published = publishing and validate(DIST, True) and validate(executable, False)
     compiled = check_clean_target()
+    cache = WORK / "cache"
+    clang = cache / "clang"
+    cached = not publishing and validate(cache, True) and check_clean_target(clang)
     if published:
         executable.unlink()
     if compiled:
         shutil.rmtree(TARGET)
-    print("已清理编译产物，保留运行数据和依赖缓存。", flush=True)
-
-
-def clean_cache():
-    """Only remove the two managed dependency caches. Keep tool settings and test fixtures."""
-    cargo = WORK / "cargo"
-    paths = []
-    if validate(cargo, True):
-        for folder in (cargo / "registry", cargo / ".rusty_v8"):
-            if not validate(folder, True):
-                continue
-            paths.append(folder)
-            def stop(error):
-                raise error
-            for parent, dirs, files in os.walk(folder, onerror=stop):
-                names = {name.casefold() for name in dirs}
-                if Path(parent).name.casefold() == "data" and names & {"state", "objects", "staging", "backups"}:
-                    raise ValueError(f"缓存目录内有运行数据，已停止清理 {parent}")
-                for name in dirs:
-                    validate(Path(parent) / name, True)
-                for name in files:
-                    validate(Path(parent) / name, False)
-    for path in paths:
-        shutil.rmtree(path)
-    print("已清理 Cargo 仓库缓存和 V8 静态库缓存，保留编译产物、运行数据和媒体模型。")
+    if cached:
+        shutil.rmtree(clang)
+    if publishing:
+        print("已清理旧编译产物，保留运行数据和环境。", flush=True)
+    else:
+        print("已清理项目中间文件，保留 dist/、环境、依赖、模型和运行数据。", flush=True)
 
 
 def build_environment():
@@ -253,7 +238,7 @@ def development_cargo(command):
         env = build_environment()
         profile = profiles.read(ROOT)
         if toolchain and profile["sources"]["rust"] != "system":
-            raise ValueError("指定 +toolchain 前请先切换到本机 Rust 方案")
+            raise ValueError("当前环境已固定 Rust 版本，不能另外指定 +toolchain")
         needs_v8 = action in ("build", "b", "clippy", "check", "c", "test", "t", "run", "r",
                               "doc", "d", "bench", "rustc")
         parts = ("rust",) if action == "clean" else (profiles.build_parts() if needs_v8 else ("rust", "cargo"))
@@ -337,7 +322,7 @@ def verify(args, env, base):
     tasks = suites.tasks(args.modules, env, base, offline, problems)
     if not runner.stop_requested(env):
         if publishing:
-            clean()
+            clean(publishing=True)
         elif getattr(args, "full", False) and check_clean_target():
             print("全面测试将重新编译，保留 dist/ 目录", flush=True)
             shutil.rmtree(TARGET)
@@ -365,8 +350,8 @@ def guide():
 程序总是读取自身旁边的 data/ 和 models/。运行仓库根目录与 dist/ 的程序
 会打开不同的实例。已有网盘升级前请备份并停机，确认版本兼容后，只替换
 原运行目录中的程序，保留原数据及模型。请勿从 .work/target/ 启动。
-清理编译产物运行 {REPO} clean，另清理依赖缓存运行 {REPO} clean-cache。
-两项操作均保留 dist/data/、dist/models/ 和 dist/helpers/。详细步骤见 docs/构建.md。""")
+用 {REPO} clean 清理项目中间文件。保留 dist/、环境、模型和运行数据。
+详细步骤见 docs/构建.md。""")
 
 
 def doctor(args):
@@ -399,17 +384,23 @@ def doctor(args):
         environment.dependencies(ROOT, args, env, versions)
     except (ValueError, OSError) as problem:
         print(f"本地依赖不完整 · {problem}")
-        print("本机模式可用 fetch 补齐，完整环境请检查 pack list 和 env show。")
+        print("本机模式可用 fetch 补齐，已获取环境请重新获取本机环境或重新导入环境包。")
         return 1
     print("本地依赖预检通过 · " + reports.compare(ROOT, profile, versions, env))
     return 0
 
 
 def parse(argv):
-    parser = argparse.ArgumentParser(description="云盘仓库工具，build 在依赖预检通过后先清理再构建")
-    actions = parser.add_subparsers(dest="action", required=True)
-    actions.add_parser("clean", help="只清理编译产物")
-    actions.add_parser("clean-cache", help="仅移除托管的 Cargo 仓库缓存与 V8 静态库缓存")
+    parser = argparse.ArgumentParser(
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        description="""个人网盘仓库工具 · 无参数启动图形界面
+
+  获取环境    env prepare 重新探测本机，或用 pack import 文件.zip 导入
+  全面测试    test --full 自动并发，可加 --jobs 1 串行运行
+  构建项目    build 预检后清理并构建，clean 单独清理中间文件
+  导出环境    pack export 文件名 仅导出本机获取且通过全面测试的环境""")
+    actions = parser.add_subparsers(title="命令参考", dest="action", required=True, metavar="操作")
+    actions.add_parser("clean", help="清理项目中间文件，保留 dist/、环境和数据")
     actions.add_parser("guide", help="查看启动、停机、清理和升级说明")
     commands.add_parsers(actions)
     check = actions.add_parser("doctor", help="检查所选构建环境，不联网")
@@ -444,7 +435,7 @@ def parse(argv):
             command.add_argument("--list", action="store_true", help="列出可独立选择的测试模块和前置条件")
             command.add_argument("--only", action="extend", nargs="+", metavar="模块", help="只运行指定模块与必要的前置步骤")
             command.add_argument("--failed", action="store_true", help="局部重试最近一次模块测试的失败和阻塞项")
-            command.add_argument("--full", action="store_true", help="从头构建并进行全部离线测试，成功后允许导出本机快照")
+            command.add_argument("--full", action="store_true", help="全面离线测试，通过后允许导出从本机获取的环境")
             command.add_argument("--filter", help="只运行名称含指定文本的 Rust 测试")
             command.add_argument("--all", action="store_true",
                                  help="检查文档，增量构建发布版并运行常规回归，保留 dist/")
@@ -469,8 +460,6 @@ def parse(argv):
                 args.modules = suites.select(args.only)
             except ValueError as exc:
                 parser.error(str(exc))
-        if args.full and args.profile:
-            parser.error("全面测试使用当前完整环境，请单独运行 test --full")
         if args.filter is not None and (not args.filter.strip() or args.filter.startswith("-")):
             parser.error("请单独运行 test --filter 测试名称")
     return args
@@ -518,12 +507,12 @@ def run_action(args):
             return delivery.full_test(ROOT, args, compile_action)
         if args.action == "doctor":
             return reports.operation(ROOT, args, doctor)
-        if args.action in ("clean-cache", "clean"):
-            (clean_cache if args.action == "clean-cache" else clean)()
+        if args.action == "clean":
+            clean()
             return 0
         if args.action in ("helper", "media"):
             if args.from_archive and profiles.read(ROOT, args.profile)["name"] != "system":
-                raise ValueError("完整环境不接受外部工具覆盖，请直接安装包内工具或切换到本机环境")
+                raise ValueError("完整环境不接受外部工具覆盖，请直接安装当前环境内的工具")
             return assets.helper(ROOT, build_environment(), args)
         if args.action == "models":
             return assets.models(ROOT, build_environment(), args)
@@ -583,7 +572,7 @@ def compile_action(args):
 
 def cargo_action(args, env):
     if args.action == "build":
-        clean()
+        clean(publishing=True)
     cmd = [environment.executable(env, "cargo"), args.action, "--locked"]
     if args.offline or env.get("CARGO_NET_OFFLINE") == "true":
         cmd.append("--offline")
