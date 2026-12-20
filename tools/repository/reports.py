@@ -316,6 +316,7 @@ def publish_execution(root, result):
 def finish_audit(root, run, summary):
     folder = directory(root, ".local", "reports")
     result = pending_audit(root, run)
+    result.pop("browser_session", None)
     # No Tracker output, arguments, exception text or raw paths in the summary.
     result["audit"] = {"id": run, "status": summary["status"], "controls": summary["controls"]}
     for field in ("covered", "missing", "unobserved"):
@@ -397,6 +398,10 @@ def record(root, args, env, profile, versions, status):
                   "status": int(status), "network": _network(args), "audit": getattr(args, "audit", {"status": "not_run"}),
                   "host": host_info(root, env),
                   "tools": _tools(versions), "sources": _sources(profile, scope, getattr(args, "modules", ()))}
+        session = versions.get("browser_session")
+        if (result["audit"].get("status") == "pending" and isinstance(session, str)
+                and re.fullmatch(r"browser-[0-9a-f]{16}", session)):
+            result["browser_session"] = session
         if hasattr(args, "module_results"):
             result.update(environment=profile["name"], modules=args.module_results)
         _record_source(result, args, root, env)

@@ -246,6 +246,7 @@ def _archive(path, *, verify=False, index=False):
 
 
 _STAGE_COMMANDS = {
+    "browser": "浏览器测试",
     "import": "pack import",
     "export": "pack export",
     "bundle": "env prepare",
@@ -279,7 +280,7 @@ def _finish_stage(record, operation, *, current=None, inputs=()):
                 raise ValueError(f"暂存目录已被替换，请先核对 {folder} 和 {record}")
             if any(path.resolve().is_relative_to(folder.resolve()) for path in inputs):
                 raise ValueError(f"所选材料位于待清理目录 {folder}，请先另存到其他位置并从该位置重试")
-            if operation != "bundle" and any(
+            if operation not in ("bundle", "browser") and any(
                     p.name != operation + ".zip" or not validate(p, False) for p in folder.iterdir()):
                 raise ValueError(f"暂存目录含未知文件，请先核对 {folder}")
             _discard(folder)
@@ -639,6 +640,17 @@ def deploy_many(root, id, components, *, problems=None):
 
 def deploy(root, id, component):
     return deploy_many(root, id, [component])[component]
+
+
+def copy_for_run(root, key, component, dest):
+    """Give a self-modifying tool private files and verify them before launch."""
+    files = component_index(root, key, component)
+    source = deployment(root, key) / component
+    for path in _tree(source):
+        target = dest / path.relative_to(source)
+        target.parent.mkdir(exist_ok=True, parents=True)
+        shutil.copy(path, target)
+    _check_deployment(dest, files)
 
 
 def refresh_deployment(root, id):

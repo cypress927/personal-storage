@@ -66,7 +66,7 @@ def _copy(src, dest):
     shutil.copy(src, dest)
 
 
-def _tree(src, dest, *, skip=()):
+def _tree(src, dest, *, skip=(), skip_file=None):
     if not validate(src, True):
         raise ValueError(f"缺少资源目录 {src}")
     for child in src.iterdir():
@@ -75,8 +75,8 @@ def _tree(src, dest, *, skip=()):
             continue
         if child.is_dir():
             packages.check_resource_dirs((dest.name, child.name), child)
-            _tree(child, dest / child.name, skip=skip)
-        else:
+            _tree(child, dest / child.name, skip=skip, skip_file=skip_file)
+        elif skip_file is None or not skip_file(child):
             _copy(child, dest / child.name)
 
 
@@ -483,8 +483,14 @@ def _chromium(root, dest, env, offline, source):
             print("正在获取与所选 Playwright 匹配的无头 Chromium", flush=True)
             _run(root, install, ["node", str(_file(playwright, "cli.js")), "install", "--only-shell", "chromium"])
             return _chromium(root, dest, env, True, Path(staging))
+
+    def windows_shell_log(path):
+        # Chromium can leave this file beside its executable in a previously used cache.
+        return (path.name.casefold() == "debug.log" and path.parent.parent == folders[0]
+                and path.parent.name.casefold() in ("chrome-headless-shell-win64", "chrome-win"))
+
     for folder in folders:
-        _tree(folder, dest / folder.name, skip=("DEPENDENCIES_VALIDATED",))
+        _tree(folder, dest / folder.name, skip=("DEPENDENCIES_VALIDATED",), skip_file=windows_shell_log)
     return info
 
 

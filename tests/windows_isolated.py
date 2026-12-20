@@ -208,7 +208,19 @@ def audit(logs, blocked, record, action, ui=False, *, host_vc=None, summary=None
     if ui:
         node = canonical(package("node") / "bin/node.exe")
         playwright = canonical(package("playwright") / "playwright/index.js")
-        shell = package("browser") / ("chromium_headless_shell-" + record["tools"]["browser_revision"])
+        # The test has already reclaimed its private cache. Only the exact
+        # session recorded by this audited command can supply launch evidence.
+        if action == "test":
+            session = record.get("browser_session")
+            if not isinstance(session, str) or not re.fullmatch(r"browser-[0-9a-f]{16}", session):
+                raise ValueError("无法核对本轮 Chromium 运行目录，请重新审计")
+            cache = ROOT / ".work/tmp" / session
+        else:
+            cache = package("browser")
+        revision = record["tools"].get("browser_revision")
+        if not isinstance(revision, str) or not re.fullmatch(r"[0-9]{1,12}", revision):
+            raise ValueError("无法核对本轮 Chromium 修订号，请重新审计")
+        shell = cache / ("chromium_headless_shell-" + revision)
         browsers = {canonical(shell / name) for name in (
             "chrome-headless-shell-win64/chrome-headless-shell.exe", "chrome-win/headless_shell.exe")}
 

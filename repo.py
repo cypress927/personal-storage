@@ -553,8 +553,8 @@ def compile_action(args):
     try:
         if suite:
             with tempfile.TemporaryDirectory(dir=WORK / "tmp", prefix="suite-") as temp:
-                with environment.browser_session(profile, env, versions):
-                    result = verify(args, env, Path(temp))
+                with environment.browser_session(ROOT, profile, env, versions) as session:
+                    result = verify(args, session, Path(temp))
             if not result and runner.stop_requested(env):
                 result = 130
             if not result:

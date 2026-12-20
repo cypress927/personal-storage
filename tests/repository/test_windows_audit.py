@@ -30,7 +30,8 @@ class WindowsAuditTests(unittest.TestCase):
         self.sources = {name: letter * 64 for name, letter in zip(
             ("windows-sdk", "rust", "msvc", "node", "playwright", "browser"), "abcdef")}
         self.record = {"sources": self.sources, "host": {"sdk": "10.0.28000.0", "msvc": "14.52.37025"},
-                       "tools": {"browser_revision": "1234"}}
+                       "tools": {"browser_revision": "1234"}, "browser_session": "browser-c0ffeeccff00aabb"}
+        self.browser = str(ROOT / ".work/tmp" / self.record["browser_session"])
         self.roots = {key: str(packages.deployment(ROOT, value) / key) for key, value in self.sources.items()}
         sdk = self.roots["windows-sdk"]
         vc = self.roots["msvc"] + r"\VC\Tools\MSVC\14.52.37025"
@@ -151,6 +152,24 @@ class WindowsAuditTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "libcmt.lib"):
             self.check()
 
+    def test_browser_session_required_for_ui_tests_only(self):
+        session = self.record.pop("browser_session")
+        with self.assertRaisesRegex(ValueError, "Chromium 运行目录"):
+            self.check("test", ui=True)
+        self.cold()
+        self.log("node", f'#Command: "{self.roots["node"]}\\bin\\node.exe" -e',
+                 self.roots["playwright"] + r"\playwright\index.js")
+        result = self.check("doctor", ui=True)
+        self.assertIn("Chromium", result["unobserved"])
+        for bad in ("", None, 1, session.upper(), session[:-1], session + "a", "../" + session, session + r"\.."):
+            self.record["browser_session"] = bad
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "Chromium 运行目录"):
+                self.check("test", ui=True)
+        self.record["browser_session"] = session
+        self.record["tools"]["browser_revision"] = r"1234\..\other"
+        with self.assertRaisesRegex(ValueError, "Chromium 修订号"):
+            self.check("test", ui=True)
+
     def test_cached_test_and_ui_require_actual_cargo_node_playwright_and_chromium(self):
         with self.assertRaises(ValueError):
             self.check("test")
@@ -161,7 +180,7 @@ class WindowsAuditTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.check("test", ui=True)
         node = self.roots["node"] + r"\bin\node.exe"
-        browser = self.roots["browser"] + r"\chromium_headless_shell-1234\chrome-headless-shell-win64"
+        browser = self.browser + r"\chromium_headless_shell-1234\chrome-headless-shell-win64"
         for n, name in enumerate(("ui.cjs", "media_ui.cjs", "visual_ui.cjs")):
             option = " --skip-layout" if name == "ui.cjs" else ""
             self.log(f"node.{n}", f'#Command: "{node}" tests/{name}{option}', str(ROOT / "tests" / name),
@@ -177,7 +196,7 @@ class WindowsAuditTests(unittest.TestCase):
                             f'#Command: "{location}\\chrome-headless-shell.exe" --headless',
                             location + r"\icudtl.dat")
 
-        other_browser = browser.replace("1234", "5678")
+        other_browser = browser.replace("shell-1234", "shell-5678")
         launch(77, browser)
         for n in range(3):
             launch(n, other_browser)
@@ -190,6 +209,15 @@ class WindowsAuditTests(unittest.TestCase):
         launch(2, browser)
         result = self.check("test", ui=True)
         self.assertIn("Chromium 空片段 1 个", result["unobserved"])
+        for root in (self.roots["browser"], str(ROOT / ".work/tmp/browser-ffffffffffffffff")):
+            launch(2, browser.replace(self.browser, root))
+            with self.subTest(root=root), self.assertRaisesRegex(ValueError, "visual_ui.cjs"):
+                self.check("test", ui=True)
+        self.log("node.2-chrome-headless-shell", f'#Command: "{browser}\\chrome-headless-shell.exe"',
+                 other_browser + r"\icudtl.dat")
+        with self.assertRaisesRegex(ValueError, "visual_ui.cjs"):
+            self.check("test", ui=True)
+        launch(2, browser)
         truncated = self.log("cargo-rustc.456-link")
         truncated.write_bytes(b"")
         with self.assertRaises(ValueError):
@@ -211,7 +239,7 @@ class WindowsAuditTests(unittest.TestCase):
     def test_browser_from_unrelated_parent_never_fills_another_task(self):
         self.log("cargo.1", self.cargo + "build --release", str(ROOT / "Cargo.toml"), str(ROOT / "Cargo.lock"))
         self.log("cargo.2", self.cargo + "test --release", str(ROOT / "Cargo.toml"), str(ROOT / "Cargo.lock"))
-        browser = self.roots["browser"] + r"\chromium_headless_shell-1234\chrome-headless-shell-win64"
+        browser = self.browser + r"\chromium_headless_shell-1234\chrome-headless-shell-win64"
         for n, name in enumerate(("ui.cjs", "media_ui.cjs", "visual_ui.cjs")):
             parent = "node" if not n else f"node.{n}"
             self.log(parent, f'#Command: "{self.roots["node"]}\\bin\\node.exe" tests/{name}',
@@ -225,7 +253,7 @@ class WindowsAuditTests(unittest.TestCase):
         self.log("node.2-chrome-headless-shell", f'#Command: "{browser}\\chrome-headless-shell.exe"',
                  browser + r"\icudtl.dat")
         self.assertEqual("passed", self.check("test", ui=True)["status"])
-        legacy = self.roots["browser"] + r"\chromium_headless_shell-1234\chrome-win"
+        legacy = self.browser + r"\chromium_headless_shell-1234\chrome-win"
         self.log("node.1-headless_shell", r'#Command: "C:\other\headless_shell.exe"', r"C:\other\icudtl.dat")
         with self.assertRaisesRegex(ValueError, "media_ui.cjs"):
             self.check("test", ui=True)

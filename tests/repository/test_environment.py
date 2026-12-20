@@ -112,22 +112,64 @@ class EnvironmentTests(unittest.TestCase):
                         self.assertRaisesRegex(ValueError, "Cargo.lock"):
                     profiles.resolve(self.root, selected, ["cargo"])
 
-    def test_browser_marker_cleanup_is_exact_and_runs_after_failure(self):
-        base = self.root / "browser"
-        marker = base / "chromium_headless_shell-1234/DEPENDENCIES_VALIDATED"
-        marker.parent.mkdir(parents=True)
-        unknown = marker.with_name("unknown")
+    def browser(self):
+        shell = Path("chromium_headless_shell-1234/chrome-headless-shell-win64")
+        binary = shell / "chrome-headless-shell.exe"
+        (self.folder / shell).mkdir(parents=True)
+        (self.folder / binary).write_bytes(b"binary")
+        versions = {"browser": {"revision": "1234"}}
+        key = packages.create(self.root, {"browser": self.folder}, {
+            "components": dict(versions), "target": profiles.target()
+        }).stem
+        base = packages.deploy(self.root, key, "browser")
+        return key, base, binary, versions
+
+    def test_browser_runtime_writes_never_change_tested_or_exported_files(self):
+        key, base, binary, versions = self.browser()
         env = {"PLAYWRIGHT_BROWSERS_PATH": str(base)}
-        args = ({"name": "a" * 64}, env, {"browser": {"revision": "1234"}})
-        for _ in range(2):
-            with self.assertRaisesRegex(ValueError, "interrupted"):
-                with environment.browser_session(*args):
-                    marker.touch()
-                    unknown.write_bytes(b"keep")
-                    raise ValueError("interrupted")
-            self.assertFalse(marker.exists())
-            self.assertEqual(unknown.read_bytes(), b"keep")
-        with self.assertRaisesRegex(ValueError, "标记异常"):
-            with environment.browser_session(*args):
-                marker.write_bytes(b"keep")
-        self.assertEqual(marker.read_bytes(), b"keep")
+        args = (self.root, {"name": key}, env, versions)
+        initial = packages.check_snapshot(self.root, key, require_deployed=True)
+        for fail in (False, True):
+            try:
+                with environment.browser_session(*args) as child:
+                    cache = Path(child["PLAYWRIGHT_BROWSERS_PATH"])
+                    self.assertEqual(cache, self.root / ".work/tmp" / versions["browser_session"])
+                    self.assertFalse((cache / binary).samefile(base / binary))
+                    self.assertEqual((cache / binary).read_bytes(), b"binary")
+                    (cache / binary).write_bytes(b"runtime change")
+                    (cache / binary.parent / "debug.log").write_bytes(b"run log")
+                    (cache / binary.parent.parent / "DEPENDENCIES_VALIDATED").touch()
+                    if fail:
+                        raise InterruptedError("stopped")
+            except InterruptedError as exc:
+                self.assertTrue(fail)
+                self.assertEqual(str(exc), "stopped")
+            self.assertFalse(cache.exists())
+            self.assertEqual(env["PLAYWRIGHT_BROWSERS_PATH"], str(base))
+            self.assertEqual(packages.check_snapshot(self.root, key, require_deployed=True), initial)
+        # A log added to the actual deployment still invalidates the environment.
+        log = base / binary.parent / "debug.log"
+        log.write_bytes(b"outsider")
+        with self.assertRaisesRegex(ValueError, "debug.log"):
+            packages.check_snapshot(self.root, key)
+        self.assertEqual(log.read_bytes(), b"outsider")
+
+    def test_browser_busy_on_cleanup_is_reclaimed_when_retried(self):
+        key, base, binary, versions = self.browser()
+        args = (self.root, {"name": key}, {"PLAYWRIGHT_BROWSERS_PATH": str(base)}, versions)
+        with patch.object(packages, "_discard", side_effect=PermissionError("busy")):
+            with self.assertRaisesRegex(PermissionError, "重试 浏览器测试"):
+                with environment.browser_session(*args) as child:
+                    cache = Path(child["PLAYWRIGHT_BROWSERS_PATH"])
+                    (cache / binary.parent / "debug.log").touch()
+        self.assertTrue(cache.exists())
+        with environment.browser_session(*args) as child:
+            self.assertFalse(cache.exists())
+            self.assertFalse((Path(child["PLAYWRIGHT_BROWSERS_PATH"]) / binary.parent / "debug.log").exists())
+        self.assertFalse(list((self.root / ".work/tmp").iterdir()))
+
+    def test_without_browser_no_runtime_directory(self):
+        env = {}
+        with environment.browser_session(self.root, profiles.system(), env, {}) as session:
+            self.assertIs(session, env)
+        self.assertFalse((self.root / ".work/tmp").exists())

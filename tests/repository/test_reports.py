@@ -146,6 +146,19 @@ class ReportsTests(unittest.TestCase):
         self.assertIn("旧报告不代表本次结果", warning.getvalue())
         self.assertNotIn("无法记录本次预检", warning.getvalue())
 
+    def test_browser_session_can_only_bind_one_pending_audit(self):
+        self.args = SimpleNamespace(action="test", ui=True, offline=True)
+        self.versions["browser_session"] = "browser-0123456789abcdef"
+        self.record()
+        self.assertNotIn("browser_session", reports.latest(self.root))
+        run, _ = reports.begin_audit(self.root, "test --ui")
+        with patch.dict(os.environ, CLOUD_DRIVE_AUDIT_RUN=run):
+            reports.operation(self.root, self.args, lambda args: self.record() or 0)
+        pending = reports.pending_audit(self.root, run)
+        self.assertEqual(pending["browser_session"], self.versions["browser_session"])
+        reports.finish_audit(self.root, run, dict(status="passed", controls=3, covered=[], missing=[], unobserved=[]))
+        self.assertNotIn("browser_session", reports.latest(self.root))
+
     def test_scope_query_tracks_only_the_audited_execution(self):
         run, _ = reports.begin_audit(self.root, "build")
         with patch.dict(os.environ, CLOUD_DRIVE_AUDIT_RUN=run):

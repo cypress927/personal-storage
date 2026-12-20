@@ -339,25 +339,21 @@ def preflight(root, args, env, prepare_runtime, *, suite=False):
 
 
 @contextmanager
-def browser_session(profile, env, versions):
-    """Playwright writes a host-specific empty marker on the first launch."""
-    if profile["name"] == "system" or "browser" not in versions:
-        yield
+def browser_session(root, profile, env, versions):
+    """Run once per suite. Chromium and Playwright can write beside their binaries."""
+    if "browser" not in versions:
+        yield env
         return
-    cache = Path(env["PLAYWRIGHT_BROWSERS_PATH"])
-    revision = versions["browser"]["revision"]
-    if not re.fullmatch("[0-9]+", revision) or not validate(cache, True):
-        raise ValueError("无法核对 Chromium 的展开目录")
-    shell = "chromium_headless_shell-" + revision
-    marker = directory(cache, shell) / "DEPENDENCIES_VALIDATED"
-    if validate(marker, False):
-        raise ValueError("浏览器目录已有主机校验标记，请重新获取本机环境或重新导入环境包")
-    try:
-        yield
-    finally:
-        # Never delete a directory, link, hard link, or arbitrary user content.
-        if validate(cache, True) and validate(cache / shell, True) and validate(marker, False):
-            info = marker.lstat()
-            if info.st_size or info.st_nlink != 1:
-                raise ValueError("浏览器校验标记异常，请重新获取本机环境或重新导入环境包")
-            marker.unlink()
+
+    from . import collect, packages
+    print("正在准备本轮浏览器临时目录", flush=True)
+    with packages.staging(root, "browser") as cache:
+        if profile["name"] == "system":
+            # Copy only the selected revision and its helpers, never a user cache.
+            info = collect.collect("browser", root, cache, env, profiles.target(), offline=True)
+            if info["revision"] != versions["browser"]["revision"]:
+                raise ValueError("浏览器版本在预检后发生变化，请重新测试")
+        else:
+            packages.copy_for_run(root, profile["name"], "browser", cache)
+        versions["browser_session"] = cache.name
+        yield dict(env, PLAYWRIGHT_BROWSERS_PATH=str(cache))

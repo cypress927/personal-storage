@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import patch
 import zipfile
 
-from tools.repository import collect, packages
+from tools.repository import collect, environment, packages, profiles
 from tools.repository.paths import directory
 
 
@@ -109,6 +109,38 @@ class CollectionTests(unittest.TestCase):
         self.assertEqual(self.collect("browser")["revision"], "1234")
         self.assertEqual([p.name for p in self.dest.iterdir()], [shell])
         self.assertFalse((self.dest / shell / "DEPENDENCIES_VALIDATED").exists())
+
+    def test_browser_omits_only_windows_shell_runtime_logs_without_changing_the_cache(self):
+        self.playwright()
+        cache = self.root / "browsers"
+        shell = Path("chromium_headless_shell-1234")
+        logs = ("chrome-headless-shell-win64/debug.log", "Chrome-Win/DEBUG.LOG")
+        keep = ("chrome-headless-shell-win64/chrome-headless-shell.exe", "Chrome-Win/headless_shell.exe",
+                "debug.log", "other/debug.log", "sub/chrome-win/debug.log", "chrome-win64/debug.log",
+                "chrome-headless-shell-win64/debug.log.bak")
+        for name in logs + keep:
+            write(cache / shell / name, name)
+        self.collect("browser", cache)
+        for name in logs:
+            self.assertFalse((self.dest / shell / name).exists(), name)
+            self.assertEqual((cache / shell / name).read_text(), name)
+        for name in keep:
+            self.assertEqual((self.dest / shell / name).read_text(), name)
+
+    def test_system_browser_runs_in_a_private_directory_without_changing_cache(self):
+        self.playwright()
+        cache = self.root / "browsers"
+        self.env["PLAYWRIGHT_BROWSERS_PATH"] = str(cache)
+        shell = Path("chromium_headless_shell-1234/chrome-headless-shell-win64")
+        write(cache / shell / "chrome-headless-shell.exe", "binary")
+        write(cache / shell / "debug.log", "before")
+        versions = {"browser": collect.browser_info(self.root, self.env)}
+        with environment.browser_session(self.root, profiles.system(), self.env, versions) as child:
+            stage = Path(child["PLAYWRIGHT_BROWSERS_PATH"])
+            self.assertFalse((stage / shell / "debug.log").exists())
+            write(stage / shell / "debug.log", "during")
+        self.assertFalse(stage.exists())
+        self.assertEqual((cache / shell / "debug.log").read_text(), "before")
 
     def test_online_browser_retry_reclaims_download_even_when_cache_becomes_available(self):
         self.playwright()
