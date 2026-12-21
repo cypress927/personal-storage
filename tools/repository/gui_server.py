@@ -3,6 +3,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import secrets
 import subprocess
@@ -12,8 +13,8 @@ import threading
 import time
 import webbrowser
 
-from . import packages, suites
-from .paths import directory, validate
+from . import suites
+from .paths import directory, project_version, validate
 
 
 ASSETS = {
@@ -22,10 +23,12 @@ ASSETS = {
     "/tests.js": ("tests.js", "text/javascript"),
     "/app.css": ("app.css", "text/css"),
 }
-COMMANDS = {"build": ["build"], "full": ["test", "--full"], "clean": ["clean"]}
+COMMANDS = {
+    "build": ["build"], "clean": ["clean"], "doctor": ["doctor"], "fetch": ["fetch"],
+    "models": ["models", "install", "all", "--dist"], "full": ["test", "--full"],
+}
 SUITES = {"rust": ["test"], "all": ["test", "--all"], "ui": ["test", "--ui"], "check": ["check"],
           "only": ["test", "--only"]}
-BOUND_TO_ENVIRONMENT = {"build", "test", "full", "export"}
 LOG_LIMIT = 64 * 1024
 MODULE_LOG_LIMIT = 16 * 1024
 
@@ -61,29 +64,6 @@ def command(action, values):
                 raise ValueError("请填写 Rust 测试名称，例如 upload::")
             if name:
                 args = [*args, "--filter", name]
-    elif action == "prepare":
-        offline = fields.pop("offline", False)
-        if not isinstance(offline, bool):
-            raise ValueError("请指定是否仅使用本地资源")
-        args = ["env", "prepare"] + (["--offline"] if offline else [])
-    elif action == "export":
-        args = ["pack", "export", packages._name(fields.pop("name", None))]
-    elif action == "import":
-        path = fields.pop("path", None)
-        if not isinstance(path, str):
-            raise ValueError("请填写环境 ZIP 路径")
-        path = path.strip()
-        if path.startswith('"') and path.endswith('"'):
-            path = path[1:-1]  # Windows Explorer's Copy as path.
-        if not path.lower().endswith(".zip") or re.search(r'[\x00-\x1f\ud800-\udfff]', path):
-            raise ValueError("请填写完整的环境 ZIP 路径")
-        sha = fields.pop("sha256", "")
-        if not isinstance(sha, str):
-            raise ValueError("请核对 SHA-256 摘要")
-        args = ["pack", "import"]
-        if sha:
-            args.extend(["--sha256", packages._identifier(sha.lower())])
-        args.extend(["--", path])
     elif action == "exit":
         args = []
     else:
@@ -99,8 +79,15 @@ def command(action, values):
 
 
 def _status(root):
-    from . import delivery
-    return dict(delivery.status(root), catalog=suites.catalog())
+    program = root / "dist" / ("cloud-drive.exe" if os.name == "nt" else "cloud-drive")
+    try:
+        built = validate(program.parent, True) and validate(program, False)
+        warning = ""
+    except (OSError, ValueError) as error:
+        # The user can still test and inspect dependencies with an invalid dist/.
+        built, warning = False, f"无法检查构建产物，请处理后刷新。{error}"
+    return dict(version=project_version(root), platform=f"{platform.system()} · {platform.machine()}",
+                root=str(root), program=str(program), built=built, warning=warning, catalog=suites.catalog())
 
 
 class RequestError(Exception):
@@ -141,11 +128,10 @@ class Session:
     def submit(self, body):
         request_id = body.pop("id", None)
         action = body.pop("action", None)
-        selected = body.pop("active", None)
         if not isinstance(request_id, str) or not re.fullmatch(r"[\w-]{1,80}", request_id, re.ASCII):
             raise ValueError("请求编号有误，请刷新页面")
         if action == "stop":
-            if body or selected is not None:
+            if body:
                 raise ValueError("停止测试只需当前任务编号")
             return self._stop(request_id)
         args = command(action, body)
@@ -155,22 +141,15 @@ class Session:
                     return self._snapshot()
                 raise RequestError(409, "请求编号已使用，请核对最近一次操作")
             self._require_idle()
-            if (selected is not None and selected != self.state["active"]
-                    and action in BOUND_TO_ENVIRONMENT):
-                raise RequestError(409, "环境已变化，请刷新后重新选择")
             if action == "exit":
                 self.closing = True
                 return {"ok": True}
-            if action in ("build", "full") and self.state.get("kind") in ("none", "invalid"):
-                raise RequestError(409, "请先获取本机环境或导入环境包")
-            if action == "export" and not self.state.get("canExport"):
-                raise RequestError(409, self.state.get("reason") or "当前环境无法导出")
             self.seen.add(request_id)
             self.args = args
             self.job = {"id": request_id, "action": action, "status": "running", "code": None, "log": ""}
             self.rows.clear()
             if _scheduled(args):
-                self.job.update(active=self.state["active"], stopping=False)
+                self.job["stopping"] = False
             threading.Thread(target=self._execute, daemon=False).start()
             return self._snapshot()
 
@@ -243,15 +222,13 @@ class Session:
             temp = str(directory(self.root, ".work", "tmp", create=True))
             env = dict(os.environ, TEMP=temp, TMP=temp, TMPDIR=temp,
                        PYTHONIOENCODING="utf-8", PYTHONDONTWRITEBYTECODE="1")
-            if self.job["action"] in BOUND_TO_ENVIRONMENT:
-                env["CLOUD_DRIVE_EXPECTED_ENVIRONMENT"] = self.state["active"]
             code = self._run_tests(env, temp) if _scheduled(self.args) else self._run(env)
         except (OSError, ValueError) as error:
             self._append(f"无法运行仓库工具，请检查路径后重试。{error}\n")
         try:
             state = _status(self.root)
         except (OSError, ValueError) as error:
-            state = dict(self.state, canExport=False, warning=f"暂时无法更新环境状态，请刷新。{error}")
+            state = dict(self.state, warning=f"暂时无法更新仓库状态，请刷新。{error}")
         with self.lock:
             self.state = state
             stopped = code == 130 and self.job.get("stopping")
@@ -295,7 +272,7 @@ class Handler(BaseHTTPRequestHandler):
         if size is None or self.headers.get_content_type() != "application/json":
             raise ValueError("请提交 JSON 请求")
         if size > 16 * 1024:
-            raise RequestError(413, "请求过大，请直接填写 ZIP 路径")
+            raise RequestError(413, "请求过大，请刷新页面重试")
         data = self.rfile.read(size)
         self._unread = 0
         if len(data) != size:

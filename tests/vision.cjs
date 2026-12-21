@@ -5,7 +5,7 @@ const {spawn}=require('node:child_process');
 const {once}=require('node:events');
 const {randomUUID}=require('node:crypto');
 const engine=process.env.ENGINE||'chromium';
-const launcher=require(process.env.CLOUD_DRIVE_PLAYWRIGHT||'playwright')[engine];
+const launcher=require('playwright')[engine];
 const repo=path.resolve(__dirname,'..');
 const {work,createInstance,closeInstance}=require('./ui_cleanup.cjs');
 const samples=process.argv.slice(2).map(f=>fs.readFileSync(f));

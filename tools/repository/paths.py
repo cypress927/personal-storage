@@ -8,16 +8,6 @@ import stat
 import tempfile
 
 
-RUST_CORE = ("rustc", "cargo", "rustdoc")
-# These are child-only bindings, discarded before each new operation.
-TOOL_DIRS = {
-    "CLOUD_DRIVE_RUST_BIN": RUST_CORE + ("rustfmt", "cargo-fmt", "cargo-clippy", "clippy-driver"),
-    "CLOUD_DRIVE_NODE_BIN": ("node",),
-    "CLOUD_DRIVE_MSVC_BIN": ("cl", "link", "lib"),
-    "CLOUD_DRIVE_SDK_BIN": ("rc", "mt"),
-}
-
-
 def project_version(root):
     manifest = root / "Cargo.toml"
     if not validate(manifest, False):
@@ -36,13 +26,6 @@ def script_path(filename):
         if drive.resolve() / path.relative_to(drive) == resolved:
             return path
     return resolved
-
-
-def windows_keys(env):
-    """Use the same case-insensitive names as Windows os.environ."""
-    for key in list(env):
-        if key != key.upper():
-            env[key.upper()] = env.pop(key)
 
 
 def validate(path, directory, *, deleting=False):
@@ -91,34 +74,6 @@ def digest(path):
     return h.hexdigest()
 
 
-def _text_bytes(path):
-    """Git can materialize CRLF instead of LF. Preserve every other byte."""
-    if not validate(path, False):
-        raise ValueError(f"缺少构建输入 {path}")
-    return path.read_bytes().replace(b"\r\n", b"\n")
-
-
-def text_digest(path):
-    return hashlib.sha256(_text_bytes(path)).hexdigest()
-
-
-def lock_info(path):
-    return {"lock": text_digest(path), "lock_format": "lf-v1"}
-
-
-def check_lock(path, info):
-    """Upgrade raw legacy IDs only after proving the current lock is equivalent."""
-    current = lock_info(path)
-    if "lock_format" in info and info["lock_format"] != current["lock_format"]:
-        raise ValueError("不支持的 Cargo.lock 指纹格式，请使用匹配的仓库工具")
-    expected = info.get("lock")
-    if expected != current["lock"]:
-        if "lock_format" in info or expected not in (
-                digest(path), hashlib.sha256(_text_bytes(path).replace(b"\n", b"\r\n")).hexdigest()):
-            raise ValueError("Cargo.lock 已变化，请重新获取本机环境或导入匹配的环境包")
-    return {**info, **current, "version": current["lock"][:12]}
-
-
 def load(path, default=None):
     if not validate(path, False):
         return default
@@ -153,17 +108,10 @@ def program_path(env, name):
     if Path(name).is_absolute():
         return str(name)
     executable = name + (".exe" if os.name == "nt" else "")
-    pinned = next((env.get(key) for key, names in TOOL_DIRS.items() if name in names), None)
-    if pinned:
-        expected = Path(pinned) / executable
-        if not validate(expected, False) or not os.access(expected, os.X_OK):
-            raise FileNotFoundError(f"所选工具缺失或不可执行 {expected}，请核对来源或重新导入")
     for entry in env.get("PATH", "").split(os.pathsep):
         folder = Path(entry.strip('"'))
         if folder.is_absolute():
             candidate = folder / executable
             if candidate.is_file() and os.access(candidate, os.X_OK):
-                if pinned and candidate != expected:
-                    raise ValueError(f"{name} 未从所选目录 {pinned} 解析，已停止。请核对工具来源或重新导入")
                 return str(candidate)
-    raise FileNotFoundError(f"所选环境中找不到 {name}，请核对来源或安装对应工具")
+    raise FileNotFoundError(f"本机 PATH 中找不到 {name}，请安装对应工具")

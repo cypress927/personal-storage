@@ -13,7 +13,6 @@
 <body>
 <svg xmlns="http://www.w3.org/2000/svg" class="symbols" aria-hidden="true">
   <symbol id="box" viewBox="0 0 24 24"><path d="m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5M12 12v10M7.5 4.5l9 5"/></symbol>
-  <symbol id="layers" viewBox="0 0 24 24"><path d="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5"/></symbol>
   <symbol id="bin" viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15m-9 4v7m4-7v7"/></symbol>
   <symbol id="power" viewBox="0 0 24 24"><path d="M12 2v10M7 5a9 9 0 1 0 10 0"/></symbol>
   <symbol id="rotate" viewBox="0 0 24 24"><path d="M20 4v6h-6M4 20v-6h6M4 10a8.2 8.2 0 0 1 16 0M4 14a8.2 8.2 0 0 0 16 0"/></symbol>
@@ -23,8 +22,7 @@
   <symbol id="shield" viewBox="0 0 24 24"><path d="m12 2 8 3v6q0 7-8 11-8-4-8-11V5zM8 11l3 3 5-5"/></symbol>
   <symbol id="terminal" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="m6 9 3 3-3 3m6 0h5"/></symbol>
   <symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></symbol>
-  <symbol id="import" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M3 15v5h18v-5"/></symbol>
-  <symbol id="export" viewBox="0 0 24 24"><path d="M12 15V3m-5 5 5-5 5 5M3 15v5h18v-5"/></symbol>
+  <symbol id="download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M3 15v5h18v-5"/></symbol>
   <symbol id="next" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
 </svg>
 
@@ -56,10 +54,8 @@
 <div id="workspace" hidden>
   <aside>
     <nav aria-label="仓库工具">
-      <button data-page="acquire"><svg class="icon" aria-hidden="true"><use href="#layers"/></svg>获取环境</button>
-      <button data-page="test"><svg class="icon" aria-hidden="true"><use href="#shield"/></svg>全面测试</button>
       <button data-page="build"><svg class="icon" aria-hidden="true"><use href="#box"/></svg>构建项目</button>
-      <button data-page="export"><svg class="icon" aria-hidden="true"><use href="#export"/></svg>导出环境</button>
+      <button data-page="test"><svg class="icon" aria-hidden="true"><use href="#shield"/></svg>运行测试</button>
     </nav>
     <div class="repository">
       <h2><svg class="icon" aria-hidden="true"><use href="#folder"/></svg>当前仓库</h2>
@@ -75,48 +71,11 @@
       </div>
       <div id="warning" class="notice" hidden></div>
 
-      <div class="panel field-row" id="current">
-        <div>
-          <p class="caption">当前环境</p>
-          <h2 id="environment-name"></h2>
-          <p class="note" id="environment-info"></p>
-        </div>
-        <button data-page="acquire">获取环境</button>
-        <button data-page="build">前往构建项目<svg class="icon" aria-hidden="true"><use href="#next"/></svg></button>
-      </div>
-
-      <section data-view="acquire" hidden>
-        <p class="note" id="acquire-note">获取成功后切换到新环境，失败时保留当前环境。重新获取本机环境后，导出前需要重新全面测试。</p>
-        <div class="panel">
-          <h2><svg class="icon" aria-hidden="true"><use href="#monitor"/></svg>从本机获取</h2>
-          <p>检测本机编译工具，下载缺少的依赖、模型和测试资源。</p>
-          <p id="native-notice" class="note"></p>
-          <details><summary>查看包含的资源</summary><p class="note" id="components"></p></details>
-          <div class="actions">
-            <button class="primary" data-action="prepare">获取本机环境</button>
-            <label class="check"><input type="checkbox" id="offline">仅使用本地资源</label>
-          </div>
-        </div>
-        <form class="panel" id="import-form">
-          <h2><svg class="icon" aria-hidden="true"><use href="#import"/></svg>从环境包导入</h2>
-          <p id="import-info"></p>
-          <div class="field-row">
-            <input id="archive" name="path" aria-label="环境包路径" placeholder="粘贴 ZIP 文件路径" required autocomplete="off" spellcheck="false">
-            <select id="files" aria-label="从仓库选择 ZIP" hidden></select>
-          </div>
-          <details>
-            <summary>核对 SHA-256 摘要<span id="checksum-state">（可选）</span></summary>
-            <input name="sha256" aria-label="SHA-256 摘要" placeholder="粘贴提供者给出的 64 位摘要" autocomplete="off" spellcheck="false">
-          </details>
-          <div class="actions"><button class="primary" type="submit">导入环境包</button></div>
-        </form>
-      </section>
-
       <section data-view="test" hidden>
         <div class="panel">
-          <h2><svg class="icon" aria-hidden="true"><use href="#shield"/></svg>验证当前环境和项目</h2>
-          <p id="full-info"></p>
-          <p id="audit-info" class="note"></p>
+          <h2><svg class="icon" aria-hidden="true"><use href="#shield"/></svg>全面测试</h2>
+          <p id="full-info">重新编译，运行常规测试、浏览器测试和真实样本测试。保留 dist 中的程序。</p>
+          <p class="note">请先准备 Node.js、Playwright 和 Chromium。缺少的模型、助手和样本会联网下载，语音工具编译需要 CMake。详见 docs/构建.md。</p>
           <div class="actions">
             <label id="parallelism" class="line">模块并发
               <select id="test-jobs">
@@ -126,13 +85,12 @@
                 <option>6</option><option>7</option><option>8</option>
               </select>
             </label>
-            <button data-action="full" class="primary" aria-describedby="full-info audit-info"><svg class="icon" aria-hidden="true"><use href="#play"/></svg>运行全面测试</button>
+            <button data-action="full" class="primary" aria-describedby="full-info"><svg class="icon" aria-hidden="true"><use href="#play"/></svg>运行全面测试</button>
           </div>
-          <details id="latest" hidden><summary>历史命令报告（最近一次）</summary><p class="note" id="report"></p></details>
         </div>
         <details class="panel" id="partial">
           <summary>局部测试</summary>
-          <p id="partial-info"></p>
+          <p>按模块或范围运行，沿用上方的「模块并发」设置。选择真实材料测试时会下载缺少的资源。</p>
           <form id="test-form">
             <div class="actions">
               <select name="suite" aria-label="局部测试范围">
@@ -188,7 +146,7 @@
             </g>
           </svg>
           <h2>构建发布版</h2>
-          <p id="build-info"></p>
+          <p>使用本机 Rust 工具链，自动下载缺少的编译依赖。完成后可从 dist 目录启动网盘。</p>
           <p class="note">构建前会清理旧编译产物和 dist 中的程序，保留数据、模型和助手。</p>
           <div class="actions">
             <button class="primary" data-action="build"><svg class="icon" aria-hidden="true"><use href="#play"/></svg>开始构建</button>
@@ -214,24 +172,21 @@
             <p>退出仓库工具不会关闭已启动的网盘。</p>
           </details>
         </div>
-      </section>
-
-      <section data-view="export" hidden>
-        <div class="panel">
-          <h2><svg class="icon" aria-hidden="true"><use href="#export"/></svg>导出环境包</h2>
-          <p id="reason"></p>
-          <div class="actions" id="before-export" hidden>
-            <button data-page="test">前往全面测试<svg class="icon" aria-hidden="true"><use href="#next"/></svg></button>
+        <div class="panel field-row">
+          <div>
+            <h2><svg class="icon" aria-hidden="true"><use href="#download"/></svg>媒体模型</h2>
+            <p>构建时不附带模型。可单独安装人脸和中文图文模型到 <code>dist/models/</code>，缺少的模型会联网下载。</p>
           </div>
-          <form id="export-form" hidden>
-            <label for="name">环境包文件名</label>
-            <div class="field-row">
-              <div class="suffix"><input id="name" name="name" required autocomplete="off" spellcheck="false"><span>.zip</span></div>
-              <button class="primary" type="submit">导出环境包</button>
-            </div>
-            <p class="note">仅保存环境资源到 <code>resources/exports/</code>，不覆盖同名的不同内容。源码需单独保存。请在许可范围内使用和转交。</p>
-          </form>
+          <button data-action="models">安装媒体模型</button>
         </div>
+        <details class="panel">
+          <summary>构建依赖</summary>
+          <p>请先安装 Rust 和系统编译工具，详见 docs/构建.md。可以离线检查本机工具与依赖，或提前下载 Cargo 依赖和 V8。</p>
+          <div class="actions">
+            <button data-action="doctor">检查依赖</button>
+            <button data-action="fetch">下载依赖</button>
+          </div>
+        </details>
       </section>
 
       <section id="activity" tabindex="-1" class="panel" hidden>
@@ -280,7 +235,7 @@
 
 <dialog aria-labelledby="question" aria-describedby="effect">
   <h2 id="question">清理项目中间文件？</h2>
-  <p id="effect">将删除 .work/target/ 和 .work/cache/clang/ 下的编译产物与缓存。保留 dist 中的程序、网盘数据、当前环境和已导出的 ZIP。</p>
+  <p id="effect">将删除 .work/target/ 和 .work/cache/clang/ 下的编译产物与缓存。保留 dist 中的程序、网盘数据、模型、助手和已下载的依赖。</p>
   <div class="actions">
     <button id="cancel" autofocus>取消</button>
     <button class="danger" id="confirm">清理中间文件</button>

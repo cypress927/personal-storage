@@ -5,7 +5,7 @@ const {randomUUID}=require('node:crypto');
 const {spawn}=require('node:child_process');
 const {once}=require('node:events');
 const fs=require('node:fs'),path=require('node:path');
-const {chromium}=require(process.env.CLOUD_DRIVE_PLAYWRIGHT||'playwright');
+const {chromium}=require('playwright');
 const {work,createInstance,closeInstance}=require('./ui_cleanup.cjs');
 const root=createInstance('media-ui-');
 const program=process.platform==='win32'?'cloud-drive.exe':'cloud-drive';

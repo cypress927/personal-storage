@@ -14,7 +14,7 @@
 
 ## 快速开始
 
-已有可执行文件可直接跳到[启动和停机](#启动和停机)。从源码构建需要 Python 3.9+。可以导入匹配当前系统和架构的环境包，也可以从[本机开发工具](docs/构建.md#开发机要准备什么)获取环境。
+已有可执行文件可直接跳到[启动和停机](#启动和停机)。从源码构建需要 Python 3.9+、近期稳定版 Rust（含 Cargo）和[本机开发工具](docs/构建.md#环境与首次构建)。Windows x64 使用 Rust MSVC 工具链、Visual Studio 的 C++ 生成工具和 Windows SDK，macOS 使用 Xcode 命令行工具，Linux 使用 C/C++ 编译器及系统开发头文件。
 
 ```sh
 git clone https://github.com/cypress927/personal-storage.git
@@ -23,12 +23,7 @@ cd personal-storage
 
 运行 `python3 repo.py`（Windows 用 `py -3 repo.py`）打开本机仓库管理界面。使用终端中的完整地址可以重新打开页面。关闭页面后任务继续，任务结束后点 **退出** 关闭仓库工具。
 
-1. 打开 **获取环境**，任选一种来源。成功后自动使用新环境，失败保留原选择。随时可以回到这里重新获取或换包。
-   - **已有环境包**。粘贴可信 ZIP 的路径，或从 `resources/`、`resources/exports/` 中选择文件，点 **导入环境包**。导入后可离线构建，无需另装 Rust。Linux 仍需系统编译器和开发头文件。
-   - **使用本机工具**。点 **获取本机环境**，工具会探测编译工具，按需下载依赖、模型和测试资源。
-2. 打开 **构建项目**，停止正在使用 `dist/` 内旧程序的实例，点 **开始构建**。构建无需先跑全面测试。预检通过后会清理编译目录和旧程序，成功后按下表启动。
-
-命令行使用同一份环境。导入用 `python3 repo.py pack import "/path/to/environment.zip"`，本机获取用 `python3 repo.py env prepare`。若尚未获取环境，已有 Rust 和本机 C/C++ 工具链也可直接运行下表中的构建命令，首次可能联网。详见[各平台构建说明](docs/构建.md#环境与首次构建)。
+在 **构建项目** 中点 **开始构建**，也可直接运行下表中的构建命令。首次构建可能联网下载锁定依赖和 V8。请先停止正在使用 `dist/` 中旧程序的实例，预检通过后将清理编译目录和旧程序。构建成功后按下表启动。无需先跑全面测试。
 
 | 平台 | 构建 | 启动 |
 | --- | --- | --- |
@@ -132,7 +127,7 @@ python3 repo.py media --speech --install
 3. 安装后单独开启需要的功能。例如开启语义搜索后，在 **高级搜索 → 语义搜索** 输入“一只猫”查找照片和视频。识别可能有误，整理前请核对结果。主机可分析 JPEG、PNG、WebP、BMP 和 GIF 静态画面，HEIC 即使可以预览也可能无法分析。
 4. 移除前关闭依赖该模型的所有功能，再点 **移除** 并确认。媒体、人工标记和已建索引都会保留。
 
-也可在仓库根目录运行以下命令。Windows 将 `python3` 换成 `py -3`。
+**构建项目 → 开始构建** 只生成网盘程序。需要媒体模型时，可在仓库工具点 **构建项目 → 安装媒体模型** 安装到 `dist/models/`，或在仓库根目录运行以下命令。Windows 将 `python3` 换成 `py -3`。
 
 ```sh
 python3 repo.py models install all --dist
@@ -313,19 +308,9 @@ python3 repo.py models verify all --dist
 
 Rust、Axum 和 Tokio 处理网络请求。阻塞任务限制并发，SQLite 写入串行提交。上传、校验、保存和回收分开执行，重试通过操作编号、分片偏移、内容摘要和修订号核对。主机按需启动同一可执行文件的分析子进程，通过内嵌 V8 和 WebAssembly 运行 OCR、媒体分析和语义查询，空闲后回收。主进程在提交结果前重新核对账号、版本和开关。前端使用仓库内的 Vue 3、JavaScript、CSS 和 Lucide 图标，许可见 `web/` 和运行时的 `/licenses`。
 
-要[交付环境包](docs/构建.md#开发者交付完整环境)，依次使用 **获取环境 → 获取本机环境**、**全面测试 → 运行全面测试**、**导出环境 → 导出环境包**。命令行示例如下。
+独立模块可并发测试，省略 `--jobs` 由工具安排。日常回归可直接运行 `python3 repo.py test --all`。全面测试另需浏览器和真实样本，首次运行可能下载模型和助手并编译语音工具。详见[构建与验证](docs/构建.md#测试需要哪些额外工具)。
 
-```sh
-python3 repo.py env prepare
-python3 repo.py test --full --jobs 4
-python3 repo.py pack export release-kit
-```
-
-全面测试自动执行[依赖读取审计](docs/构建.md#全面测试中的读取审计)。Windows 需要 x64 MSBuild Tracker，macOS 使用 sandbox-exec，Linux 需要 strace。普通构建和局部测试无需这些工具。
-
-独立模块可并发测试，省略 `--jobs` 由工具安排。只有与全面测试通过时一致的本机环境和源码可以导出。每次重新获取本机环境后都要重新全面测试才能导出。导出的 `resources/exports/release-kit.zip` 只含环境资源及验证记录，源码单独保管。导入的环境可复测，不能再次导出，请自行保管原 ZIP。转交前请核对平台工具的许可。
-
-**构建项目 → 清理中间文件** 或 `python3 repo.py clean` 只清理 `.work/target/` 和 `.work/cache/clang/`，保留 `dist/`、环境和下载的依赖。`build` 和 `verify` 通过预检后会清理 `.work/target/` 并移除 `dist/` 内当前平台的旧程序，后续失败时需重新构建。升级前请先备份并安全停机。
+**构建项目 → 清理中间文件** 或 `python3 repo.py clean` 只清理 `.work/target/` 和 `.work/cache/clang/`，保留 `dist/` 和下载的依赖。`build` 和 `verify` 通过预检后会清理 `.work/target/` 并移除 `dist/` 内当前平台的旧程序，后续失败时需重新构建。升级前请先备份并安全停机。
 
 修改设计文档或插图后，运行 `python3 repo.py docs` 更新离线预览。[开发原则和代码入口](AGENTS.md)列出了常见场景的实现和测试位置。
 
@@ -336,7 +321,7 @@ python3 repo.py pack export release-kit
 | 只运行 Rust 单测 | `python3 repo.py test` | 保留 `dist/` |
 | 开发时检查文档、格式、Clippy、仓库工具、Rust 和全部接口 | `python3 repo.py test --all` | 在 `.work/` 中增量编译，成功或失败都保留 `dist/` |
 | 同时验证浏览器交互、缩放和滚动 | `python3 repo.py test --ui` | 自动包含 `--all`，保留 `dist/` |
-| 验证完整环境 | `python3 repo.py test --full` | 重建测试产物，包含浏览器和真实资源测试，保留 `dist/`。上面的局部测试都不能授权导出 |
+| 全面测试 | `python3 repo.py test --full` | 重建测试产物，包含浏览器和真实资源测试，保留 `dist/` |
 | 从头验证并发布程序 | `python3 repo.py verify --ui` | 文档检查通过后清理并构建，全部验证通过后才发布。去掉 `--ui` 可跳过浏览器 |
 
 已备好依赖时可加 `--offline`。排查单个场景时，可在已有发布版编译产物的 macOS 或 Linux 上运行 `PROFILE=release ./dev python3 -B tests/jobs.py`，将文件名换成对应脚本。

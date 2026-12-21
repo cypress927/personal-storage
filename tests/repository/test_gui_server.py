@@ -12,15 +12,32 @@ from unittest.mock import Mock, patch
 from tools.repository import gui_server
 
 
-KEY = "a" * 64
-
-
 class CommandTests(unittest.TestCase):
+    def test_output_status_follows_dist_and_recovers_after_a_path_error(self):
+        work = Path(__file__).resolve().parents[2] / ".work"
+        work.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=work) as folder:
+            root = Path(folder)
+            state = gui_server._status(root)
+            self.assertFalse(state["built"])
+            self.assertFalse(state["warning"])
+            output = Path(state["program"])
+            self.assertEqual(output.parent, root / "dist")
+            output.parent.touch()
+            self.assertIn("构建产物", gui_server._status(root)["warning"])
+            output.parent.unlink()
+            output.parent.mkdir()
+            output.touch()
+            state = gui_server._status(root)
+            self.assertTrue(state["built"])
+            self.assertFalse(state["warning"])
+
     def test_browser_maps_to_cli(self):
         for action, values, command in (
             ("build", {}, ["build"]),
-            ("prepare", {}, ["env", "prepare"]),
-            ("prepare", {"offline": True}, ["env", "prepare", "--offline"]),
+            ("doctor", {}, ["doctor"]),
+            ("fetch", {}, ["fetch"]),
+            ("models", {}, ["models", "install", "all", "--dist"]),
             ("full", {}, ["test", "--full"]),
             ("full", {"jobs": 1}, ["test", "--full", "--jobs", "1"]),
             ("test", {"suite": "only", "modules": ["library", "search", "library"], "jobs": 8},
@@ -32,10 +49,6 @@ class CommandTests(unittest.TestCase):
             ("test", {"suite": "ui"}, ["test", "--ui"]),
             ("test", {"suite": "all", "jobs": 3}, ["test", "--all", "--jobs", "3"]),
             ("test", {"suite": "all"}, ["test", "--all"]),
-            ("export", {"name": "测试-1.0"}, ["pack", "export", "测试-1.0"]),
-            ("import", {"path": '"C:\\my files\\环境.zip"', "sha256": KEY},
-             ["pack", "import", "--sha256", KEY, "--", "C:\\my files\\环境.zip"]),
-            ("import", {"path": "--help.zip"}, ["pack", "import", "--", "--help.zip"]),
             ("clean", {"confirmed": True}, ["clean"]),
         ):
             with self.subTest(action=action):
@@ -43,10 +56,8 @@ class CommandTests(unittest.TestCase):
 
     def test_reject_unknown_operations_and_unsafe_parameters(self):
         for action, values in (
-            ("purge", {"key": KEY, "confirmed": True}), ("remove", {"key": KEY, "confirmed": True}),
-            ("use", {"key": "system"}), ("verify", {"key": KEY}), ("git-status", {}),
-            ("clean-cache", {"confirmed": True}), ("doctor", {}), ("debug", {}),
-            ("shell", {}), ("build", {"args": ["--help"]}), ("prepare", {"offline": "true"}),
+            ("shell", {}), ("build", {"args": ["--help"]}), ("build", {"active": "system"}),
+            ("models", {"directory": "../"}), ("doctor", {"args": ["--help"]}), ("fetch", {"args": []}),
             ("test", {"suite": "rust", "filter": "--ignored"}), ("test", {"suite": "all", "filter": "abc"}),
             ("test", {"suite": "only", "modules": ["docs", "--full"]}),
             ("test", {"suite": "only", "modules": []}), ("test", {"suite": "only", "modules": "docs"}),
@@ -54,9 +65,8 @@ class CommandTests(unittest.TestCase):
             ("test", {"suite": "check", "jobs": 1}), ("test", {"suite": "ui", "jobs": -1}),
             ("test", {"suite": "all", "jobs": "2"}), ("full", {"jobs": True}), ("full", {"jobs": 9}),
             ("full", {"modules": ["docs"]}), ("full", {"jobs": 0}),
-            ("test", {"suite": "full"}), ("import", {"path": 42}), ("import", {"path": "x.zip", "sha256": "xx"}),
-            ("use", {"key": "-h"}), ("export", {"name": "../name"}), ("export", {"name": "--help"}),
-            ("clean", {}), ("clean-cache", {"confirmed": 1}), ("remove", {"key": KEY}), ("purge", {"key": KEY}),
+            ("test", {"suite": "full"}), ("import", {"path": "x.zip"}), ("prepare", {}), ("export", {"name": "x"}),
+            ("clean", {}), ("clean", {"confirmed": 1}),
         ):
             with self.subTest(action=action, values=values), self.assertRaises(ValueError):
                 gui_server.command(action, values)
@@ -177,7 +187,7 @@ else:
     print("测试输出", file=sys.stderr)
     sys.exit(3)
 """, encoding="utf-8")
-        status = patch.object(gui_server, "_status", return_value={"active": KEY})
+        status = patch.object(gui_server, "_status", return_value={"built": False})
         self.status = status.start()
         self.addCleanup(status.stop)
         self.server = gui_server.create_server(self.root)
@@ -232,17 +242,16 @@ else:
         self.request("/api/run", {"x": "x" * 20000}, 413)
         self.request("/api/run", [], 400)
         self.request("/api/run", {"id": "1", "action": "shell"}, 400)
-        self.request("/api/run", {"id": "1", "action": "build", "active": "system"}, 409)
-        self.request("/api/run", {"id": "1", "action": "remove", "key": KEY, "confirmed": True}, 400)
+        self.request("/api/run", {"id": "1", "action": "build", "active": "system"}, 400)
+        self.request("/api/run", {"id": "1", "action": "models", "directory": "data"}, 400)
         self.assertFalse((self.root / "calls").exists())
 
     def test_test_events_and_stop_are_bound_to_current_task(self):
-        run = {"action": "test", "id": "one", "suite": "only", "modules": ["docs", "repo"], "active": KEY}
+        run = {"action": "test", "id": "one", "suite": "only", "modules": ["docs", "repo"]}
         stop = {"id": "one", "action": "stop"}
         self.request("/api/run", stop, 409)
         self.request("/api/run", run)
         job = self.wait_for_job(False)
-        self.assertEqual(job["active"], KEY)
         self.assertNotIn("最后一行", job["log"])
         docs, repo = job["modules"]
         self.assertEqual((docs["status"], repo["status"]), ("running", "waiting"))
@@ -261,14 +270,11 @@ else:
         self.assertEqual(self.request("/api/run", stop)["job"], done)
         self.assertEqual(self.request("/api/run", run)["job"], done)
         self.assertEqual(list((self.root / ".work/tmp").iterdir()), [])
-        self.status.return_value = {"active": "system"}
-        self.request("/api/refresh", {})
-        self.request("/api/run", dict(run, id="two"), 409)
-        self.request("/api/run", {"id": "three", "action": "prepare"})
+        self.request("/api/run", {"id": "three", "action": "doctor"})
         self.request("/api/run", stop, 409)
         self.request("/api/run", dict(stop, id="three"), 409)
         self.assertNotIn("modules", self.wait_for_job())
-        self.assertEqual((self.root / "calls").read_text().splitlines(), ["test --only docs repo", "env prepare"])
+        self.assertEqual((self.root / "calls").read_text().splitlines(), ["test --only docs repo", "doctor"])
 
     def test_interrupted_cli_leaves_no_modules_running(self):
         (self.root / "interrupt").touch()
@@ -291,10 +297,9 @@ else:
         self.request("/api/run", {"id": "two", "action": "build"})
         self.assertEqual(self.wait_for_job()["status"], "success")
         stale = self.request("/api/state")["state"]
-        self.assertFalse(stale["canExport"])
         self.assertIn("读取失败", stale["warning"])
         self.status.side_effect = None
-        self.assertEqual(self.request("/api/refresh", {})["state"], {"active": KEY})
+        self.assertEqual(self.request("/api/refresh", {})["state"], {"built": False})
 
     def test_refresh_and_replay_never_repeat_a_command(self):
         self.assertIsNone(self.request("/api/state")["job"])
@@ -306,8 +311,8 @@ else:
         self.request("/api/run", start)
         self.assertEqual(self.wait_for_job(False)["status"], "running")
         self.assertIn("已开始", self.request("/api/run", start)["job"]["log"])
-        self.request("/api/run", {"id": "1", "action": "prepare"}, 409)
-        self.request("/api/run", {"id": "2", "action": "prepare"}, 409)
+        self.request("/api/run", {"id": "1", "action": "doctor"}, 409)
+        self.request("/api/run", {"id": "2", "action": "doctor"}, 409)
         self.request("/api/run", {"id": "3", "action": "exit"}, 409)
         self.request("/api/refresh", {}, 409)
         self.assertEqual(self.status.call_count, 2)
@@ -317,7 +322,7 @@ else:
         self.assertEqual(result["code"], 0)
         self.assertIn("完成", result["log"])
         self.assertEqual(self.request("/api/run", start)["job"], result)
-        self.request("/api/run", {"id": "2", "action": "prepare"})
+        self.request("/api/run", {"id": "2", "action": "doctor"})
         failed = self.wait_for_job()
         self.assertEqual(failed["status"], "failed")
         self.assertEqual(failed["code"], 3)
@@ -325,7 +330,7 @@ else:
         self.assertLess(len(failed["log"]), 70000)
         self.assertEqual(self.status.call_count, 4)
         self.request("/api/run", start, 409)
-        self.assertEqual((self.root / "calls").read_text().splitlines(), ["build", "env prepare"])
+        self.assertEqual((self.root / "calls").read_text().splitlines(), ["build", "doctor"])
         self.assertEqual(self.request("/api/run", {"id": "3", "action": "exit"}), {"ok": True})
         self.thread.join(2)
         self.assertFalse(self.thread.is_alive())

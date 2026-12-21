@@ -46,19 +46,13 @@ def _check(tasks, jobs):
 
 
 @contextmanager
-def interrupt(marker=None):
+def interrupt():
     """A console interrupt stops dispatch without interrupting worker cleanup."""
     stop = threading.Event()
     main = threading.current_thread() is threading.main_thread()
 
     def request(*_):
         stop.set()
-        if marker is not None:
-            try:
-                marker.touch()
-            except OSError:
-                # The parent must still wait for the observer and refuse export.
-                pass
 
     if main:
         previous = signal.signal(signal.SIGINT, request)

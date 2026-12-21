@@ -1,13 +1,18 @@
 """Plan opt-in integration tests without using personal media, models or helpers."""
+import hashlib
+import io
+import json
 import os
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from tools.repository import environment, real, suites
+from tools import media, rclone
+from tools.repository import assets, environment, real, suites
 
 
 class RealMaterialTests(unittest.TestCase):
@@ -23,17 +28,22 @@ class RealMaterialTests(unittest.TestCase):
         self.python = [sys.executable, "-B"]
 
     def plan(self, name, expected, *, full=False):
-        args = SimpleNamespace(real=name, full=full)
+        args = SimpleNamespace(offline=full)
         modules = suites.preset(True, name, full)
-        with patch.object(real.assets, "stage") as stage, \
+        with patch.object(assets, "stage") as stage, patch.object(real, "fixtures") as samples, \
                 patch.object(environment, "executable", side_effect=lambda env, name: name):
             real.stage(self.root, self.env, args, self.base, modules)
             commands = [task.command for task in suites.tasks(modules, self.env, self.base, full)
                         if suites.BY_ID[task.id].group == suites.REAL_GROUP]
-        stage.assert_called_once()
-        root, env, selected, parts, base = stage.call_args.args
-        self.assertEqual((root, env, selected, base), (self.root, self.env, args, self.base))
-        self.assertCountEqual(parts, expected)
+        self.assertCountEqual([c.args[2] for c in stage.call_args_list],
+                              [part for part in expected if part != "fixtures"])
+        for call in stage.call_args_list:
+            self.assertEqual(call.args, (self.root, self.env, call.args[2], self.base))
+            self.assertEqual(call.kwargs, dict(cache=True, offline=full))
+        if "fixtures" in expected:
+            samples.assert_called_once_with(self.root, self.base, full)
+        else:
+            samples.assert_not_called()
         if name != "webdav":
             self.assertEqual(self.env["CLOUD_DRIVE_TEST_ASSETS"], str(self.base))
         return commands
@@ -87,16 +97,119 @@ class RealMaterialTests(unittest.TestCase):
                 self.assertEqual("--offline" in task.command, offline)
                 self.assertIn("--locked", task.command)
 
-    def test_local_real_tests_do_not_download_missing_materials(self):
-        args = SimpleNamespace(real="webdav", profile="system")
-        with patch.object(real.assets, "local_source", return_value=None), \
-                patch.object(real.assets, "collect", side_effect=AssertionError("download")), \
-                self.assertRaisesRegex(ValueError, "env prepare"):
-            real.stage(self.root, self.env, args, self.base, suites.select(["webdav"]))
+    def test_missing_materials_block_only_affected_modules_unless_strict(self):
+        modules = suites.select(["docs", "vision", "webdav"])
+        with patch.object(assets.subprocess, "run", side_effect=AssertionError("unexpected command")), \
+                patch.object(real, "urlopen", side_effect=AssertionError("unexpected download")):
+            args = SimpleNamespace(offline=True)
+            with self.assertRaisesRegex(ValueError, "astronaut.png"):
+                real.stage(self.root, self.env, args, self.base, modules)
+            self.assertNotIn("CLOUD_DRIVE_TEST_ASSETS", self.env)
+            missing = real.stage(self.root, self.env, args, self.base, modules, strict=False)
+        self.assertEqual(set(missing), {"webdav", "vision"})
+        self.assertIn("rclone", missing["webdav"])
+        self.assertIn("clip", missing["vision"])
+        self.assertFalse((self.root / ".work").exists())
 
-    def test_missing_sample_cannot_fall_back_to_a_user_directory(self):
-        initial = self.env.copy()
-        with patch.object(real.assets, "stage", side_effect=ValueError("fixtures")):
-            with self.assertRaisesRegex(ValueError, "fixtures"):
-                real.stage(self.root, self.env, SimpleNamespace(real="vision"), self.base, suites.select(["vision"]))
-        self.assertEqual(self.env, initial)
+    def test_download_cache_has_only_pinned_samples_and_can_be_reused_offline(self):
+        cache = self.root / ".work/vision"
+        cache.mkdir(parents=True)
+        (cache / "astronaut.png").write_bytes(b"a")
+        (cache / "private.png").write_bytes(b"private")
+        url = "https://raw.githubusercontent.com/scikit-image/scikit-image/v0.25.2/skimage/data/chelsea.png"
+        download = io.BytesIO(b"c")
+        download.geturl = lambda: url
+        sums = {name: hashlib.sha256(name[0].encode()).hexdigest() for name in real.SAMPLE_DIGESTS}
+        with patch.dict(real.SAMPLE_DIGESTS, sums), patch.object(real, "urlopen", return_value=download) as net:
+            real.fixtures(self.root, self.base, False)
+            self.assertEqual({p.name: p.read_bytes() for p in self.base.iterdir()},
+                             {"astronaut.png": b"a", "chelsea.png": b"c"})
+            real.fixtures(self.root, self.base, True)
+            net.assert_called_once_with(url, timeout=60)
+        self.assertEqual((cache / "chelsea.png").read_bytes(), b"c")
+
+    def test_modified_sample_never_reaches_test_or_replaces_cache(self):
+        download = io.BytesIO(b"modified")
+        download.geturl = lambda: real.SAMPLE_URL + "astronaut.png"
+        with patch.object(real, "urlopen", return_value=download) as net:
+            with self.assertRaisesRegex(ValueError, "astronaut.png"):
+                real.fixtures(self.root, self.base, False)
+            cache = self.root / ".work/vision"
+            self.assertFalse(list(cache.iterdir()))
+            (cache / "astronaut.png").write_bytes(b"private")
+            with self.assertRaisesRegex(ValueError, "astronaut.png"):
+                real.fixtures(self.root, self.base, False)
+            net.assert_called_once()
+        self.assertFalse(list(self.base.iterdir()))
+
+    def test_offline_model_install_reuses_local_models_and_leaves_unrelated_files_alone(self):
+        (self.root / ".work/tmp").mkdir(parents=True)
+        tools = self.root / "tools"
+        tools.mkdir()
+        shutil.copy(Path(media.__file__).with_name("models.py"), tools)
+        (tools / "model-sources.json").write_text("{}")
+        (tools / "models.json").write_text(json.dumps([{
+            "pack": "clip", "name": "clip.onnx", "size": 4, "sha256": hashlib.sha256(b"clip").hexdigest()
+        }]))
+        source = self.root / "models"
+        source.mkdir()
+        (source / "clip.onnx").write_bytes(b"clip")
+        (source / "private.onnx").write_bytes(b"private")
+        args = SimpleNamespace(command="install", pack="clip", dist=True, offline=True)
+        self.assertEqual(assets.models(self.root, dict(os.environ), args), 0)
+        dest = self.root / "dist/models"
+        self.assertEqual({p.name: p.read_bytes() for p in dest.iterdir()}, {"clip.onnx": b"clip"})
+        (source / "clip.onnx").unlink()
+        assets.stage(self.root, dict(os.environ), "clip", self.base, offline=True, cache=True)
+        self.assertEqual((self.base / "models/clip.onnx").read_bytes(), b"clip")
+
+    def test_windows_speech_cmake_uses_path_then_visual_studio(self):
+        vs = self.root / "Visual Studio"
+        exe = vs / "Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin/cmake.exe"
+        exe.parent.mkdir(parents=True)
+        exe.touch(mode=0o755)
+        env = {"PATH": "", "PROGRAMFILES(X86)": str(self.root)}
+        query = self.root / "Microsoft Visual Studio/Installer/vswhere.exe"
+        query.parent.mkdir(parents=True)
+        query.touch()
+        with patch.object(media.platform, "system", return_value="Windows"), \
+                patch.object(media.subprocess, "run", return_value=SimpleNamespace(
+                    returncode=0, stdout=str(vs).encode("utf-8-sig"))) as probe:
+            with patch.object(media, "program_path", return_value="on PATH"):
+                self.assertEqual(media.speech_cmake(env), "on PATH")
+            vc = vs / "VC/Tools/MSVC/14.52.37025"
+            self.assertEqual(media.speech_cmake(dict(env, VCTOOLSINSTALLDIR=str(vc))), str(exe))
+            self.assertEqual(media.speech_cmake(dict(env, VSINSTALLDIR=str(vs))), str(exe))
+            probe.assert_not_called()
+            self.assertEqual(media.speech_cmake(env), str(exe))
+            probe.assert_called_once()
+            exe.unlink()
+            with self.assertRaisesRegex(ValueError, "Visual Studio Installer"):
+                media.speech_cmake(env)
+
+    def test_helper_install_reuses_cached_files_and_preserves_unrelated_data(self):
+        try:
+            checksum = rclone.package()[1]
+        except ValueError:
+            self.skipTest("平台没有固定版本助手")
+        (self.root / ".work/tmp").mkdir(parents=True)
+        tools = self.root / "tools"
+        tools.mkdir()
+        shutil.copy(rclone.__file__, tools)
+        cache = self.root / ".work/media/helpers"
+        cache.mkdir(parents=True)
+        helper = cache / ("rclone.exe" if os.name == "nt" else "rclone")
+        helper.write_bytes(b"fixture")
+        helper.chmod(0o755)
+        record = f"{checksum} {hashlib.sha256(b'fixture').hexdigest()}\n"
+        (cache / "rclone.sha256").write_bytes(record.encode())
+        (cache / "other").write_bytes(b"private")
+        args = SimpleNamespace(action="helper", directory=self.root / "dist", install=True,
+                               from_archive=None, offline=True)
+        env = dict(os.environ)
+        self.assertEqual(assets.helper(self.root, env, args), 0)
+        target = args.directory / "helpers"
+        self.assertEqual({p.name for p in target.iterdir()}, {helper.name, "rclone.sha256"})
+        self.assertEqual((target / helper.name).read_bytes(), b"fixture")
+        with patch.object(assets, "stage", side_effect=AssertionError("unexpected reinstall")):
+            self.assertEqual(assets.helper(self.root, env, args), 0)

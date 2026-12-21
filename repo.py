@@ -18,8 +18,8 @@ from urllib.request import urlopen
 
 
 sys.dont_write_bytecode = True
-from tools.repository.paths import TOOL_DIRS, ensure, project_version, script_path, validate
-from tools.repository import assets, commands, delivery, environment, profiles, real, reports, runner, suites, vcs
+from tools.repository.paths import ensure, project_version, script_path, validate
+from tools.repository import assets, environment, real, runner, suites, vcs
 
 ROOT = script_path(__file__).parent
 WORK = ROOT / ".work"
@@ -90,9 +90,9 @@ def clean(*, publishing=False):
     if cached:
         shutil.rmtree(clang)
     if publishing:
-        print("已清理旧编译产物，保留运行数据和环境。", flush=True)
+        print("已清理旧编译产物，保留运行数据、模型和依赖。", flush=True)
     else:
-        print("已清理项目中间文件，保留 dist/、环境、依赖、模型和运行数据。", flush=True)
+        print("已清理项目中间文件，保留 dist/、依赖、模型和运行数据。", flush=True)
 
 
 def build_environment():
@@ -110,8 +110,7 @@ def build_environment():
         PYTHONDONTWRITEBYTECODE="1", PYTHONIOENCODING="utf-8", NODE_DISABLE_COMPILE_CACHE="1",
         npm_config_cache=str(cache / "npm"),
     )
-    for key in (*TOOL_DIRS, "CARGO_BUILD_TARGET", "CLOUD_DRIVE_SDK_VERSION", "CLOUD_DRIVE_SDK_SOURCE",
-                "CLOUD_DRIVE_V8", "CLOUD_DRIVE_PLAYWRIGHT",
+    for key in ("CARGO_BUILD_TARGET",
                 "RUSTY_V8_ARCHIVE", "RUSTY_V8_MIRROR", "RUSTY_V8_SRC_BINDING_PATH",
                 "V8_FROM_SOURCE", "V8_FORCE_DEBUG"):
         env.pop(key, None)
@@ -162,32 +161,21 @@ def locked_version(package):
     return match[1] if match else None
 
 
-def prepare_runtime(env, offline, target=None):
+def prepare_runtime(env, offline):
     # cargo fetch only obtains the crate. The V8 build script separately downloads
     # an archive into target, which clean deletes. Pin a verified copy outside target.
     v8 = locked_version("v8")
     if not v8:
-        if target:
-            raise ValueError("Cargo.lock 没有锁定 V8 版本")
         return
-    version, name, size, digest = runtime_asset(target or host_target(env))
+    version, name, size, digest = runtime_asset(host_target(env))
     if version != v8:
         raise ValueError("V8 版本与 Cargo.lock 不一致，请同步 tools/v8.json 的版本和校验值")
     cache = WORK / "cargo/.rusty_v8"
     ensure(cache)
     dest = cache / f"v{version}-{name}"
-    if "CLOUD_DRIVE_V8" in env:
-        source = Path(env["CLOUD_DRIVE_V8"])
-        if source.is_dir():
-            validate(source, True)
-            dest = source / dest.name if (source / dest.name).exists() else source / name
-        else:
-            dest = source
-        if not verified_archive(dest, size, digest):
-            raise ValueError(f"指定的 V8 与 {name} 的大小或摘要不符")
-    elif not verified_archive(dest, size, digest):
+    if not verified_archive(dest, size, digest):
         if offline:
-            raise environment.MissingRuntime(f"缺少或损坏的 V8 缓存 {dest}，联网后执行 {REPO} fetch")
+            raise ValueError(f"缺少或损坏的 V8 缓存 {dest}，联网后执行 {REPO} fetch")
         url = f"https://github.com/denoland/rusty_v8/releases/download/v{version}/{name}"
         print(f"正在获取 V8 {version} 静态库 · {name} · {size/1e6:.1f} MB", flush=True)
         with tempfile.NamedTemporaryFile(dir=WORK / "tmp", delete=False) as out:
@@ -206,7 +194,6 @@ def prepare_runtime(env, offline, target=None):
         finally:
             staging.unlink(missing_ok=True)
     env["RUSTY_V8_ARCHIVE"] = str(dest)
-    env["CLOUD_DRIVE_V8_FILENAME"] = f"v{version}-{name}"
     print(f"V8 静态库校验通过 · {dest}", flush=True)
 
 
@@ -236,18 +223,9 @@ def development_cargo(command):
             validate(TARGET, True)
         toolchain = command[1][1:] if len(command) > 1 and command[1].startswith("+") else None
         env = build_environment()
-        profile = profiles.read(ROOT)
-        if toolchain and profile["sources"]["rust"] != "system":
-            raise ValueError("当前环境已固定 Rust 版本，不能另外指定 +toolchain")
+        environment.bind_build(env, toolchain=toolchain)
         needs_v8 = action in ("build", "b", "clippy", "check", "c", "test", "t", "run", "r",
                               "doc", "d", "bench", "rustc")
-        parts = ("rust",) if action == "clean" else (profiles.build_parts() if needs_v8 else ("rust", "cargo"))
-        paths, _ = profiles.resolve(ROOT, profile["sources"], parts)
-        environment.bind_build(ROOT, env, paths, suite=action in ("clippy", "fmt"), toolchain=toolchain)
-        if "v8" in paths:
-            env["CLOUD_DRIVE_V8"] = str(paths["v8"])
-        if profile["network"] != "allow":
-            environment.offline_mode(env, True)
         if needs_v8:
             options = command[:command.index("--")] if "--" in command else command
             offline = ("--offline" in options or "--frozen" in options
@@ -328,7 +306,8 @@ def verify(args, env, base):
             shutil.rmtree(TARGET)
     env.pop("PYTHONOPTIMIZE", None)
     env["PROFILE"] = "release"
-    status, args.module_results = runner.run(ROOT, env, tasks, args.jobs)
+    status, results = runner.run(ROOT, env, tasks, args.jobs)
+    suites.record_results(ROOT, results)
     return status
 
 
@@ -350,44 +329,23 @@ def guide():
 程序总是读取自身旁边的 data/ 和 models/。运行仓库根目录与 dist/ 的程序
 会打开不同的实例。已有网盘升级前请备份并停机，确认版本兼容后，只替换
 原运行目录中的程序，保留原数据及模型。请勿从 .work/target/ 启动。
-用 {REPO} clean 清理项目中间文件。保留 dist/、环境、模型和运行数据。
+用 {REPO} clean 清理项目中间文件。保留 dist/、模型和运行数据。
 详细步骤见 docs/构建.md。""")
 
 
 def doctor(args):
     print(f"主机 {platform.system()} {platform.machine()} · Python {platform.python_version()}")
-    print("完整环境含 Windows x64 的 MSVC 和 SDK 或 macOS 的 CLT 和 SDK。Linux 需 C/C++ 编译器与开发头文件。")
-    profile = profiles.read(ROOT, args.profile)
-    print(profiles.summary(profile))
     env = build_environment()
-    parts = profiles.build_parts() + (profiles.UI if args.ui else ())
-    for part in parts:
-        print(f"  {part:<12} {profile['sources'][part][:12]}")
-    paths, info = profiles.resolve(ROOT, profile["sources"], parts)
-    environment.bind_build(ROOT, env, paths, suite=args.ui)
-    host = reports.host_info(ROOT, env)
-    args.observed_host = host
-    print("所选工具 · " + " · ".join(f"{k} {v}" for k, v in host.items() if k in ("sdk", "msvc", "CC", "CXX", "linker", "libc")))
-    environment.offline_mode(env, True)
-    versions = environment.required_tools(ROOT, env, args.ui, args.ui)
-    args.observed_versions = versions
-    environment.check_target(paths, versions, info)
+    args.offline = True
+    versions = environment.preflight(ROOT, args, env, prepare_runtime, suite=args.ui)
     for name, value in versions.items():
-        if isinstance(value, dict):
-            value = " · ".join(f"{k} {v}" for k, v in value.items() if v)
-        print(f"  {name:<12} {str(value).splitlines()[0]}")
-    if "v8" in paths:
-        env["CLOUD_DRIVE_V8"] = str(paths["v8"])
-    try:
-        prepare_runtime(env, True)
-        args.offline = True
-        environment.dependencies(ROOT, args, env, versions)
-    except (ValueError, OSError) as problem:
-        print(f"本地依赖不完整 · {problem}")
-        print("本机模式可用 fetch 补齐，已获取环境请重新获取本机环境或重新导入环境包。")
-        return 1
-    print("本地依赖预检通过 · " + reports.compare(ROOT, profile, versions, env))
+        print(f"  {name:<12} {value.splitlines()[0]}")
+    print("本机工具、链接与离线依赖预检通过")
     return 0
+
+
+def offline_option(command):
+    command.add_argument("--offline", action="store_true", help="仅使用已下载的依赖与本地资源")
 
 
 def parse(argv):
@@ -395,17 +353,17 @@ def parse(argv):
         formatter_class=argparse.RawDescriptionHelpFormatter,
         description="""个人网盘仓库工具 · 无参数启动图形界面
 
-  获取环境    env prepare 重新探测本机，或用 pack import 文件.zip 导入
-  全面测试    test --full 自动并发，可加 --jobs 1 串行运行
-  构建项目    build 预检后清理并构建，clean 单独清理中间文件
-  导出环境    pack export 文件名 仅导出本机获取且通过全面测试的环境""")
+  检查依赖    doctor 检查本机工具和缓存，fetch 下载构建依赖
+  测试项目    test --all 常规回归，--ui 增加浏览器，--full 再增加真实材料
+  构建项目    build 预检后清理并构建，clean 单独清理中间文件""")
     actions = parser.add_subparsers(title="命令参考", dest="action", required=True, metavar="操作")
-    actions.add_parser("clean", help="清理项目中间文件，保留 dist/、环境和数据")
+    actions.add_parser("clean", help="清理项目中间文件，保留 dist/ 和运行数据")
     actions.add_parser("guide", help="查看启动、停机、清理和升级说明")
-    commands.add_parsers(actions)
-    check = actions.add_parser("doctor", help="检查所选构建环境，不联网")
+    vcs.add_parser(actions)
+    gui = actions.add_parser("gui", help="打开本机仓库管理界面")
+    gui.add_argument("--no-browser", action="store_true", help="仅打印本机访问地址")
+    check = actions.add_parser("doctor", help="检查本机构建工具与依赖，不联网")
     check.add_argument("--ui", action="store_true", help="同时检查浏览器测试所需组件")
-    commands.selection(check, offline=False)
     helper = actions.add_parser("helper", help="管理 WebDAV、SFTP、SMB 备份助手")
     helper.add_argument("--install", action="store_true", help="校验后安装，默认仅离线检查")
     helper.add_argument("--directory", default=str(DIST), help="可执行文件所在目录，默认 dist")
@@ -421,28 +379,28 @@ def parse(argv):
     model.add_argument("pack", choices=("faces", "clip", "all"), nargs="?", default="all")
     model.add_argument("--dist", action="store_true", help="选择 dist/models 而非根目录 models")
     for option in (model, helper, video):
-        commands.selection(option)
+        offline_option(option)
     document = actions.add_parser("docs", help="从设计文档和插图生成离线 HTML")
     document.add_argument("--check", action="store_true", help="只核对版本与文档，不更新文件")
     for name, title in (("build", "清理并构建"), ("test", "运行 Rust 测试，加 --all 在 .work/ 内运行常规回归"),
                         ("verify", "核对文档，清理、构建、回归测试，通过后再发布"),
                         ("check", "检查全部目标"), ("fetch", "下载锁定的依赖")):
         command = actions.add_parser(name, help=title)
-        commands.selection(command)
+        offline_option(command)
         if name == "build":
             command.add_argument("--debug", action="store_true", help="构建调试版")
         if name == "test":
             command.add_argument("--list", action="store_true", help="列出可独立选择的测试模块和前置条件")
             command.add_argument("--only", action="extend", nargs="+", metavar="模块", help="只运行指定模块与必要的前置步骤")
             command.add_argument("--failed", action="store_true", help="局部重试最近一次模块测试的失败和阻塞项")
-            command.add_argument("--full", action="store_true", help="全面离线测试，通过后允许导出从本机获取的环境")
+            command.add_argument("--full", action="store_true", help="重新编译，运行含浏览器和真实材料的全面测试")
             command.add_argument("--filter", help="只运行名称含指定文本的 Rust 测试")
             command.add_argument("--all", action="store_true",
                                  help="检查文档，增量构建发布版并运行常规回归，保留 dist/")
         if name in ("test", "verify"):
             command.add_argument("--jobs", type=int, choices=range(1, 9), default=0, metavar="1..8",
                                  help="最多同时执行的模块数，默认自动，1 为串行")
-            command.add_argument("--real", choices=profiles.REAL,
+            command.add_argument("--real", choices=suites.EXTRAS,
                                  help="在常规回归上增加真实材料测试，媒体和视觉包含界面回归")
             command.add_argument("--ui", action="store_true",
                                  help="增加 Playwright 浏览器回归" + ("，包含 --all" if name == "test" else ""))
@@ -451,7 +409,7 @@ def parse(argv):
         presets = args.all or args.ui or bool(args.real)
         if sum((args.list, args.failed, bool(args.only), args.full, args.filter is not None, presets)) > 1:
             parser.error("请选择一个测试范围，--only、--failed、--list、--full 和 --filter 分别独立使用")
-        if args.list and (args.jobs or args.profile or args.offline):
+        if args.list and (args.jobs or args.offline):
             parser.error("查看模块清单请单独运行 test --list")
         if args.jobs and not (presets or args.full or args.only or args.failed):
             parser.error("--jobs 控制模块并发，请先选择测试模块、回归范围或全面测试")
@@ -490,40 +448,31 @@ def run_action(args):
         guide()
         return 0
     with repository_lock():
-        expected = os.environ.pop("CLOUD_DRIVE_EXPECTED_ENVIRONMENT", None)
-        if expected is not None and expected != profiles.active(ROOT):
-            raise ValueError("当前环境已被其他操作切换，请刷新仓库界面并确认环境后重试")
         if args.action == "git":
             return vcs.run(ROOT, args)
-        if args.action in ("env", "pack"):
-            if args.operation == "prepare":
-                return delivery.prepare_environment(ROOT, build_environment(), args.offline, prepare_runtime)
-            return delivery.run(ROOT, args)
         if args.action == "test" and args.failed:
-            args.only = reports.retry_ids(ROOT, profiles.read(ROOT, args.profile)["name"])
+            args.only = suites.retry_ids(ROOT)
             args.modules = suites.select(args.only)
-            print("局部重试 · " + "、".join(args.only) + " · 不会签发导出资格", flush=True)
-        if getattr(args, "full", False):
-            return delivery.full_test(ROOT, args)
+            print("局部重试 · " + "、".join(args.only), flush=True)
         if args.action == "doctor":
-            return reports.operation(ROOT, args, doctor)
+            return doctor(args)
+        if hasattr(args, "offline"):
+            args.offline |= os.getenv("CARGO_NET_OFFLINE", "").lower() in ("1", "true")
         if args.action == "clean":
             clean()
             return 0
         if args.action in ("helper", "media"):
-            if args.from_archive and profiles.read(ROOT, args.profile)["name"] != "system":
-                raise ValueError("完整环境不接受外部工具覆盖，请直接安装当前环境内的工具")
             return assets.helper(ROOT, build_environment(), args)
         if args.action == "models":
             return assets.models(ROOT, build_environment(), args)
         if args.action == "docs":
             docs(args.check)
             return 0
-        return reports.operation(ROOT, args, compile_action)
+        return compile_action(args)
 
 
 def compile_action(args):
-    real_mode = getattr(args, "real", None)
+    real_mode = "all" if getattr(args, "full", False) else getattr(args, "real", None)
     if real_mode in ("media", "vision", "all"):
         args.ui = True
     preset = args.action == "verify" or (args.action == "test" and (args.all or args.ui or real_mode))
@@ -542,33 +491,19 @@ def compile_action(args):
         validate(TARGET / profile_dir, True)
         validate(TARGET / profile_dir / PROGRAM, False)
     env = build_environment()
-    try:
-        profile, versions = environment.preflight(ROOT, args, env, prepare_runtime, suite=suite)
-    except (ValueError, OSError):
-        if os.name == "nt" and hasattr(args, "observed_versions"):
-            args.observed_host = reports.host_info(ROOT, env)
-        raise
-    print(reports.compare(ROOT, profile, versions, env))
-    status = 1
-    try:
-        if suite:
-            with tempfile.TemporaryDirectory(dir=WORK / "tmp", prefix="suite-") as temp:
-                versions["suite_session"] = Path(temp).name
-                with environment.browser_session(ROOT, profile, env, versions) as session:
-                    result = verify(args, session, Path(temp))
-            if not result and runner.stop_requested(env):
-                result = 130
-            if not result:
-                if args.action == "verify":
-                    publish("release")
-                elif not args.full:
-                    print("所选测试通过，dist/ 保持原样。")
-            status = result
+    environment.preflight(ROOT, args, env, prepare_runtime, suite=suite)
+    if not suite:
+        return cargo_action(args, env)
+    with tempfile.TemporaryDirectory(dir=WORK / "tmp", prefix="suite-") as temp:
+        result = verify(args, env, Path(temp))
+    if not result and runner.stop_requested(env):
+        return 130
+    if not result:
+        if args.action == "verify":
+            publish("release")
         else:
-            status = cargo_action(args, env)
-        return status
-    finally:
-        reports.record(ROOT, args, env, profile, versions, status)
+            print("所选测试通过，dist/ 保持原样。")
+    return result
 
 
 def cargo_action(args, env):

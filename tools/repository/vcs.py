@@ -5,11 +5,11 @@ import os
 from pathlib import Path
 import re
 import stat
+import shutil
 import subprocess
 import zipfile
 
-from . import packages
-from .paths import directory, digest, program_path, validate
+from .paths import directory, digest, load, program_path, save_json, validate
 
 
 ACTIONS = {
@@ -106,11 +106,57 @@ def _tree(root, sha, env=None):
     _guard(_read(root, "ls-tree", "-rz", "--name-only", sha, env=env))
 
 
+def _owner(folder):
+    info = folder.stat()
+    return {"name": folder.name, "device": info.st_dev, "inode": info.st_ino}
+
+
+def _finish_export(record, current=None):
+    """A failed or interrupted export may only remove its own temporary archive."""
+    owner = load(record)
+    if owner is None and current is None:
+        return
+    name = (owner or {}).get("name")
+    if (not isinstance(name, str) or not re.fullmatch("git-[0-9a-f]{16}", name)
+            or (current is not None and name != current.name)):
+        raise ValueError(f"暂存目录归属不明，请先核对 {record}")
+    folder = record.parent / name
+    try:
+        if validate(folder, True):
+            if owner != _owner(folder):
+                raise ValueError(f"暂存目录已被替换，请先核对 {folder} 和 {record}")
+            if any(p.name != "git.zip" or not validate(p, False, deleting=True) for p in folder.iterdir()):
+                raise ValueError(f"暂存目录含未知文件，请先核对 {folder}")
+            shutil.rmtree(folder)
+        record.unlink()
+    except OSError as exc:
+        error = PermissionError if isinstance(exc, PermissionError) else OSError
+        raise error(f"暂存清理未完成 {folder}。请解除占用或检查权限后重试 git export · {exc}") from exc
+
+
+@contextmanager
+def _staging(root):
+    parent = directory(root, ".work", "tmp", create=True)
+    record = parent / ".git-export.json"
+    _finish_export(record)
+    folder = parent / ("git-" + os.urandom(8).hex())
+    folder.mkdir(mode=0o700)
+    try:
+        save_json(record, _owner(folder))
+    except BaseException:
+        folder.rmdir()
+        raise
+    try:
+        yield folder
+    finally:
+        _finish_export(record, folder)
+
+
 @contextmanager
 def _archive(root, env=None):
     sha = _read(root, "rev-parse", "--verify", "HEAD", env=env)
     _tree(root, sha, env)
-    with packages.staging(root, "git") as folder:
+    with _staging(root) as folder:
         path = Path(folder) / "git.zip"
         with path.open("xb") as output:
             if _git(root, "archive", "--format=zip", sha, env=env, stdout=output).returncode:

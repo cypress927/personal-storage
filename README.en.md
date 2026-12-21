@@ -14,7 +14,7 @@ A single Rust executable includes SQLite, the web interface and offline OCR for 
 
 ## Quick start
 
-If you already have the executable, skip to [Running the server](#running-the-server). Building from source requires Python 3.9+. You can import a trusted environment ZIP for your operating system and architecture or use [development tools installed on your computer](docs/构建.md#开发机要准备什么).
+If you already have the executable, skip to [Running the server](#running-the-server). Building from source requires Python 3.9+, a recent stable Rust toolchain with Cargo and the native development tools listed below.
 
 ```sh
 git clone https://github.com/cypress927/personal-storage.git
@@ -23,18 +23,13 @@ cd personal-storage
 
 Run `python3 repo.py` or `py -3 repo.py` on Windows to open the local repository manager. Closing the tab leaves the current task running. Use the full address printed in the terminal to return. Choose **Exit** (退出) when the task finishes to shut down the manager.
 
-1. Open **Get environment** (获取环境) and choose a source. Return here to refresh local tools or switch packages at any time. The previous selection stays in place if the operation fails.
-   - **Import a package** (导入环境包). Paste the ZIP path or pick a file from `resources/` or `resources/exports/`. Once imported, you can build offline without installing Rust. Linux still needs native compilers and development headers.
-   - **Use local tools** (获取本机环境). The manager detects installed tools and downloads missing dependencies, models and test resources.
-2. Open **Build project** (构建项目), stop any server using the executable in `dist/`, then choose **Start build** (开始构建). You can build without running the full test suite. Once preflight checks pass, the build clears previous compiler output and the old executable in `dist/`. Start the new server with the command below.
-
-The command line uses the same environment. Run `python3 repo.py pack import "/path/to/environment.zip"` to import a package or `python3 repo.py env prepare` to collect local tools. If no environment is selected, the build command below can use your installed Rust and C/C++ tools directly. The first build may need internet access.
+Choose **Build project → Start build** (构建项目 → 开始构建) or run the build command below. The first build may download dependencies pinned by `Cargo.lock` and a verified V8 static library. Stop any server using the executable in `dist/` first. After preflight checks pass, the build removes previous compiler output and the old executable before compiling the new one. You can build without running the test suite.
 
 | Platform | Native toolchain | Build | Run |
 | --- | --- | --- | --- |
-| macOS | Command Line Tools and the macOS SDK are included in a complete package. Use an independent Python installation if the system CLT is absent. | `python3 repo.py build` | `./dist/cloud-drive` |
+| macOS | Xcode Command Line Tools | `python3 repo.py build` | `./dist/cloud-drive` |
 | Linux | C/C++ compilers and system development headers | `python3 repo.py build` | `./dist/cloud-drive` |
-| Windows PowerShell (x64) | Packages include [MSVC](docs/构建.md#便携-msvc) and the [Windows SDK](docs/构建.md#windows-sdk). Check the tools’ license terms for each device. | `py -3 repo.py build` | `.\dist\cloud-drive.exe` |
+| Windows PowerShell (x64) | Rust MSVC toolchain, Visual Studio C++ Build Tools and Windows SDK | `py -3 repo.py build` | `.\dist\cloud-drive.exe` |
 
 Open [http://127.0.0.1:7878/](http://127.0.0.1:7878/) and create the administrator account. Upload a file or photo to get started. **The interface is in Simplified Chinese.** This guide includes the Chinese labels for key controls.
 
@@ -139,7 +134,7 @@ The visual index samples once per second by default. OCR, face grouping, scene a
 3. Enable the features you want. All three are off by default. Try **Advanced search → Semantic search** (高级搜索 → 语义搜索) with a Chinese phrase such as `一只猫` (“a cat”). Review suggested matches before organizing photos. The host can analyze still images from JPEG, PNG, WebP, BMP and GIF files. Your browser may display other formats such as HEIC that the host cannot analyze.
 4. To remove a pack, turn off every feature that uses it, then confirm **Remove** (移除). Photos, manual tags and existing indexes stay intact.
 
-Only a local administrator can manage model files from the web interface. You can also run these commands from the repository root for a server in `dist/`. On Windows, replace `python3` with `py -3`.
+Only a local administrator can manage model files from the server’s web interface. Building the executable leaves model installation optional. To install both packs into `dist/models/`, choose **Build project → Install media models** (构建项目 → 安装媒体模型) in the repository manager or run these commands from the repository root. On Windows, replace `python3` with `py -3`.
 
 ```sh
 python3 repo.py models install all --dist
@@ -348,19 +343,9 @@ The [development principles](AGENTS.md) explain how this project keeps shared ru
 
 The Rust server uses Axum and Tokio. It limits concurrency for blocking work and serializes SQLite writes. Upload, verification, saving and storage reclamation are separate steps. The server checks operation IDs, chunk offsets, hashes and revisions so retries can safely resume. For OCR, photo analysis and semantic queries, the host launches the same executable as a child process on demand. It runs embedded V8 and WebAssembly and exits after a period of inactivity. The main process rechecks the account, version and settings before committing results. The repository bundles Vue 3, JavaScript, CSS and Lucide icons. See `web/` and the running server’s `/licenses` page for licenses.
 
-To [package an environment](docs/构建.md#开发者交付完整环境), choose **Use local tools** (获取本机环境), **Run full tests** (运行全面测试), then **Export environment package** (导出环境包). The equivalent commands are shown below.
+Independent tests run in parallel. Omit `--jobs` for automatic scheduling. For routine checks, run `python3 repo.py test --all`. The full suite also requires a browser and real test data. The first run may download models, helpers and sample images, and compile the speech tool. See the [build guide](docs/构建.md#测试需要哪些额外工具) for prerequisites.
 
-```sh
-python3 repo.py env prepare
-python3 repo.py test --full --jobs 4
-python3 repo.py pack export release-kit
-```
-
-The full suite [checks dependency origins](docs/构建.md#全面测试中的读取审计) during the actual build and tests. It requires x64 MSBuild Tracker on Windows, sandbox-exec on macOS or strace on Linux. Regular builds and partial tests can run without these tools.
-
-Independent tests run in parallel. Omit `--jobs` for automatic scheduling. Export requires the same local environment and source that passed the full suite. Each successful refresh requires a new full test before export. Keep the source separately from `resources/exports/release-kit.zip`, which contains the environment and its validation record. Imported environments can be retested but cannot be re-exported. Keep the original ZIP and check platform license terms before transferring tools.
-
-**Build project → Clean intermediate files** (构建项目 → 清理中间文件) or `python3 repo.py clean` removes only `.work/target/` and `.work/cache/clang/`. It preserves `dist/`, the environment and downloaded dependencies. Once preflight checks pass, `build` and `verify` clear `.work/target/` and remove the previous executable for this platform from `dist/`. If compilation or verification fails after that, fix the issue and rebuild. Back up and stop the server before upgrading.
+**Build project → Clean intermediate files** (构建项目 → 清理中间文件) or `python3 repo.py clean` removes only `.work/target/` and `.work/cache/clang/`. It preserves `dist/` and downloaded dependencies. Once preflight checks pass, `build` and `verify` clear `.work/target/` and remove the previous executable for this platform from `dist/`. If compilation or verification fails after that, fix the issue and rebuild. Back up and stop the server before upgrading.
 
 Run `python3 repo.py docs` after editing the design document or illustrations. The [developer guide](AGENTS.md) maps common scenarios to code and regression tests.
 
@@ -371,7 +356,7 @@ Run `python3 repo.py docs` after editing the design document or illustrations. T
 | Rust unit tests only | `python3 repo.py test` | Keeps `dist/` intact |
 | Check docs, formatting, Clippy, repository tools, Rust tests and all API suites | `python3 repo.py test --all` | Builds incrementally in `.work/` and preserves `dist/` on success or failure |
 | Include browser interaction, zoom and scrolling | `python3 repo.py test --ui` | Includes `--all` and preserves `dist/` |
-| Test a complete environment | `python3 repo.py test --full` | Rebuilds test artifacts and runs browser and real resource tests. Preserves `dist/`. Partial tests cannot authorize export. |
+| Run the full suite | `python3 repo.py test --full` | Rebuilds test artifacts, runs browser and real resource tests and preserves `dist/`. |
 | Clean build, verify and publish the executable | `python3 repo.py verify --ui` | Checks docs before cleaning and publishes only after all checks pass. Omit `--ui` to skip browser tests |
 
 Use `--offline` with cached dependencies. Browser tests need Node.js, Playwright and Chromium. Tests run in temporary instances under `.work/`. To rerun one suite on macOS or Linux after a release build, use a command such as `PROFILE=release ./dev python3 -B tests/jobs.py` or `PROFILE=release ./dev node tests/ui.cjs`.

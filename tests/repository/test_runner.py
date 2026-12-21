@@ -77,14 +77,6 @@ class RunnerTests(unittest.TestCase):
             self.assertTrue(Path(name).is_relative_to(self.root / ".work"))
             self.assertFalse(Path(name).exists())
 
-    def test_audit_interrupt_requests_stop_and_waits_for_the_child(self):
-        original = signal.getsignal(signal.SIGINT)
-        with runner.interrupt(self.stop) as stopped:
-            signal.getsignal(signal.SIGINT)(signal.SIGINT, None)
-            self.assertTrue(stopped.is_set())
-            self.assertTrue(runner.stop_requested(self.env))
-        self.assertEqual(signal.getsignal(signal.SIGINT), original)
-
     def test_serial_and_parallel_fail_the_same_dependents_only(self):
         tasks = [task("final", needs=("api",)), task("build", locks=("cargo",)),
                  task("api", needs=("build",)), task("fmt", locks=("cargo",)), task("docs")]

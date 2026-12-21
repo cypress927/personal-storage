@@ -56,11 +56,10 @@ class RepositoryTests(unittest.TestCase):
         spec.loader.exec_module(module)
         self.repo = module
         # These cases exercise process order and cleanup using fake compilers.
-        # Real preflight and persistent reports have independent isolation tests.
+        # Real preflight has independent isolation tests.
         for target, name, value in ((module.environment, "required_tools", {}),
                                     (module.environment, "dependencies", None),
-                                    (module.environment, "executable", None),
-                                    (module.reports, "compare", ""), (module.reports, "record", None)):
+                                    (module.environment, "executable", None)):
             mock = patch.object(target, name, return_value=value)
             method = mock.start()
             if name == "executable":
@@ -154,12 +153,19 @@ class RepositoryTests(unittest.TestCase):
             self.assertIn("运行与部署", output.getvalue())
             self.assertIn("http://127.0.0.1:7878/", output.getvalue())
 
-    def test_stale_gui_environment_cannot_build_with_a_different_source(self):
-        write(self.output)
-        with patch.dict(os.environ, CLOUD_DRIVE_EXPECTED_ENVIRONMENT="a" * 64), \
-                self.assertRaisesRegex(ValueError, "切换"):
-            self.invoke("build")
-        self.assertEqual(self.output.read_bytes(), b"keep")
+    def test_local_build_ignores_old_environment_settings_and_preserves_private_files(self):
+        self.protected.append(write(self.root / ".local/settings.json"))
+        self.protected.append(write(self.root / "resources/packages/broken.zip"))
+        self.assertEqual(self.invoke("build", "--offline", compiler=self.fake_compiler()), 0)
+
+    def test_full_requires_real_materials_before_cleanup(self):
+        self.protected.extend([write(self.output), write(self.stale)])
+        with patch.object(self.repo, "docs"), patch.object(self.repo, "prepare_runtime"), \
+                patch.object(self.repo.real, "stage", side_effect=ValueError("missing")) as stage, \
+                self.assertRaisesRegex(ValueError, "missing"):
+            self.invoke("test", "--full", "--offline")
+        self.assertTrue(stage.call_args.kwargs["strict"])
+        self.assertEqual(stage.call_args.args[4], self.repo.suites.preset(True, "all", True))
 
     def test_rust_filter_only_runs_selected_tests(self):
         def run(cmd, **kwargs):

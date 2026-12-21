@@ -109,13 +109,13 @@ function setupTests() {
     stop.disabled = Boolean(pending || retryRequest || job?.stopping || !running() ||
                             !job.modules?.some(unfinished));
     stop.toggleAttribute("data-progress", pending?.action === "stop");
-    retry.disabled = disabled || job?.active !== state?.active;
+    retry.disabled = disabled;
   }
 
   stop.onclick = () => update("run", {action: "stop", id: job.id});
   retry.onclick = () => {
-    // A different terminal may have replaced the latest report since this run.
-    const values = {suite: "only", modules: failed().map(row => row.id), active: job.active};
+    // Use the visible job’s failed IDs even if another terminal has run more tests.
+    const values = {suite: "only", modules: failed().map(row => row.id)};
     options(values);
     submit(retry, "test", values);
   };
@@ -138,50 +138,19 @@ function setupTests() {
     $("button", row).disabled = !result.log;
   }
 
-  function fullInfo() {
-    if (running() && job.action !== "full") return "正在" + labels[job.action] + "，请等操作结束后再运行全面测试。";
-    if (!ready()) return "请先获取环境。";
-    const scope = "重新编译，保留 dist 中的程序。全部模块、读取审计和材料复核都需通过。";
-    if (state.kind === "imported") return scope + "导入的环境包可以复测，不能再次导出。";
-    return scope + (state.canExport && !running() ? "重新测试将使原来的通过记录失效。" : "通过后可导出本机环境。");
-  }
-
-  // Phase messages are hints. Only the final job status can confirm success.
-  function fullHint(allPassed) {
-    const log = job.log;
-    if (job.status === "success") return "全部模块、读取审计和材料复核均已通过。";
-    if (job.status === "stopped") return "全面测试已停止，可重新运行全面测试。";
-    const reviewing = /^正在复核测试使用的全部材料和源码/m.test(log);
-    if (job.status === "failed") {
-      if (reviewing) return "全面测试在材料复核或保存结果时失败，请查看总日志。";
-      // A previous failure may also appear in the history printed during preflight.
-      if (/^(?:操作未完成，)?读取审计未通过/m.test(log)) return "读取审计未通过，请查看总日志，处理后重新运行全面测试。";
-      return allPassed ? "模块已通过，全面测试未通过。请查看总日志。" : "未能启动测试模块，请查看总日志。";
-    }
-    if (reviewing) return "读取审计已通过，正在复核环境材料和源码。";
-    if (/^正在核对读取审计证据/m.test(log)) return "正在核对读取审计证据，完成材料复核后才能确认结果。";
-    if (allPassed) return "模块已通过，正在核对读取审计结果和环境材料。";
-    if (/^正在校验和准备 /m.test(log)) return "正在审计依赖来源并准备测试材料。";
-    return /^正在启动读取审计/m.test(log) ? "正在启动读取审计。" : "正在检查环境与测试材料。";
-  }
-
-  function testHint(items, errors, passed) {
+  function testHint(items, errors) {
     if (running() && job.stopping) return "已收到停止请求，不再启动新模块，正在等待已启动的模块收尾。";
     if (running() && items.some(unfinished)) {
-      return (job.action === "full" ? "正在运行测试并审计依赖读取。" : "") +
-        "展开模块查看日志。停止后不再启动新模块，已启动的模块会运行至结束。";
+      return "展开模块查看日志。停止后不再启动新模块，已启动的模块会运行至结束。";
     }
-    if (!running() && errors) return job.active === state.active
-      ? "仅重试失败、受阻的模块及其前置步骤。局部重试不授予完整环境导出资格。"
-      : "环境已变化，请在全面测试页重新选择模块。";
-    if (job.action === "full") return fullHint(items.length && passed === items.length);
-    if (running()) return items.length ? "模块已结束，正在汇总结果。" : "正在检查环境与测试材料。";
-    return items.length ? "展开模块查看结果与日志。" : "请查看下方总日志。";
+    if (running()) return items.length ? "模块已结束，正在汇总结果。" : "正在检查依赖与测试材料。";
+    if (job.status === "stopped") return "测试已停止，可重新运行测试。";
+    if (errors) return "局部重试只运行失败、受阻的模块及其前置步骤。";
+    if (job.status === "failed") return items.length ? "测试未通过，请查看总日志。" : "未能启动测试模块，请查看总日志。";
+    return "展开模块查看结果与日志。";
   }
 
   function render() {
-    const info = fullInfo();
-    if ($("#full-info").textContent !== info) $("#full-info").textContent = info;
     const items = job?.modules;
     $("#test-progress").hidden = !items;
     if (results.dataset.job !== job?.id) {
@@ -203,7 +172,7 @@ function setupTests() {
       ["已结束模块 " + done + " / " + items.length, "通过 " + passed, errors && "失败或受阻 " + errors]
         .filter(Boolean).join(" · ") : running() ? "正在准备测试" : "未启动测试模块";
     const hint = $("#test-hint");
-    const message = testHint(items, errors, passed);
+    const message = testHint(items, errors);
     hint.classList.toggle("error", job.status === "failed" && !errors);
     if (hint.textContent !== message) hint.textContent = message;
 

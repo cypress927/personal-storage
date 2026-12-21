@@ -16,10 +16,10 @@ from zipfile import BadZipFile, ZipFile
 sys.dont_write_bytecode = True
 if __package__:
     from .rclone import ROOT, digest, regular, verify
-    from .repository.environment import speech_cmake
+    from .repository.paths import program_path
 else:
     from rclone import ROOT, digest, regular, verify
-    from repository.environment import speech_cmake
+    from repository.paths import program_path
 
 
 VERSION = "8.1.3-2"
@@ -73,6 +73,34 @@ def fetch(target, url, expected, local):
     with stream, target.open("xb") as dst:
         if digest(stream, dst) != expected:
             raise ValueError(f"{target.name} 的 SHA-256 不匹配，原工具未更改")
+
+
+def speech_cmake(env):
+    """Prefer PATH, then Visual Studio's CMake even outside a developer prompt."""
+    try:
+        return program_path(env, "cmake")
+    except FileNotFoundError:
+        pass
+    if platform.system() != "Windows":
+        raise ValueError("构建语音工具需要 CMake 和 C++ 编译器，请安装 CMake 并确认可从 PATH 运行")
+    vs = Path(env.get("VSINSTALLDIR", ""))
+    vc = Path(env.get("VCTOOLSINSTALLDIR", ""))
+    if not vs.is_absolute() and vc.is_absolute() and vc.parts[-4:-1] == ("VC", "Tools", "MSVC"):
+        vs = vc.parents[3]
+    if not vs.is_absolute():
+        base = Path(env.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)"))
+        query = base / "Microsoft Visual Studio/Installer/vswhere.exe"
+        if query.is_absolute() and regular(query):
+            result = subprocess.run([query, "-latest", "-products", "*", "-requires",
+                                     "Microsoft.VisualStudio.Component.VC.CMake.Project",
+                                     "-property", "installationPath", "-utf8"], env=env, capture_output=True)
+            if not result.returncode:
+                vs = Path(result.stdout.decode("utf-8-sig").strip())
+    cmake = vs / "Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin/cmake.exe"
+    if cmake.is_absolute() and regular(cmake) and os.access(cmake, os.X_OK):
+        return str(cmake)
+    raise ValueError("未找到 CMake。请在 Visual Studio Installer 中检查「用于 Windows 的 C++ CMake 工具」，"
+                     "或将 CMake 加入 PATH 后重新启动仓库工具")
 
 
 def compile_speech(staged, exe, args):

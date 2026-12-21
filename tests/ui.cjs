@@ -10,7 +10,7 @@ if (process.argv.length > 3 || ![undefined, "--layout-only", "--skip-layout"].in
   throw new Error("用法：node tests/ui.cjs [--layout-only | --skip-layout]");
 }
 const layoutOnly = mode === "--layout-only";
-const { chromium } = require(process.env.CLOUD_DRIVE_PLAYWRIGHT || "playwright");
+const { chromium } = require("playwright");
 const {work,createInstance,closeInstance} = require("./ui_cleanup.cjs");
 const root = createInstance(layoutOnly ? "layout-" : "ui-");
 const program=process.platform==="win32"?"cloud-drive.exe":"cloud-drive";

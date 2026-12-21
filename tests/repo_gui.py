@@ -20,9 +20,6 @@ def run(root):
     shutil.copytree(ROOT / "tools/repository", root / "tools/repository")
     for name in ("repo.py", "Cargo.toml", "Cargo.lock"):
         shutil.copyfile(ROOT / name, root / name)
-    exports = root / "resources/exports"
-    exports.mkdir(parents=True)
-    (exports / "坏包.zip").write_bytes(b"incomplete")
     # Exercise the actual GUI → repo.py → scheduler route without recursively
     # spawning this checkout's complete repository tests.
     (root / "tests").mkdir()
