@@ -93,11 +93,11 @@ def required_tools(root, env, suite, ui, *, rust=True, selected=None, problems=N
         versions["node"] = probe(root, env, node, "--version")
         if not versions["node"]:
             raise ValueError("界面测试需要 Node.js，请先安装并加入 PATH")
-        versions.update(browser_tools(root, env, node))
+        versions.update(browser_tools(root, env, node, versions["node"]))
     return versions
 
 
-def browser_tools(root, env, node):
+def browser_tools(root, env, node, node_version):
     """Use the same Node module resolution and Chromium cache as the test scripts."""
     local = root / ".work/node_modules"
     if local.is_dir():
@@ -109,11 +109,22 @@ def browser_tools(root, env, node):
     if not resolved:
         raise ValueError("无法加载 Playwright，请按 docs/构建.md 安装 Playwright 与 Chromium")
     core = Path(resolved).parent
-    manifest = load(core / "browsers.json", {})
-    shell = next((item for item in manifest.get("browsers", [])
-                  if item["name"] == "chromium-headless-shell"), {})
+    package = load(Path(resolved), {})
+    version = package.get("version")
+    engines = package.get("engines", {})
+    if not isinstance(version, str) or not version or not isinstance(engines, dict):
+        raise ValueError("无法识别 Playwright 版本，请重新安装 Playwright")
+    minimum = re.fullmatch(r">=\s*(\d+)", str(engines.get("node", "")))
+    major = re.match(r"v(\d+)", node_version)
+    if minimum and (not major or int(major[1]) < int(minimum[1])):
+        raise ValueError(f"当前 Playwright 需要 Node.js {minimum[1]} 或以上版本")
+    browsers = load(core / "browsers.json", {}).get("browsers")
+    if not isinstance(browsers, list):
+        raise ValueError("无法识别浏览器清单，请重新安装 Playwright")
+    shell = next((item for item in browsers
+                  if isinstance(item, dict) and item.get("name") == "chromium-headless-shell"), {})
     revision = shell.get("revision", "")
-    if not re.fullmatch(r"[0-9]+", revision):
+    if not isinstance(revision, str) or not re.fullmatch(r"[0-9]+", revision):
         raise ValueError("找不到 Playwright 对应的 Chromium 版本，请重新安装 Playwright")
     custom = env.get("PLAYWRIGHT_BROWSERS_PATH")
     if custom == "0":
@@ -134,7 +145,7 @@ def browser_tools(root, env, node):
         raise ValueError(f"缺少 Chromium {folder}，请按 docs/构建.md 安装对应的无头浏览器")
     # The GUI fixture changes HOME to isolate its own instance.
     env["PLAYWRIGHT_BROWSERS_PATH"] = str(cache)
-    return {"playwright": load(Path(resolved))["version"], "chromium": revision}
+    return {"playwright": version, "chromium": revision}
 
 
 def link_probe(root, env):
