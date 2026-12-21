@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+import repo
 from tools import media, rclone
 from tools.repository import assets, environment, real, suites
 
@@ -162,6 +163,75 @@ class RealMaterialTests(unittest.TestCase):
         (source / "clip.onnx").unlink()
         assets.stage(self.root, dict(os.environ), "clip", self.base, offline=True, cache=True)
         self.assertEqual((self.base / "models/clip.onnx").read_bytes(), b"clip")
+
+    def test_visual_install_repairs_only_missing_files_from_mixed_local_sources(self):
+        (self.root / ".work/tmp").mkdir(parents=True)
+        tools = self.root / "tools"
+        tools.mkdir()
+        shutil.copy(Path(media.__file__).with_name("models.py"), tools)
+        (tools / "model-sources.json").write_text("{}")
+        (tools / "models.json").write_text(json.dumps([
+            dict(pack="faces", name=name, size=len(name), sha256=hashlib.sha256(name.encode()).hexdigest())
+            for name in ("first", "second", "third")
+        ]))
+        dest = self.root / "dist/models"
+        for folder, name in [(dest, "first"), (self.root / "models", "second"),
+                             (self.root / ".work/media/models", "third")]:
+            folder.mkdir(parents=True)
+            (folder / name).write_bytes(name.encode())
+        (dest / "second").write_bytes(b"broken")
+        original = (dest / "first").stat().st_mtime_ns
+        args = SimpleNamespace(command="install", pack="faces", dist=True, offline=True)
+        for _ in range(2):
+            self.assertEqual(assets.models(self.root, dict(os.environ), args), 0)
+            self.assertEqual((dest / "first").stat().st_mtime_ns, original)
+            for name in ("first", "second", "third"):
+                self.assertEqual((dest / name).read_bytes(), name.encode())
+
+    def test_default_models_target_dist_and_only_install_tools_when_requested(self):
+        dest = self.root / "dist"
+        with patch.object(media, "speech_model") as speech, \
+                patch.object(assets, "install_helper", return_value=0) as install, \
+                patch.object(assets.subprocess, "run", return_value=SimpleNamespace(returncode=0)) as run:
+            for options in ([], ["install", "all", "--dist"]):
+                args = repo.parse(["models", *options])
+                self.assertEqual(assets.models(self.root, self.env, args), 0)
+                self.assertEqual(run.call_args.args[0], [*self.python, "tools/models.py", "install", "all", "--dist"])
+                speech.assert_called_with(dest, check=False, offline=False)
+                install.assert_not_called()
+            args = repo.parse(["models", "--offline", "--with-tools"])
+            self.assertEqual(assets.models(self.root, self.env, args), 0)
+            self.assertIn("--offline", run.call_args.args[0])
+            speech.assert_called_with(dest, check=False, offline=True)
+            self.assertEqual([call.args[2:] for call in install.call_args_list],
+                             [(dest, part, True) for part in ("ffmpeg", "speech", "rclone")])
+            run.reset_mock()
+            install.reset_mock()
+            args = repo.parse(["models", "verify", "--with-tools"])
+            self.assertEqual(assets.models(self.root, self.env, args), 0)
+            self.assertEqual([call.args[0] for call in run.call_args_list], [
+                [*self.python, "tools/models.py", "verify", "all", "--dist"],
+                *[assets.command(dest, part, check=True) for part in ("ffmpeg", "speech", "rclone")]])
+            speech.assert_called_with(dest, check=True, offline=False)
+            install.assert_not_called()
+            self.assertFalse(dest.exists())
+            run.reset_mock()
+            args = repo.parse(["models", "install", "speech", "--root"])
+            self.assertEqual(assets.models(self.root, self.env, args), 0)
+            speech.assert_called_with(self.root, check=False, offline=False)
+            run.assert_not_called()
+
+    def test_models_propagate_failures_before_starting_more_work(self):
+        args = repo.parse(["models", "--with-tools"])
+        with patch.object(media, "speech_model") as speech, \
+                patch.object(assets, "install_helper", return_value=8) as install, \
+                patch.object(assets.subprocess, "run", return_value=SimpleNamespace(returncode=7)) as run:
+            self.assertEqual(assets.models(self.root, self.env, args), 7)
+            speech.assert_not_called()
+            install.assert_not_called()
+            run.return_value.returncode = 0
+            self.assertEqual(assets.models(self.root, self.env, args), 8)
+            install.assert_called_once()
 
     def test_windows_speech_cmake_uses_path_then_visual_studio(self):
         vs = self.root / "Visual Studio"

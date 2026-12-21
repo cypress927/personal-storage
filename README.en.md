@@ -33,9 +33,13 @@ Stop any server using the executable in `dist/` first. The manager runs its `cle
 | Linux | C/C++ compilers and system development headers | `python3 repo.py build` | `./dist/cloud-drive` |
 | Windows PowerShell (x64) | Rust MSVC toolchain, Visual Studio C++ Build Tools and Windows SDK | `py -3 repo.py build` | `.\dist\cloud-drive.exe` |
 
+To deploy the executable with [all models](#optional-local-models) (about 358 MB), choose **Build project → Download all models** (构建项目 → 下载全部模型) after building, or run `python3 repo.py models` (`py -3 repo.py models` on Windows). To include video decoding, speech transcription and network backup tools, first select **Also install runtime tools** (同时安装运行工具) or add `--with-tools` to the model command. Building the speech tool from source requires CMake and a C++ compiler.
+
+For a fresh installation, copy the executable and any `models/` and `helpers/` directories from `dist/` into a dedicated empty directory. **Leave any existing `data/` directory behind.**
+
 Open [http://127.0.0.1:7878/](http://127.0.0.1:7878/) and create the administrator account. Upload a file or photo to get started. **The interface is in Simplified Chinese.** This guide includes the Chinese labels for key controls.
 
-> **The server uses `data/`, `models/` and `helpers/` beside the executable.** The commands above use `dist/data/` and `dist/models/`. For a long-term installation, copy the executable into a dedicated empty directory before starting it. Version 0.9.0 uses a new database schema. It cannot open or migrate 0.8.0 or earlier instances or backups. Keep the previous executable and its entire installation directory while trying this version in a separate empty directory.
+> **The server uses `data/`, `models/` and `helpers/` beside the executable.** Running the server from `dist/` uses `dist/data/`. Version 0.9.0 uses a new database schema. It cannot open or migrate 0.8.0 or earlier instances or backups. Keep the previous executable and its entire installation directory while trying this version in a separate empty directory.
 
 ## Running the server
 
@@ -141,19 +145,16 @@ The visual index samples once per second by default. OCR, face grouping, scene a
 
 ### Optional local models
 
+**Deploying from source.** The build produces only the executable. Run `python3 repo.py models` to put the face and Chinese image–text models and licenses in `dist/models/` and the speech model in `dist/helpers/ggml-base.bin`. This command leaves analysis settings unchanged and skips verified files. You can download the speech model without compiling the speech tool. Choose **Verify models** (校验模型) or run `python3 repo.py models verify` for an offline check. Add `--with-tools` to check the tools as well.
+
+For a single model, run `python3 repo.py models install faces` or substitute `clip` or `speech` for `faces`. Add `--offline` to use only local files. Use `--root` if the executable is in the repository root. See the [build guide in Chinese](docs/构建.md#媒体模型和离线资源).
+
+**Managing a running server.** Only a local administrator can manage the two [visual model packs](docs/照片分析模型.md) in the web interface. Avoid simultaneous writes from the script and web interface. After using the script, choose **Refresh model status** (刷新模型状态).
+
 1. Sign in as the administrator on the host computer using its local address. Open **Admin → Media indexes → Media analysis models** (管理员 → 媒体索引 → 媒体分析模型) and choose **Download and install** (下载并安装). The two fixed packs provide face grouping (7.41 MB) and Chinese image–text matching for scenes, objects and semantic search (202.23 MB). OCR is already bundled.
 2. The host downloads from fixed sources, verifies sizes and SHA-256 hashes and installs into the running instance’s `models/` directory. You can close the browser and return to check progress, cancel a download, retry, verify or repair a pack. Restart an interrupted download manually after server shutdown.
 3. Enable the features you want. All three are off by default. Try **Advanced search → Semantic search** (高级搜索 → 语义搜索) with a Chinese phrase such as `一只猫` (“a cat”). Review suggested matches before organizing photos. The host can analyze still images from JPEG, PNG, WebP, BMP and GIF files. Your browser may display other formats such as HEIC that the host cannot analyze.
 4. To remove a pack, turn off every feature that uses it, then confirm **Remove** (移除). Photos, manual tags and existing indexes stay intact.
-
-Only a local administrator can manage model files from the server’s web interface. Building the executable leaves model installation optional. To install both packs into `dist/models/`, choose **Build project → Install media models** (构建项目 → 安装媒体模型) in the repository manager or run these commands from the repository root. On Windows, replace `python3` with `py -3`.
-
-```sh
-python3 repo.py models install all --dist
-python3 repo.py models verify all --dist
-```
-
-For a single pack, use `faces` or `clip` in place of `all`. Omit `--dist` if the executable is in the repository root. For offline installs, copy a verified `models/` directory with its licenses beside the executable or add `--offline` to use previously prepared local resources. Click **Refresh model status** (刷新模型状态) afterward. Avoid simultaneous writes from the script and web interface. See the [model guide](docs/照片分析模型.md) for details in Chinese.
 
 ## Organizing and transferring files
 
@@ -269,8 +270,8 @@ The server looks for data beside its executable, regardless of the directory you
 
 | Path beside the executable | Contents and cleanup |
 | --- | --- |
-| `models/` | Optional model files and download staging. The server cleans staging after completion, cancellation or failure and checks for known leftovers at startup. Verify or remove models separately. Full backups exclude model files. |
-| `helpers/` | Optional backup, video and speech tools. Reinstall for the destination platform. |
+| `models/` | Optional visual models and download staging. The server cleans staging after completion, cancellation or failure and checks for known leftovers at startup. Verify or remove models separately. Full backups exclude model files. |
+| `helpers/` | The optional speech model and tools for backup, video and speech. Reinstall the tools for the destination platform. |
 | `data/state/` | SQLite database and transaction files, including accounts, folders, settings, task progress, indexes, image text coordinates and similar-image reports. Avoid copying the database alone while the server is running. |
 | `data/objects/` | Immutable file contents. The server reclaims unreferenced objects and records failed attempts for retry. |
 | `data/staging/` | Uploads in progress and temporary download archives. The server removes archives after download and checks for tracked leftovers or reserved file names at startup. |
@@ -325,7 +326,7 @@ Disable external backup plans before copying a live installation to another host
 ### Move to another computer
 
 1. Review pending tasks and space usage in **Admin → Backup and migration → Migrate** (管理员 → 备份与迁移 → 迁移).
-2. Shut down safely. Copy the executable, the entire `data/` directory and any `models/` directory. When switching platforms, use a build of the same version for the destination system.
+2. Shut down safely. Copy the executable and the entire `data/` directory. Include `models/` and `helpers/ggml-base.bin` if installed. When switching platforms, use a build of the same version and tools for the destination system.
 3. Start the new instance and verify its contents. Keep the original directory until you finish checking. Run only one instance at a time.
 
 ### Create a full backup

@@ -4,7 +4,7 @@
 const $ = (selector, root = document) => root.querySelector(selector);
 const all = (selector, root = document) => root.querySelectorAll(selector);
 const labels = {
-  doctor: "检查工具版本", fetch: "下载 Cargo 依赖", models: "安装媒体模型",
+  doctor: "检查工具版本", fetch: "下载 Cargo 依赖", models: "下载全部模型", "verify-models": "校验模型",
   full: "全面测试", test: "局部测试", build: "构建项目", clean: "清理中间文件",
   exit: "退出", refresh: "刷新", stop: "停止测试"
 };
@@ -85,6 +85,7 @@ function setControls() {
   $("#refresh").setAttribute("aria-busy", String(pending?.action === "refresh"));
   $("#retry").disabled = Boolean(pending);
   $("#confirm").disabled = Boolean(unavailable);
+  $("#with-tools").disabled = Boolean(unavailable);
   tests.controls(Boolean(unavailable));
   if (trigger) {
     trigger.toggleAttribute("data-progress", Boolean(pending || running()));
@@ -220,6 +221,9 @@ for (const button of all("[data-action]")) {
     if (action === "clean") return dialog.showModal();
     const options = {};
     if (action === "full") tests.options(options);
+    if ((action === "models" || action === "verify-models") && $("#with-tools").checked) {
+      options.withTools = true;
+    }
     submit(button, action, options);
   };
 }

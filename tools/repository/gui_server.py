@@ -25,7 +25,7 @@ ASSETS = {
 }
 COMMANDS = {
     "build": ["build"], "clean": ["clean"], "doctor": ["doctor"], "fetch": ["fetch"],
-    "models": ["models", "install", "all", "--dist"], "full": ["test", "--full"],
+    "models": ["models"], "verify-models": ["models", "verify"], "full": ["test", "--full"],
 }
 SUITES = {"rust": ["test"], "all": ["test", "--all"], "ui": ["test", "--ui"], "check": ["check"],
           "only": ["test", "--only"]}
@@ -47,6 +47,12 @@ def command(action, values):
             raise ValueError("请先确认清理范围")
     if action in COMMANDS:
         args = COMMANDS[action]
+        if action in ("models", "verify-models"):
+            with_tools = fields.pop("withTools", False)
+            if type(with_tools) is not bool:
+                raise ValueError("请选择是否包含运行工具")
+            if with_tools:
+                args = [*args, "--with-tools"]
     elif action == "test":
         suite = fields.pop("suite", None)
         if not isinstance(suite, str) or suite not in SUITES:

@@ -173,12 +173,16 @@
             <p>退出仓库工具不会关闭已启动的网盘。</p>
           </details>
         </div>
-        <div class="panel field-row">
-          <div>
-            <h2><svg class="icon" aria-hidden="true"><use href="#download"/></svg>媒体模型</h2>
-            <p>构建时不附带模型。可单独安装人脸和中文图文模型到 <code>dist/models/</code>，缺少的模型会联网下载。</p>
+        <div class="panel">
+          <h2><svg class="icon" aria-hidden="true"><use href="#download"/></svg>全部模型</h2>
+          <p>人脸和中文图文模型放在 <code>dist/models/</code>，语音模型放在 <code>dist/helpers/</code>。图片文字识别已内置。</p>
+          <p class="note">共约 358 MB。仅补齐缺失或损坏的文件，失败后可再次下载。不会自动开启索引。</p>
+          <label class="tool-choice"><input id="with-tools" type="checkbox" aria-describedby="tool-info">同时安装运行工具</label>
+          <p id="tool-info" class="note">勾选后，下载时会安装视频解码、语音转写和远程备份工具，校验时只检查文件。编译语音工具需要 CMake 和 C++ 编译器。</p>
+          <div class="actions">
+            <button data-action="models">下载全部模型</button>
+            <button class="quiet" data-action="verify-models">校验模型</button>
           </div>
-          <button data-action="models">安装媒体模型</button>
         </div>
         <details class="panel">
           <summary>构建依赖</summary>

@@ -3,6 +3,7 @@
 
 import argparse
 import hashlib
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path
@@ -61,13 +62,18 @@ def valid(folder, item):
         return digest(handle) == item["sha256"]
 
 
-def copy(stream, dest, limit):
+def copy(stream, dest, limit, *, progress=False):
+    total = limit
+    report = 16 * 1024 * 1024
     with dest.open("xb") as out:
         for block in iter(lambda: stream.read(1024 * 1024), b""):
             if len(block) > limit:
                 raise ValueError(f"文件超过预期大小 {dest.name}")
             out.write(block)
             limit -= len(block)
+            if progress and total - limit >= report:
+                print(f"{dest.name} · {(total-limit)/1e6:.0f} / {total/1e6:.0f} MB", flush=True)
+                report += 16 * 1024 * 1024
         if limit:
             raise ValueError(f"文件不完整 {dest.name}")
 
@@ -77,7 +83,16 @@ def download(url, dest, limit):
     with build_opener(ModelRedirects()).open(url, timeout=90) as response:
         if not response.geturl().startswith("https://"):
             raise ValueError("仅支持 HTTPS 下载")
-        copy(response, dest, limit)
+        copy(response, dest, limit, progress=True)
+
+
+def local_copy(item, dest):
+    """A partial pack may still contain individual files worth reusing."""
+    for base in (ROOT, ROOT / ".work/media", ROOT / "dist"):
+        folder = base / "models"
+        if (folder != dest and safe(base, True) and safe(folder, True) and valid(folder, item)):
+            return folder
+    return None
 
 
 def stage(item, scratch, source):
@@ -117,6 +132,7 @@ def run():
     where.add_argument("--directory", type=Path, help="在指定目录内准备 models/")
     where.add_argument("--dist", action="store_true", help="使用 dist/models 目录")
     parser.add_argument("--from-dir", type=Path, help="用本地资源目录离线安装")
+    parser.add_argument("--offline", action="store_true", help="只复用本机已有资源")
     args = parser.parse_args()
     manifest = json.loads(Path(__file__).with_name("models.json").read_text(encoding="utf-8"))
     expected = [item for item in manifest if args.pack in ("all", item["pack"])]
@@ -142,8 +158,13 @@ def run():
         ensure(ROOT / ".work")
         # Never replace a file before the complete requested set verifies.
         with tempfile.TemporaryDirectory(prefix="models-", dir=ROOT / ".work") as scratch:
-            for item in missing:
-                stage(item, Path(scratch), args.from_dir)
+            for index, item in enumerate(missing, 1):
+                source = args.from_dir or local_copy(item, dest)
+                if not source and args.offline:
+                    raise ValueError(f"本地缺少或损坏 {item['name']}，请去掉 --offline 重试")
+                action = "复用" if source else "下载"
+                print(f"[{index}/{len(missing)}] {action}并校验 {item['name']}", flush=True)
+                stage(item, Path(scratch), source)
             if args.dist:
                 ensure(dest.parent)
             ensure(dest)
@@ -151,12 +172,12 @@ def run():
                 path = dest / item["name"]
                 safe(path)
                 os.replace(Path(scratch) / path.name, path)
-    print(f"模型校验通过 · {args.pack} · 共 {len(expected)} 项 · {dest}")
+    print(f"视觉模型校验通过 · {args.pack} · 共 {len(expected)} 项 · {dest}")
 
 
 if __name__ == "__main__":
     try:
         run()
-    except (OSError, ValueError, tarfile.TarError) as issue:
+    except (OSError, ValueError, HTTPException, tarfile.TarError, KeyError) as issue:
         print(f"操作未完成，{issue}", file=sys.stderr)
         sys.exit(1)

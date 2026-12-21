@@ -43,10 +43,10 @@ def check(root, env, base, part):
     return subprocess.run(command(base, part, check=True), cwd=root, env=env, capture_output=True).returncode == 0
 
 
-def copy_files(root, source, dest, part):
+def copy_files(source, dest, part, files):
     if not validate(source, True):
         raise ValueError(f"找不到 {part} 材料目录 {source}")
-    for name in names(root, part):
+    for name in files:
         if Path(name).name != name or not validate(source / name, False):
             raise ValueError(f"{part} 缺少 {name}")
         shutil.copy(source / name, dest / name)
@@ -72,21 +72,44 @@ def stage(root, env, part, base, *, offline, cache=False):
             raise ValueError(f"{part} 获取失败，请按上方提示修复后重试")
         source = dest / folder(part)
     if source != base / folder(part):
-        copy_files(root, source, directory(base, folder(part), create=True), part)
+        copy_files(source, directory(base, folder(part), create=True), part, names(root, part))
     if not check(root, env, base, part):
         raise ValueError(f"{part} 与项目固定清单不匹配，请检查指定目录")
 
 
 def models(root, env, args):
-    cmd = [sys.executable, "-B", "tools/models.py", args.command, args.pack]
-    if args.dist:
-        cmd.append("--dist")
-    if args.command == "verify":
-        return subprocess.run(cmd, cwd=root, env=env).returncode
-    with tempfile.TemporaryDirectory(dir=root / ".work/tmp") as temp:
-        for part in MODELS if args.pack == "all" else [args.pack]:
-            stage(root, env, part, Path(temp), offline=args.offline)
-        return subprocess.run([*cmd, "--from-dir", str(Path(temp) / "models")], cwd=root, env=env).returncode
+    """Install the model files where their respective runtimes look for them."""
+    base = directory(root, "dist") if args.dist else root
+    checking = args.command == "verify"
+    if args.pack != "speech":
+        cmd = [sys.executable, "-B", "tools/models.py", args.command, args.pack]
+        if args.dist:
+            cmd.append("--dist")
+        if args.offline:
+            cmd.append("--offline")
+        status = subprocess.run(cmd, cwd=root, env=env).returncode
+        if status:
+            return status
+    if args.pack in ("speech", "all"):
+        from ..media import speech_model
+        speech_model(base, check=checking, offline=args.offline)
+    if args.pack != "all":
+        return 0
+    print(f"全部模型校验通过 · {base / 'models'} · {base / 'helpers/ggml-base.bin'}", flush=True)
+    if not args.with_tools:
+        if not checking:
+            print("视频分析、语音转写和远程备份另需运行工具。可加 --with-tools 一并安装。")
+        return 0
+    for part, programs in HELPERS.items():
+        print(f"正在处理运行工具 · {', '.join(programs)}", flush=True)
+        if checking:
+            status = subprocess.run(command(base, part, check=True), cwd=root, env=env).returncode
+        else:
+            status = install_helper(root, env, base, part, args.offline)
+        if status:
+            return status
+    print(f"全部运行工具校验通过 · {base / 'helpers'}")
+    return 0
 
 
 def helper(root, env, args):
@@ -107,6 +130,10 @@ def helper(root, env, args):
         return subprocess.run(cmd, cwd=root, env=env).returncode
     if model:
         raise ValueError("请同时指定 --from-archive")
+    return install_helper(root, env, base, part, args.offline)
+
+
+def install_helper(root, env, base, part, offline):
     if ".." in base.parts:
         raise ValueError("程序目录不能含上级跳转")
     for parent in reversed([base, *base.parents]):
@@ -118,16 +145,20 @@ def helper(root, env, args):
         print(f"校验通过 · {part} · {base / 'helpers'}")
         return 0
     with tempfile.TemporaryDirectory(dir=root / ".work/tmp") as temp:
-        stage(root, env, part, Path(temp), offline=args.offline)
+        stage(root, env, part, Path(temp), offline=offline)
         if base == root / "dist":
             directory(root, "dist", create=True)
         dest = directory(base, "helpers", create=True)
         files = names(root, part)
+        if part == "speech":
+            from ..media import MODEL_NAME, valid_model
+            if valid_model(dest / MODEL_NAME):
+                files.remove(MODEL_NAME)
         for name in files:
             validate(dest / name, False)
         # Destination may be on a different volume. Keep replacements local to it.
         with tempfile.TemporaryDirectory(dir=dest, prefix=".install-") as local:
-            copy_files(root, Path(temp) / "helpers", Path(local), part)
+            copy_files(Path(temp) / "helpers", Path(local), part, files)
             for name in files:
                 os.replace(Path(local) / name, dest / name)
-    return subprocess.run([*cmd, "--check"], cwd=root, env=env).returncode
+    return subprocess.run(command(base, part, check=True), cwd=root, env=env).returncode

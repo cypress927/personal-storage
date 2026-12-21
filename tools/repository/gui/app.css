@@ -96,6 +96,7 @@ input::placeholder { color: #727f98; }
 input[type=checkbox] { width: 17px; height: 17px; min-height: 0; margin: 0; accent-color: var(--indigo); }
 :is(input,select):focus { outline: none; border-color: #747ce6; box-shadow: 0 0 0 3px #eef0ff; }
 input[type=checkbox]:focus-visible { outline: 2px solid var(--indigo); }
+.tool-choice { display: flex; align-items: center; gap: 8px; cursor: pointer; width: fit-content; }
 summary { color: #46557a; width: fit-content; font-size: .94rem; font-weight: 550; }
 summary::marker { color: #727e9c; font-size: .85em; }
 summary:hover { color: var(--indigo); }

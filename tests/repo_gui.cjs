@@ -143,6 +143,9 @@ async function exercise(page) {
   assert(await locate("[data-action=build]").isEnabled());
   assert.match(await locate(".hero").innerText(), /cargo build --release/);
   assert(await locate("[data-action=models]").isEnabled());
+  assert.equal(await locate("[data-action=models]").innerText(), "下载全部模型");
+  assert.equal(await locate("[data-action=verify-models]").innerText(), "校验模型");
+  assert(!(await locate("#with-tools").isChecked()));
   assert.match(await locate("#program").innerText(), /dist[\\/]cloud-drive(\.exe)?$/);
   await nav("test");
   assert(await locate("#test-jobs").isVisible());
@@ -183,11 +186,17 @@ async function exercise(page) {
   await locate("summary", {hasText: "构建依赖"}).click();
   assert.equal(await locate("[data-action=doctor]").innerText(), "检查工具版本");
   assert.equal(await locate("[data-action=fetch]").innerText(), "下载 Cargo 依赖");
-  for (const action of ["build", "models", "doctor", "fetch"]) {
+  for (const action of ["build", "models", "verify-models", "doctor", "fetch"]) {
     await click("[data-action=" + action + "]");
     await wait("#refresh:enabled");
     assert.deepEqual(Object.keys(calls.at(-1)).sort(), ["action", "id"]);
     assert.equal(calls.at(-1).action, action);
+  }
+  await locate("#with-tools").check();
+  for (const action of ["models", "verify-models"]) {
+    await click("[data-action=" + action + "]");
+    await wait("#refresh:enabled");
+    assert.deepEqual(calls.at(-1), {action, id: calls.at(-1).id, withTools: true});
   }
   await page.unroute("**/api/run");
 
@@ -231,6 +240,8 @@ async function exercise(page) {
              section + " 横向溢出 " + width);
       await locate("[data-copy=log]").click({trial: true});
     }
+    await locate("[data-action=models]").click({trial: true});
+    await locate("[data-action=verify-models]").click({trial: true});
     await click("[data-action=clean]");
     await wait("dialog[open]");
     await locate("#confirm").click({trial: true});

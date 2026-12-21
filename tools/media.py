@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Install a pinned portable FFmpeg pair, or build an optional local speech helper."""
+"""Install pinned video tools, a speech model or the optional speech helper."""
 import argparse
+from http.client import HTTPException
 import os
 from pathlib import Path
 import platform
@@ -9,25 +10,26 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-from urllib.parse import urlsplit
-from urllib.request import build_opener, HTTPRedirectHandler
+from urllib.request import build_opener
 from zipfile import BadZipFile, ZipFile
 
 sys.dont_write_bytecode = True
 if __package__:
-    from .rclone import ROOT, digest, regular, verify
-    from .repository.paths import program_path
+    from .rclone import ROOT, ReleaseRedirect, digest, regular, verify
+    from .repository.paths import directory, program_path
 else:
-    from rclone import ROOT, digest, regular, verify
-    from repository.paths import program_path
+    from rclone import ROOT, ReleaseRedirect, digest, regular, verify
+    from repository.paths import directory, program_path
 
 
 VERSION = "8.1.3-2"
 WHISPER = "1.9.6"
 SOURCE_URL = f"https://codeload.github.com/ggml-org/whisper.cpp/tar.gz/refs/tags/v{WHISPER}"
 SOURCE_SHA = "7ab15dc88022d2425ad94dcffd8abbf1b6d7018089b4e48d6b40780738e0b445"
+MODEL_NAME = "ggml-base.bin"
 MODEL_URL = ("https://huggingface.co/ggerganov/whisper.cpp/resolve/"
-             "5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base.bin")
+             f"5359861c739e955e79d9a303bcbc70fb988958b1/{MODEL_NAME}")
+MODEL_SIZE = 147951465
 MODEL_SHA = "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe"
 # SHA-256 of portable archives from the published GitHub release asset digests.
 RELEASE = f"https://github.com/jellyfin/jellyfin-ffmpeg/releases/download/v{VERSION}"
@@ -52,16 +54,6 @@ def package():
     return filename, ARCHIVES[system + arch]
 
 
-class ReleaseRedirect(HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        dest = urlsplit(newurl)
-        allowed = ("release-assets.githubusercontent.com", "cas-bridge.xethub.hf.co",
-                   "us.aws.cdn.hf.co", "cdn-lfs.huggingface.co", "huggingface.co")
-        if dest.scheme != "https" or dest.netloc not in allowed:
-            raise ValueError("下载地址异常，已停止安装")
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
-
-
 def fetch(target, url, expected, local):
     if local:
         if not regular(local):
@@ -72,7 +64,73 @@ def fetch(target, url, expected, local):
         stream = build_opener(ReleaseRedirect()).open(url, timeout=90)
     with stream, target.open("xb") as dst:
         if digest(stream, dst) != expected:
-            raise ValueError(f"{target.name} 的 SHA-256 不匹配，原工具未更改")
+            raise ValueError(f"{target.name} 的 SHA-256 不匹配，原文件未更改")
+
+
+def helper_folder(base):
+    if not base.is_absolute() or ".." in base.parts:
+        raise ValueError("请指定不含上级跳转的程序目录绝对路径")
+    for path in reversed(base.parents):
+        regular(path, True)
+    if not regular(base, True) and base != ROOT / "dist":
+        raise ValueError("请指定已存在的网盘程序目录")
+    return directory(base, "helpers")
+
+
+def valid_model(model):
+    if not regular(model) or model.stat().st_size != MODEL_SIZE:
+        return False
+    with model.open("rb") as src:
+        return digest(src) == MODEL_SHA
+
+
+def model_source(target, *, check=False):
+    if valid_model(target):
+        return target
+    if not check:
+        for parts in ((".work", "media"), (), ("dist",)):
+            candidate = directory(ROOT, *parts, "helpers") / MODEL_NAME
+            if candidate != target and valid_model(candidate):
+                return candidate
+    return None
+
+
+def stage_model(target, local):
+    if local:
+        fetch(target, MODEL_URL, MODEL_SHA, local)
+        return
+    if __package__:
+        from .models import download
+    else:
+        from models import download
+    try:
+        download(MODEL_URL, target, MODEL_SIZE)
+    except HTTPException as exc:
+        raise ValueError(f"语音模型下载中断，请重试 · {exc}") from exc
+    if not valid_model(target):
+        raise ValueError(f"{MODEL_NAME} 的 SHA-256 不匹配，原文件未更改")
+
+
+def speech_model(base, *, check=False, offline=False):
+    """Verify or install just the model, independently of the whisper-cli build."""
+    model = helper_folder(base) / MODEL_NAME
+    print(f"正在校验语音模型 · {model}", flush=True)
+    local = model_source(model, check=check)
+    if local != model:
+        if check:
+            raise ValueError(f"语音模型缺失或损坏 · {model}")
+        if local:
+            print(f"复用本地语音模型 · {local}", flush=True)
+        elif offline:
+            raise ValueError(f"本地缺少有效的 {MODEL_NAME}，请联网后去掉 --offline 重试")
+        work = directory(ROOT, ".work", create=True)
+        with tempfile.TemporaryDirectory(dir=work, prefix="speech-") as scratch:
+            staged = Path(scratch) / MODEL_NAME
+            stage_model(staged, local)
+            helper_folder(base).mkdir(exist_ok=True, parents=True)
+            regular(model)
+            os.replace(staged, model)
+    print(f"语音模型校验通过 · {model}", flush=True)
 
 
 def speech_cmake(env):
@@ -108,7 +166,8 @@ def compile_speech(staged, exe, args):
     print(f"构建语音工具 · CMake · {cmake}", flush=True)
     archive = staged / "whisper.tar.gz"
     fetch(archive, SOURCE_URL, SOURCE_SHA, args.from_archive)
-    fetch(staged / "ggml-base.bin", MODEL_URL, MODEL_SHA, args.from_model)
+    local = args.from_model or model_source(exe.parent / MODEL_NAME)
+    stage_model(staged / MODEL_NAME, local)
     source = staged / f"whisper.cpp-{WHISPER}"
     with tarfile.open(archive) as bundle:
         for member in bundle:
@@ -151,27 +210,18 @@ def extract_video(staged, pairs, args):
 
 
 def install(base, args):
-    if ".." in base.parts:
-        raise ValueError("请指定不含上级跳转的程序目录")
-    for path in reversed([base, *base.parents]):
-        regular(path, True)
-    folder = base / "helpers"
-    regular(folder, True)
-    model = folder / "ggml-base.bin"
+    folder = helper_folder(base)
+    model = folder / MODEL_NAME
     expected = SOURCE_SHA if args.speech else package()[1]
     tools = ("whisper-cli",) if args.speech else ("ffmpeg", "ffprobe")
     pairs = [(folder / (tool + (".exe" if os.name == "nt" else "")), folder / (tool + ".sha256"))
              for tool in tools]
-    model_ok = not args.speech
-    if args.speech and regular(model):
-        with model.open("rb") as src:
-            model_ok = digest(src) == MODEL_SHA
+    model_ok = not args.speech or valid_model(model)
     if model_ok and all(verify(exe, record, expected) for exe, record in pairs):
         return
     if args.check:
-        raise ValueError("工具或模型缺失、版本不符或损坏，请去掉 --check 后重新安装")
-    if base != ROOT / "dist" and not regular(base, True):
-        raise ValueError("请指定已存在的网盘程序目录")
+        required = (*tools, MODEL_NAME) if args.speech else tools
+        raise ValueError(f"{folder} 中的 {', '.join(required)} 或校验记录缺失、版本不符或损坏，请重新安装")
     for exe, record in pairs:
         regular(exe)
         regular(record)
@@ -202,7 +252,7 @@ def run():
     choice = parser.add_mutually_exclusive_group()
     choice.add_argument("--check", action="store_true", help="只校验，不下载、不修改")
     choice.add_argument("--from-archive", type=Path, help="从已有的固定版本安装包离线安装")
-    parser.add_argument("--speech", action="store_true", help="仅处理 whisper-cli 与 ggml-base.bin，需要 CMake 与 C++ 编译器")
+    parser.add_argument("--speech", action="store_true", help=f"仅处理 whisper-cli 与 {MODEL_NAME}，需要 CMake 与 C++ 编译器")
     parser.add_argument("--from-model", type=Path, help="配合 --speech --from-archive 指定离线模型")
     args = parser.parse_args()
     if args.from_model and not args.speech:
@@ -218,5 +268,5 @@ def run():
 if __name__ == "__main__":
     try:
         run()
-    except (OSError, ValueError, KeyError, BadZipFile, tarfile.TarError, subprocess.CalledProcessError) as problem:
+    except (OSError, ValueError, HTTPException, KeyError, BadZipFile, tarfile.TarError, subprocess.CalledProcessError) as problem:
         sys.exit(f"未完成，{problem}")

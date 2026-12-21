@@ -220,7 +220,8 @@ def guide():
      在可信局域网内可运行 {startup} --lan，其他设备打开打印的局域网地址。
      HTTP 不加密。可在主机的 管理员 → 系统设置 → 访问范围 开启或关闭。
   3. 运行数据 {DIST / 'data'}
-     可选模型 {DIST / 'models'}，管理员 → 媒体索引 → 媒体分析模型 可下载。
+     运行 {REPO} models 下载全部模型。人脸和中文图文在 dist/models/，语音在 dist/helpers/。
+     加 --with-tools 可一并准备下列运行工具，编译语音工具需 CMake 和 C++ 编译器。
      可选视频工具 {DIST / 'helpers'}，用 {REPO} media --install 准备视频，增加 --speech 准备语音。
      外部备份可直接使用本地或已挂载目录。直连 WebDAV、SFTP、SMB 时运行
      {REPO} helper --install，将可选网络助手安装到 {DIST / 'helpers'}。
@@ -252,7 +253,8 @@ def parse(argv):
 
   可选工具    doctor 查看本机 Rust 和 Cargo 版本，fetch 下载 Cargo 依赖
   测试项目    test --all 常规回归，--ui 增加浏览器，--full 再增加真实材料
-  构建项目    build 清理编译目录并运行 cargo build --release，clean 单独清理中间文件""")
+  构建项目    build 清理编译目录并运行 cargo build --release，clean 单独清理中间文件
+  下载模型    models 补齐 dist/ 下的全部模型，models verify 仅校验""")
     actions = parser.add_subparsers(title="命令参考", dest="action", required=True, metavar="操作")
     actions.add_parser("clean", help="清理项目中间文件，保留 dist/ 和运行数据")
     actions.add_parser("guide", help="查看启动、停机、清理和升级说明")
@@ -271,10 +273,17 @@ def parse(argv):
     video.add_argument("--speech", action="store_true", help="改为处理本机语音转写工具及模型")
     video.add_argument("--from-archive", help="离线安装固定发布包，需搭配 --install")
     video.add_argument("--from-model", help="离线语音模型，配合 --speech 和 --from-archive")
-    model = actions.add_parser("models", help="安装或校验固定媒体模型")
-    model.add_argument("command", choices=("install", "verify"))
-    model.add_argument("pack", choices=("faces", "clip", "all"), nargs="?", default="all")
-    model.add_argument("--dist", action="store_true", help="选择 dist/models 而非根目录 models")
+    model = actions.add_parser("models", help="下载全部模型到 dist/，或只校验",
+                               description="默认补齐 dist/ 下的人脸、中文图文和语音模型，已通过校验的文件保持不变。")
+    model.add_argument("command", choices=("install", "verify"), nargs="?", default="install",
+                       help="install 下载并校验，verify 只校验本地文件")
+    model.add_argument("pack", choices=("all", *assets.MODELS, "speech"), nargs="?", default="all",
+                       help="选择全部、人脸、中文图文或语音模型")
+    where = model.add_mutually_exclusive_group()
+    where.add_argument("--dist", action="store_true", default=True, help="安装到 dist/（默认）")
+    where.add_argument("--root", dest="dist", action="store_false", help="改为使用仓库根目录的实例")
+    model.add_argument("--with-tools", action="store_true",
+                       help="同时处理 FFmpeg、FFprobe、whisper-cli 和 rclone。编译语音工具需 CMake 和 C++ 编译器")
     for option in (model, helper, video):
         option.add_argument("--offline", action="store_true", help="仅使用本地材料")
     document = actions.add_parser("docs", help="从设计文档和插图生成离线 HTML")
@@ -305,6 +314,8 @@ def parse(argv):
             command.add_argument("--ui", action="store_true",
                                  help="增加 Playwright 浏览器回归" + ("，包含 --all" if name == "test" else ""))
     args = parser.parse_args(argv)
+    if args.action == "models" and args.with_tools and args.pack != "all":
+        parser.error("--with-tools 仅用于全部模型，请使用 models --with-tools 或 models verify --with-tools")
     if args.action == "test":
         presets = args.all or args.ui or bool(args.real)
         if sum((args.list, args.failed, bool(args.only), args.full, args.filter is not None, presets)) > 1:
