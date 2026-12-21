@@ -157,19 +157,11 @@ async fn start(args: &[String]) -> Result<()> {
             return Ok(());
         }
     }
-    let port = match args {
-        [op] if op == "--reset-owner" => {
-            let mut db = database::open_existing(&root)?;
-            return accounts::reset_owner(&mut db);
-        }
-        [] => 7878,
-        [op, p] if op == "--port" => p
-            .parse::<u16>()
-            .map_err(|_| Error(StatusCode::BAD_REQUEST, "端口格式错误".into()))?,
-        _ => {
-            return err("用法：cloud-drive [--port 7878] 或 --restore 备份文件名 或 --reset-owner 或 --reset-settings")
-        }
-    };
+    if matches!(args, [op] if op == "--reset-owner") {
+        let mut db = database::open_existing(&root)?;
+        return accounts::reset_owner(&mut db);
+    }
+    let (port, lan_ip) = access::endpoints(args)?;
     let c = database::open(&root)?;
     export::cleanup(&root)?;
     video::cleanup(&root)?;
@@ -194,12 +186,20 @@ async fn start(args: &[String]) -> Result<()> {
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
         .await
         .map_err(|e| Error(StatusCode::CONFLICT, format!("监听失败 {e}")))?;
-    println!(
-        "云盘 http://{}  数据目录 {}",
-        listener.local_addr()?,
-        app.root.display()
-    );
-    let lan_worker = tokio::spawn(access::supervise(app.clone(), changes));
+    let local = listener.local_addr()?;
+    let lan_addr = lan_ip.map(|ip| std::net::SocketAddrV4::new(ip, local.port()));
+    let initial = lan_addr
+        .map(|addr| access::open(&app.db.lock().unwrap(), addr))
+        .transpose()?;
+    println!("云盘 http://{}  数据目录 {}", local, app.root.display());
+    if let Some(addr) = lan_addr {
+        println!("局域网 http://{addr}/  仅限可信网络，HTTP 不加密。首次使用请在本机创建管理员。");
+    } else {
+        println!(
+            "仅本机访问。在管理员 → 系统设置 → 访问范围开启局域网，或在可信网络中用 --lan 启动。"
+        );
+    }
+    let lan_worker = tokio::spawn(access::supervise(app.clone(), changes, initial));
     let index_worker = tokio::spawn(background::serve(app.clone()));
     let backup_worker = tokio::spawn(remote::serve(app.clone()));
     let job_worker = tokio::spawn(jobs::serve(app.clone()));
@@ -249,10 +249,11 @@ async fn start(args: &[String]) -> Result<()> {
         .await
         .unwrap();
     inference::retire(true);
-    app.db
-        .lock()
-        .unwrap()
-        .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
+    {
+        let c = app.db.lock().unwrap();
+        access::close(&c)?;
+        c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
+    }
     drop(app);
     println!("已安全停止，可复制运行目录。");
     Ok(())

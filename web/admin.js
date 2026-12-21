@@ -356,7 +356,7 @@ window.AdminPanel = {
             <div>本机磁盘可用<strong>{{admin.diskFree===null?'未知':bytes(admin.diskFree)}}</strong></div>
           </div>
           <div class="line-between">
-            <span>{{state.lan?'本次运行允许局域网访问 · '+state.lan:'当前仅允许本机访问'}}</span>
+            <span>{{state.lan?'本次运行允许局域网访问 · '+state.lan:'当前仅允许本机访问，可在访问范围中开启局域网访问。'}}</span>
             <button class="link" @click="go('系统设置',null,'访问范围')">管理访问范围</button>
           </div>
           <div class="admin-list-row" v-if="over.length">
@@ -429,7 +429,7 @@ window.AdminPanel = {
           </div>
           <p role="status" :class="stale?'notice':'muted'">{{draftSummary}}</p>
         </form>
-        <access-panel data-setting="访问范围" tabindex="-1" :state="state" :run="run"></access-panel>
+        <access-panel data-setting="访问范围" tabindex="-1" :state="state" :run="run" :refresh="refresh"></access-panel>
         <details class="panel card">
           <summary data-setting="离线重置站点设置">离线重置站点设置</summary>
           <p>如果无法在网页恢复设置，请在本机停机后，从程序目录运行 <code>./cloud-drive --reset-settings</code>，核对范围后输入 <code>RESET SETTINGS</code>。</p>

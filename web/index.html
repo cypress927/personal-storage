@@ -7,8 +7,17 @@
 <public-share v-if="publicToken" :token="publicToken"></public-share>
 <section v-else-if="!user" class="login-page">
  <div class="login-card"><brand></brand>
- <template v-if="loaded&&!readError"><h1>{{s.setup?'创建你的云盘':'登录云盘'}}</h1>
- <p class="muted">{{s.setup?'创建第一个账号后，你就可以管理这台设备上的云盘。文件和媒体共用配额，保存在云盘程序旁的 data 目录里。':'使用本机云盘账号继续。'}}</p>
+ <template v-if="loaded&&!readError&&s.setupPending">
+  <h1>等待创建管理员账号</h1>
+  <p>请先在网盘主机上打开启动时显示的本机地址，创建管理员账号。完成后回到这里刷新，就可以登录。</p>
+  <button class="btn primary" :disabled="refreshing" :aria-busy="refreshing" @click="refreshNow">
+   <span v-if="refreshing" class="wait-icon" aria-hidden="true"></span>{{refreshing?'正在刷新…':'刷新状态'}}
+  </button>
+  <p v-if="notice&&!refreshing" role="status">已刷新，仍在等待网盘主机创建管理员账号。</p>
+ </template>
+ <template v-else-if="loaded&&!readError"><h1>{{s.setup?'创建你的云盘':'登录云盘'}}</h1>
+ <p class="muted">{{s.setup?'创建第一个账号后，你就可以管理这台设备上的云盘。文件和媒体共用配额，保存在云盘程序旁的 data 目录里。':'使用网盘账号继续。'}}</p>
+ <p class="notice" v-if="s.remote">正在通过局域网访问网盘主机。HTTP 不加密，请只在可信网络中登录。</p>
  <form @submit.prevent="login" :aria-busy="busy">
  <label>账号<input v-model.trim="loginName" autocomplete="username" required maxlength="80" placeholder="输入账号"></label>
  <label>密码<input type="password" v-model="pass" :autocomplete="s.setup?'new-password':'current-password'" required minlength="8" maxlength="128" placeholder="至少 8 个字符"></label>
@@ -16,10 +25,10 @@
  <button class="btn primary" :disabled="busy"><span v-if="busy" class="wait-icon" aria-hidden="true"></span>{{busy?(s.setup?'正在创建账号…':'正在登录…'):s.setup?'创建管理员账号':'登录'}}</button>
  </form>
  <details v-if="!s.setup" class="login-help"><summary>忘记密码</summary>
-  <p>普通账号请联系管理员重置密码。站点所有者可先停止服务，再在云盘程序目录运行 <code>cloud-drive --reset-owner</code>。</p>
+  <p>普通账号请联系管理员重置密码。站点所有者可在网盘主机上停止服务，再在云盘程序目录运行 <code>cloud-drive --reset-owner</code>。</p>
  </details>
  </template>
- <p v-else-if="!readError||refreshing" role="status"><span class="wait-icon" aria-hidden="true"></span> 正在连接本机服务…</p>
+ <p v-else-if="!readError||refreshing" role="status"><span class="wait-icon" aria-hidden="true"></span> 正在连接网盘主机…</p>
  <template v-else><p class="error" role="alert">{{readError}}</p><button @click="refreshNow">重试</button></template>
  <p class="error" v-if="error" role="alert">{{error}}</p>
  </div>
@@ -197,7 +206,7 @@
        <p v-else-if="page==='trash'">移入回收站的项目仍占用配额。彻底删除后无法恢复。</p>
       </div>
      </div>
-     <drive-feedback :drive="drive" idle="文件保存在本机" task-links></drive-feedback>
+     <drive-feedback :drive="drive" idle="文件保存在网盘主机" task-links></drive-feedback>
     </section>
     <aside v-if="showDetails&&selected" class="panel details" :class="{open:mobileDetail}">
      <drive-feedback v-if="mobileDetail" class="detail-feedback" :drive="drive"></drive-feedback>

@@ -840,7 +840,7 @@
           </section>
         </template>
       </div>
-      <drive-feedback :drive="d" idle="照片和视频保存在本机" task-links></drive-feedback>
+      <drive-feedback :drive="d" idle="照片和视频保存在网盘主机" task-links></drive-feedback>
       </template>
       <dialog ref="box" class="ph-dialog" :class="{'ph-preview':mode==='view','ph-expanded':expanded}" aria-labelledby="ph-title"
           @cancel.prevent="close" @keydown="key">

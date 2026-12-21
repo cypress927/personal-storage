@@ -28,7 +28,13 @@ async fn api(State(app): State<App>, h: HeaderMap, Json(v): Json<Value>) -> Resu
 }
 async fn state(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>> {
     blocking(app, move |s| {
-        snapshot(&s.db.lock().unwrap(), &s.root, &h).map(Json)
+        let mut data = snapshot(&s.db.lock().unwrap(), &s.root, &h)?;
+        // A laptop can change networks while running. Refresh the suggestion
+        // outside the database lock without moving an existing listener.
+        if data.get("admin").is_some() && access::remote(&h).is_none() {
+            data["lanIp"] = json!(access::suggested_ip());
+        }
+        Ok(Json(data))
     })
     .await
 }
@@ -119,7 +125,10 @@ fn snapshot(c: &Connection, root: &Path, h: &HeaderMap) -> Result<Value> {
         Err(Error(StatusCode::UNAUTHORIZED, _)) => {
             let users: bool =
                 c.query_row("SELECT EXISTS(SELECT 1 FROM users)", [], |r| r.get(0))?;
-            return Ok(json!({"setup":!users}));
+            let remote = access::remote(h).is_some();
+            return Ok(
+                json!({"setup":!users && !remote, "setupPending":!users && remote, "remote":remote}),
+            );
         }
         Err(e) => return Err(e),
     };

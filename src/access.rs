@@ -6,10 +6,56 @@ use axum::http::{HeaderMap, StatusCode};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::net::{SocketAddr, SocketAddrV4, TcpListener};
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, UdpSocket};
 use tokio::sync::mpsc;
 pub type Change = Option<(TcpListener, String)>;
 const MARK: &str = "x-drive-lan";
+
+/// Ask the routing table for a source address. UDP connect does not send a datagram.
+/// The private destinations also cover networks with no default route.
+pub fn suggested_ip() -> Option<Ipv4Addr> {
+    ["192.0.2.1", "192.168.1.1", "10.0.0.1", "172.16.0.1"]
+        .into_iter()
+        .find_map(|dest| {
+            let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+            socket.connect((dest, 80)).ok()?;
+            match socket.local_addr().ok()? {
+                SocketAddr::V4(addr) if addr.ip().is_private() => Some(*addr.ip()),
+                _ => None,
+            }
+        })
+}
+
+pub fn endpoints(args: &[String]) -> Result<(u16, Option<Ipv4Addr>)> {
+    let mut port = None;
+    let mut lan = None;
+    let mut args = args.iter().map(String::as_str).peekable();
+    while let Some(option) = args.next() {
+        match option {
+            "--port" if port.is_none() => {
+                let Some(value) = args.next().and_then(|p| p.parse::<u16>().ok()) else {
+                    return err("请在 --port 后指定有效端口");
+                };
+                port = Some(value);
+            }
+            "--lan" if lan.is_none() => {
+                lan = Some(if let Some(input) = args.next_if(|arg| !arg.starts_with('-')) {
+                    let Some(ip) = input.parse::<Ipv4Addr>().ok().filter(Ipv4Addr::is_private) else {
+                        return err("请在 --lan 后指定网盘主机的私有 IPv4 地址，例如 --lan 192.168.1.10");
+                    };
+                    ip
+                } else {
+                    let Some(ip) = suggested_ip() else {
+                        return err("未识别到局域网地址。请检查网络，或用 --lan 指定本机的私有 IPv4 地址");
+                    };
+                    ip
+                });
+            }
+            _ => return err("用法：cloud-drive [--port 7878] [--lan [本机私有IPv4]] 或 --restore 备份文件名 或 --reset-owner 或 --reset-settings"),
+        }
+    }
+    Ok((port.unwrap_or(7878), lan))
+}
 
 pub fn close(c: &Connection) -> Result<()> {
     c.execute(
@@ -110,23 +156,35 @@ pub fn configure(c: &Connection, h: &HeaderMap, uid: i64, v: &Value) -> Result<C
     let Ok(addr) = address.parse::<SocketAddrV4>() else {
         return err("请填写本机的私有 IPv4 地址和端口");
     };
-    if !addr.ip().is_private() || addr.port() < 1024 || v["confirm"] != true {
-        return err("仅允许私有 IPv4 地址、1024 以上端口，请确认网络可信");
+    if v["confirm"] != true {
+        return err("请确认当前网络可信");
     }
-    let listener = TcpListener::bind(addr).map_err(|_| {
-        Error(
-            StatusCode::CONFLICT,
-            "监听失败，请检查本机地址和端口是否可用".into(),
-        )
-    })?;
-    listener.set_nonblocking(true)?;
+    open(c, addr).map(Some)
+}
+
+/// The startup option and the local admin panel grant the same temporary scope.
+pub fn open(c: &Connection, addr: SocketAddrV4) -> Result<(TcpListener, String)> {
+    if !addr.ip().is_private() || addr.port() < 1024 {
+        return err("仅允许私有 IPv4 地址和 1024 到 65535 的端口");
+    }
+    let listener = TcpListener::bind(addr)
+        .and_then(|listener| {
+            listener.set_nonblocking(true)?;
+            Ok(listener)
+        })
+        .map_err(|e| {
+            Error(
+                StatusCode::CONFLICT,
+                format!("无法监听 {addr}，请检查本机地址和端口是否可用。{e}"),
+            )
+        })?;
     close(c)?;
     let generation = token();
     c.execute(
         "INSERT INTO local_access VALUES(?,?)",
         params![addr.to_string(), generation],
     )?;
-    Ok(Some((listener, generation)))
+    Ok((listener, generation))
 }
 pub fn annotate(c: &Connection, h: &HeaderMap, uid: i64, data: &mut Value) -> Result<()> {
     data["lanRevision"] = json!(revision(c)?);
@@ -244,8 +302,8 @@ impl axum::serve::Listener for BoundListener {
     }
 }
 
-pub async fn supervise(app: App, mut rx: mpsc::UnboundedReceiver<Change>) {
-    let mut next = rx.recv().await;
+pub async fn supervise(app: App, mut rx: mpsc::UnboundedReceiver<Change>, initial: Change) {
+    let mut next = Some(initial);
     while let Some(change) = next {
         let Some((listener, generation)) = change else {
             next = rx.recv().await;
@@ -274,6 +332,53 @@ mod tests {
     use super::*;
     use crate::accounts::{login, user};
     use crate::database;
+
+    #[test]
+    fn startup_keeps_loopback_and_requires_an_explicit_lan_request() {
+        let parse =
+            |args: &[&str]| endpoints(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(parse(&[]).unwrap(), (7878, None));
+        assert_eq!(parse(&["--port", "0"]).unwrap(), (0, None));
+        for args in [
+            ["--port", "8484", "--lan", "192.168.1.8"],
+            ["--lan", "192.168.1.8", "--port", "8484"],
+        ] {
+            assert_eq!(
+                parse(&args).unwrap(),
+                (8484, Some(Ipv4Addr::new(192, 168, 1, 8)))
+            );
+        }
+        for invalid in ["0.0.0.0", "127.0.0.1", "8.8.8.8", "::", "localhost", ""] {
+            assert!(parse(&["--lan", invalid]).is_err());
+        }
+        assert!(parse(&["--port", "9", "--port", "10"]).is_err());
+        assert!(parse(&["--lan", "10.0.0.1", "--lan", "10.0.0.2"]).is_err());
+    }
+
+    #[test]
+    fn lan_clients_cannot_claim_a_new_instance_or_change_their_scope() -> Result<()> {
+        let mut c = database::memory()?;
+        let lan = ("192.168.0.5:7878".parse().unwrap(), "first".to_string());
+        c.execute(
+            "INSERT INTO local_access VALUES('192.168.0.5:7878','first')",
+            [],
+        )?;
+        let mut req = axum::extract::Request::builder()
+            .header("host", "127.0.0.1:7878")
+            .header(MARK, "other")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        assert!(!admit(&mut req, Some(&lan)));
+        req.headers_mut()
+            .insert("host", lan.0.to_string().parse().unwrap());
+        assert!(admit(&mut req, Some(&lan)));
+        assert_eq!(remote(req.headers()), Some("first"));
+        let setup = json!({"action":"setup","name":"owner","password":"abc-1234"});
+        assert!(login(&mut c, &setup, req.headers()).is_err());
+        assert!(!c.prepare("SELECT 1 FROM users")?.exists([])?);
+        login(&mut c, &setup, &HeaderMap::new())?;
+        Ok(())
+    }
 
     #[test]
     fn lan_share_requires_the_reviewed_link_and_listener() -> Result<()> {

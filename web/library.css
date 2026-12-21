@@ -29,6 +29,8 @@
 .lib-row .lib-old{width:38%}
 .lib-row .lib-new{flex:1;min-width:0}
 .lib-block .line-between{flex-wrap:wrap;gap:8px}
+.lan-address{border-radius:10px;padding:12px;background:var(--mint)}
+.lan-address code{color:var(--deep);font-weight:600;overflow-wrap:anywhere;user-select:all}
 .lib-block .meter{min-width:80px;max-width:260px;flex:1}
 .lib-block select{width:auto;max-width:100%}
 .lib-block .lib-setting{display:flex;align-items:center;gap:12px;flex-wrap:wrap}

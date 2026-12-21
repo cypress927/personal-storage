@@ -68,16 +68,25 @@ def instance(name):
 
 
 @contextmanager
-def server(binary):
-    # Let the OS allocate a free loopback port. Only contact our own child.
+def server(binary, *, lan=None):
+    # Only the explicit LAN exercise starts a second listener on the same port.
+    args = [binary, "--port", "0"]
+    if lan is not None:
+        args.append("--lan")
+        if lan != "auto":
+            args.append(lan)
     proc = subprocess.Popen(
-        [binary, "--port", "0"], cwd=binary.parent, stdout=subprocess.PIPE
+        args, cwd=binary.parent, stdout=subprocess.PIPE
     )
     try:
         first = proc.stdout.readline()
         match = re.search(rb"http://127\.0\.0\.1:(\d+)", first)
         assert match, f"服务未就绪 {first!r}"
         api = Client(int(match[1]))
+        if lan is not None:
+            endpoint = re.search(rb"http://([0-9.]+):(\d+)/", proc.stdout.readline())
+            assert endpoint and int(endpoint[2]) == api.port, "应输出同端口的局域网地址"
+            api.lan_ip = endpoint[1].decode("ascii")
 
         def stop():
             # The server drains the current frame (up to 120 s for inference)
@@ -96,12 +105,13 @@ def server(binary):
 
 
 class Client:
-    def __init__(self, port):
+    def __init__(self, port, host="127.0.0.1"):
         self.port = port
+        self.host = host
         self.cookie = ""
 
     def request(self, path, body=None, expected=200):
-        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+        conn = http.client.HTTPConnection(self.host, self.port, timeout=30)
         headers = {"X-Drive": "1", "Cookie": self.cookie}
         if isinstance(body, dict):
             headers["Content-Type"] = "application/json"
@@ -189,7 +199,7 @@ def public(api, token, version=None, code="", expected=200, span=None):
     headers = {"Content-Type": "application/x-www-form-urlencoded"}
     if span:
         headers["Range"] = span
-    conn = http.client.HTTPConnection("127.0.0.1", api.port, timeout=10)
+    conn = http.client.HTTPConnection(api.host, api.port, timeout=10)
     try:
         conn.request("POST", "/api/public", urlencode(fields), headers)
         result = conn.getresponse()

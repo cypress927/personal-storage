@@ -265,30 +265,89 @@
   };
 
   window.AccessPanel={
-    props:['state','run'],data(){return {origin:location.origin,ip:'',port:Number(location.port)||7878,consent:false,busy:false,message:'',error:''}},
-    methods:{
-      async change(enable){
-        if(this.busy)return;
-        this.busy=true;this.error='';this.message='';
-        try{
-          await this.run({action:'localAccess',address:enable?this.ip+':'+this.port:'',confirm:this.consent,
-            previous:this.state.lan.replace('http://',''),revision:this.state.lanRevision});
-          this.message=enable?'局域网访问已开启，分享需逐条授权。':'已关闭局域网访问，并注销远程会话、撤回所有局域网分享授权。';
-          this.consent=false
-        }catch(e){this.error=e.message}finally{this.busy=false}
+    props:['state','run','refresh'],
+    data(){
+      // The suggestion seeds a new draft. Polling may change the recommendation,
+      // never the address or port the administrator is editing.
+      return {origin:location.origin,ip:this.state.lanIp||'',port:Number(location.port)||7878,
+        consent:false,busy:'',message:'',error:'',intent:{}}
+    },
+    watch:{
+      'state.lanRevision'(){
+        this.intent={};this.consent=false;this.message=this.error=''
       }
     },
-    template:`<section class="panel card stack lib-block">
-      <div class="line-between"><h2>访问范围</h2><span class="badge">{{state.lan?'本机和局域网':'仅本机'}}</span></div>
-      <p>当前地址 {{state.remote?'局域网登录':origin}} {{state.lan}}</p>
-      <p class="muted">局域网仅在本次运行期间开放。关闭或重启后，远程会话和局域网链接授权失效。本机链接继续可用。</p>
-      <p class="notice" v-if="state.remote">请在本机管理访问范围。</p>
-      <div v-else-if="state.lan"><button class="danger" :disabled="busy" @click="change(false)">关闭局域网访问</button></div>
+    methods:{
+      edit(){
+        this.consent=false;this.message=this.error=''
+      },
+      async reload(){
+        if(this.busy)return;
+        this.busy='刷新';this.message=this.error='';
+        try{
+          if(await this.refresh())this.message='已刷新访问范围。';
+          else this.error='刷新失败，请检查网盘主机和网络连接后重试。'
+        }finally{this.busy=''}
+      },
+      async copy(){
+        if(this.busy)return;
+        const address=this.state.lan;
+        this.busy='复制';this.message=this.error='';
+        try{
+          await navigator.clipboard.writeText(address);
+          if(address===this.state.lan)this.message='已复制局域网地址。'
+        }catch{
+          if(address!==this.state.lan)return;
+          this.message='请手动复制上方的局域网地址。';
+          this.$refs.address?.focus();
+          if(this.$refs.address)window.getSelection()?.selectAllChildren(this.$refs.address)
+        }finally{this.busy=''}
+      },
+      async change(enable){
+        if(this.busy||this.state.remote||(enable&&!this.consent))return;
+        const address=enable?this.ip+':'+this.port:'';
+        this.busy=enable?'开启':'关闭';this.error=this.message='';
+        try{
+          await this.run({action:'localAccess',address,confirm:this.consent,
+            previous:this.state.lan.replace('http://',''),revision:this.state.lanRevision},this.intent,{quiet:true});
+          if(this.state.lan!==(enable?'http://'+address:'')){
+            this.error='访问范围已再次变化，请核对当前状态。';
+            return
+          }
+          this.message=enable?'已开启局域网访问。':'已关闭局域网访问，远程会话和局域网分享授权已失效。'
+        }catch(e){this.error=e.message}finally{this.busy=''}
+      }
+    },
+    template:`<section class="panel card stack lib-block" :aria-busy="!!busy">
+      <div class="line-between">
+        <h2>访问范围</h2>
+        <span class="badge">{{state.lan?'本机和局域网':'仅本机'}}</span>
+        <button class="link" :disabled="!!busy" @click="reload">{{busy==='刷新'?'正在刷新…':'刷新状态'}}</button>
+      </div>
+      <p v-if="!state.remote">本机地址 <code>{{origin}}</code></p>
+      <p class="muted">仅本次运行有效。关闭局域网访问或重启服务后，远程会话和局域网分享授权失效，本机链接仍可用。</p>
+      <template v-if="state.lan">
+        <p>在同一局域网的其他设备上打开下方地址，用网盘账号登录。分享链接需逐条允许局域网访问。</p>
+        <div class="line-between lan-address">
+          <code tabindex="0" ref="address">{{state.lan}}</code>
+          <button :disabled="!!busy" @click="copy">{{busy==='复制'?'正在复制…':'复制局域网地址'}}</button>
+        </div>
+        <small>HTTP 不加密，请仅在可信网络中使用。</small>
+      </template>
+      <p class="notice" v-if="state.remote">请在网盘主机上打开本机地址管理访问范围。</p>
+      <div v-else-if="state.lan">
+        <button class="danger" :disabled="!!busy" @click="change(false)">{{busy==='关闭'?'正在关闭…':'关闭局域网访问'}}</button>
+      </div>
       <form v-else class="stack" @submit.prevent="change(true)">
-        <div class="lib-grid"><label>本机私有 IPv4 地址<input v-model.trim="ip" required placeholder="例如 192.168.1.10"></label>
-        <label>端口<input type="number" min="1024" max="65535" required v-model.number="port"></label></div>
-        <label><input type="checkbox" v-model="consent" required>我确认当前网络可信。HTTP 不加密，局域网内可能有人读取登录信息和文件。</label>
-        <div><button :disabled="!consent||busy">开启局域网访问</button></div>
+        <p>开启后，同一局域网的其他设备可用网盘账号登录。分享链接仍需逐条授权。</p>
+        <div class="lib-grid" @input="edit">
+          <label>本机私有 IPv4 地址<input v-model.trim="ip" :disabled="!!busy" required placeholder="例如 192.168.1.10" autocomplete="off" spellcheck="false"></label>
+          <label>端口<input type="number" min="1024" max="65535" required v-model.number="port" :disabled="!!busy"></label>
+        </div>
+        <small v-if="state.lanIp">推荐地址 {{state.lanIp}}。请核对是否为这台主机在目标局域网中的地址，可手动修改。</small>
+        <small v-else>未检测到推荐地址。请在网盘主机的网络设置中查看 IPv4 地址并手动填写。</small>
+        <label><input type="checkbox" v-model="consent" required :disabled="!!busy">我确认当前网络可信。HTTP 不加密，登录信息和文件可能被他人读取。</label>
+        <div><button class="btn primary" :disabled="!consent||!!busy">{{busy==='开启'?'正在开启…':'开启局域网访问'}}</button></div>
       </form>
       <p role="status" v-if="message||error" :class="{error:!!error}">{{error||message}}</p>
     </section>`

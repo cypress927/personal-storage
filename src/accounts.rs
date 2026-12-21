@@ -61,6 +61,9 @@ pub fn login(c: &mut Connection, v: &Value, h: &HeaderMap) -> Result<(Value, Str
     let pass = txt(v, "password");
     let tx = c.transaction()?;
     let uid = if txt(v, "action") == "setup" {
+        if access::remote(h).is_some() {
+            return err("首次使用请在网盘主机上创建管理员账号");
+        }
         if tx.query_row("SELECT count(*) FROM users", [], |r| r.get::<_, i64>(0))? != 0 {
             return err("已完成初始化，请登录");
         }

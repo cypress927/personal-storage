@@ -39,10 +39,20 @@ Open [http://127.0.0.1:7878/](http://127.0.0.1:7878/) and create the administrat
 
 From the directory containing the executable, run `./cloud-drive` on macOS or Linux, or `.\cloud-drive.exe` on Windows. Leave the terminal open. The first person to complete setup becomes the owner, so set up the account on a trusted computer. There are no preset credentials. The initial 50 GB quota is adjustable.
 
-- **Network access.** The server listens on `127.0.0.1` by default. Use `--port 7879` to change ports. From the host computer, open **Admin → System settings → Access** (管理员 → 系统设置 → 访问范围) to listen temporarily on a private IPv4 address as well. HTTP traffic, including credentials and file contents, is unencrypted. Use this only on trusted networks. Allow LAN access for individual links under **Manage shares** (分享管理). Restarting the server or turning LAN access off invalidates remote sessions and LAN sharing permissions.
+- **Network access.** By default the server listens only on `127.0.0.1`. Use `--port 7879` to change the port. See below to connect a phone or another computer.
 - **Shutdown.** Choose **Admin → Overview → Safe shutdown** (管理员 → 概览 → 安全停机), or press Ctrl+C in the terminal. Wait for `已安全停止` before moving the directory. Closing the browser leaves the server running.
 - **Account recovery.** Sessions last seven days. If you forget the owner password, stop the server and run `./cloud-drive --reset-owner`. Type `RESET` to confirm. The terminal prints a new password and the server invalidates existing administrator sessions. Sign in and change the password under **Settings → Account and data → Change password** (个人设置 → 账号与数据 → 修改密码).
 - **Disk access.** Use a writable local directory. Keep sync tools from modifying the data directory while the server is running. The executable does not register a background service or start at login.
+
+### Connecting a phone or another computer
+
+**Use only a trusted network.** HTTP transmits credentials and files without encryption. Create the first administrator account on the host computer.
+
+1. On the host, open **Admin → System settings → Access** (管理员 → 系统设置 → 访问范围), check the suggested private IPv4 address and port, confirm that you trust the network, and choose **开启局域网访问**. You can also start the server with `.\cloud-drive.exe --lan` on Windows or `./cloud-drive --lan` on macOS and Linux.
+2. On your other device, open the **LAN address** displayed in the terminal or admin panel, such as `http://192.168.1.10:7878/`. Sign in with your drive account. Each device's `127.0.0.1` points to itself. Enable LAN access for individual shared links under **Manage shares** (分享管理).
+3. Turn access off from the host's **访问范围** panel. Turning it off or restarting disconnects remote devices and revokes LAN sessions and sharing grants. Starting again with `--lan` opens a fresh listener.
+
+For multiple network adapters, specify the host address explicitly, for example `./cloud-drive --lan 192.168.1.10 --port 7879`. Check that the devices can reach each other, guest network isolation is off, and the firewall permits the server on your trusted private network. The repository manager stays local to the host.
 
 ## Finding your way around
 

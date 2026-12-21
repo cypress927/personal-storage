@@ -52,7 +52,7 @@ const {request, send, ClientMixin} = (() => {
           replay = false;
           continue;
         }
-        const error = Error('连接中断，结果尚未确认。请检查本机服务并重试。');
+        const error = Error('连接中断，结果尚未确认。请检查网盘主机和网络连接后重试。');
         error.unconfirmed = true;
         throw error;
       }
@@ -121,12 +121,12 @@ const {request, send, ClientMixin} = (() => {
           return true;
         } catch (e) {
           if (seq !== this.readSequence) return this.latestRead;
-          this.readError = e.unconfirmed ? '未能读取最新状态，请检查本机服务。' : e.message;
+          this.readError = e.unconfirmed ? '未能读取最新状态，请检查网盘主机和网络连接。' : e.message;
           return false;
         }
       },
       async login() {
-        if (this.busy) return;
+        if (this.busy || this.s.setupPending) return;
         this.busy = true;
         this.error = '';
         try {
