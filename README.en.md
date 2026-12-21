@@ -40,6 +40,8 @@ For long-term use, place the executable, optional models and any platform-specif
 Open [http://127.0.0.1:7878/](http://127.0.0.1:7878/) and create the administrator account. Upload a file or photo to get started. **The interface is in Simplified Chinese.** This guide includes the Chinese labels for key controls.
 
 > **The server uses `data/`, `models/` and `helpers/` beside the executable.** Running the server from `dist/` uses `dist/data/`. Version 0.9.0 uses a new database schema. It cannot open or migrate 0.8.0 or earlier instances or backups. Keep the previous executable and its entire installation directory while trying this version in a separate empty directory.
+>
+> **Updating from the previous 0.9.0 build?** Shut down and keep a copy of the old program and data first. On the first writable open of a matching database, this build adds a table for album upload destinations. The previous program cannot open the updated database or new backups. Use your pre-upgrade copy to roll back.
 
 ## Running the server
 
@@ -109,6 +111,8 @@ The command works only on an existing instance and exits without starting the se
 **Where media files go.** Images you import or file by month in **My Files** (我的文件) stay in folders. To add pictures to the separate library, open **Media → Upload photos and videos** (媒体空间 → 上传照片和视频) or drag them into Media. The server checks the file header and dimensions for JPEG, PNG, WebP, GIF, BMP, HEIC and HEIF images. Standalone MP4, MOV, M4V, WebM, MKV and AVI videos are also supported. Items can share a filename and still have separate identities.
 
 Both spaces share your quota and use the same storage. Two identical 10 MB photos count as 20 MB toward your quota. With deduplication enabled, the server stores just 10 MB of image data. Adding a photo to several albums costs no extra space.
+
+**Regular albums.** Create or open an album in **Media → Albums**. Upload, drop files or pair a Live Photo there to save each item in the library and add it to the open album. Use **Add from library** (从媒体库添加) for existing items, or **Add to album** (添加到相册) from the library, search results or a preview. Moving between albums affects only those two memberships. Removing an item from an album preserves the original. If an album disappears during upload, choose another album or keep just the library item in **Tasks & History → Upload space**. No second upload is needed.
 
 **Live Photos.** Choose **Add Live Photo** (添加实况照片) in your browser. Select the still image and its companion MOV or MP4, check the names and combined size, then confirm. You decide which files belong together. The app never pairs files by name, reads your phone’s photo library or starts a phone backup. Uploading only the still image creates a regular photo.
 
@@ -203,7 +207,7 @@ In **Admin → Media indexes → Search by image**, inspect usage or change the 
 
 ![A compound search highlights matches in document text and links to the original folders.](docs/screenshots/results.png)
 
-The top search box normally searches active items in both spaces. Searching from Media or Trash starts in that space or view. Above the results, change the space, choose active items, trashed items or both, or narrow the search to a folder and its subfolders or a specific album.
+The top search box shows its scope before you type. It normally searches active items in both spaces. Searching from Media, an open album or Trash starts within that view. Above the results, change the space, choose active items, trashed items or both, or narrow the search to a folder and its subfolders or a specific album. Exiting an album search returns you to the original album.
 
 Advanced filters include space, item status, album, person, location, capture date, camera, scenes and objects, Live Photos and semantic search. Adding **Item status** (数据状态) includes Trash in the search. A trashed folder appears as a single top-level item. Content search covers the current version only.
 

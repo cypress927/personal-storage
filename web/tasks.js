@@ -6,20 +6,21 @@ const TaskCenter = {
   template:`
     <template v-if="d.section==='uploads'">
      <section class="panel card stack">
-      <div class="line-between"><h2>上传空间 <small>{{d.pending.length}} 项</small></h2><span class="badge">占用 {{d.bytes(d.user.reserved)}}</span></div>
+      <div class="line-between"><h2>上传空间 <small>{{d.taskNumbers.uploads}} 项</small></h2><span class="badge">占用 {{d.bytes(d.user.reserved)}}</span></div>
       <div class="notice" v-if="d.user.backupReserved">
         其中 {{d.bytes(d.user.backupReserved)}} 由外部备份临时占用，在网盘主机上管理。
         <button class="link" v-if="!d.s.remote" @click="d.openSetting({section:'外部备份'})">查看备份任务</button>
       </div>
       <div class="actions">
-       <button :aria-pressed="d.problemsOnly" :class="{soft:d.problemsOnly}" @click="d.problemsOnly=!d.problemsOnly">{{d.problemsOnly?'查看全部上传':'只看异常上传'}} · {{d.problems.length}}</button>
+       <button :aria-pressed="d.problemsOnly" :class="{soft:d.problemsOnly}" @click="d.problemsOnly=!d.problemsOnly">{{d.problemsOnly?'查看全部上传':'只看异常上传'}} · {{d.problems.length+d.albumIssues.length}}</button>
        <button @click="d.goSection('settings','upload')">上传与提醒</button>
       </div>
       <template v-if="d.queue.length||d.queuePaused">
         <div class="line-between"><h3>本页队列 · {{d.queue.length}} 项</h3>
           <button @click="d.queueToggle()">{{d.queuePaused?'继续排队':'暂停排队'}}</button></div>
         <div class="lib-list"><div v-for="(job,i) in d.queue" :key="job.key" class="lib-row">
-          <span>{{i+1}}</span><div class="flex1">{{job.file.name}}<small>{{d.pathOf(job.parent)}} · {{d.bytes(job.file.size)}}</small><div class="error" v-if="job.issue">{{job.issue}}</div></div>
+          <span>{{i+1}}</span><div class="flex1">{{job.file.name}}<small>{{d.uploadLocation(job)}} · {{d.bytes(job.file.size)}}</small><div class="error" v-if="job.issue">{{job.issue}}</div></div>
+          <button v-if="job.album&&!job.unconfirmed&&!d.albumById[job.album]" @click="job.album=0;job.issue='';d.feedback('排队目标已改为仅保存到媒体库',job.file.name)">仅保存到媒体库</button>
           <button :disabled="!i" @click="d.reorder(job)">移至队首</button><button @click="d.reorder(job,true)">移出排队</button>
         </div></div>
       </template>
@@ -27,8 +28,17 @@ const TaskCenter = {
        <button class="link" @click="d.clearQueue">取消排队</button>
       </div>
       <p class="muted">传完后本机自动校验，按任务设置尝试保存。已校验的文件会保留到保存或主动放弃。关闭网页后，未传完的文件需要重新选择，断点默认保留 {{d.s.settings.resumeHours}} 小时。</p>
+      <div v-for="t in d.albumIssues" :key="'album-'+t.id" class="task-row">
+       <b>{{d.map[t.node].name}}</b>
+       <p class="notice">{{t.error}}</p>
+       <div class="actions">
+        <button class="btn primary" @click="d.addToAlbum([d.map[t.node]])">添加到相册</button>
+        <button @click="d.keepInLibrary(t)" :disabled="d.pendingAction('keepInLibrary',t.id)">仅保留在媒体库</button>
+        <button @click="d.locate(d.map[t.node])">打开所在位置</button>
+       </div>
+      </div>
       <div v-for="t in d.shownPending" :key="t.id" class="task-row">
-       <div class="row"><file-icon :file="t"></file-icon><div class="flex1"><b>{{t.name}}</b><div class="muted">{{t.path}} · {{d.bytes(t.received)}} / {{d.bytes(t.size)}}</div></div><span class="badge">{{d.status(t)}}</span></div>
+       <div class="row"><file-icon :file="t"></file-icon><div class="flex1"><b>{{t.name}}</b><div class="muted">{{d.uploadLocation(t)}} · {{d.bytes(t.received)}} / {{d.bytes(t.size)}}</div></div><span class="badge">{{d.status(t)}}</span></div>
        <div v-if="t.status==='uploading'" class="meter"><i :style="{width:(100*t.received/(t.size||1))+'%'}"></i></div>
        <p class="notice" v-if="d.uploadIssue(t)">{{d.uploadIssue(t)}}</p>
        <div class="actions">
@@ -47,7 +57,7 @@ const TaskCenter = {
         <button class="link danger" v-if="!d.running[t.id]&&t.status!=='importing'" @click="d.open('cancelUpload',t)">{{t.status==='ready'?'放弃上传':'取消上传'}}</button>
        </div>
       </div>
-      <div v-if="!d.shownPending.length" class="empty"><ic n="CircleCheck"></ic><strong>{{d.problemsOnly?'没有异常上传':'没有待处理的上传'}}</strong></div>
+      <div v-if="!d.shownPending.length&&!d.albumIssues.length&&!d.queue.length" class="empty"><ic n="CircleCheck"></ic><strong>{{d.problemsOnly?'没有异常上传':'没有待处理的上传'}}</strong></div>
      </section>
      <section v-if="d.completed.length&&!d.problemsOnly" class="panel card stack">
       <div class="line-between"><h2>最近上传</h2><button class="link" @click="d.goSection('tasks','history')">查看全部记录</button></div>

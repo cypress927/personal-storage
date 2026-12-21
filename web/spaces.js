@@ -25,7 +25,7 @@
     return group.items?group.items.flatMap(conditions):[group];
   }
   window.SpacesMixin={
-    data:()=>({...blankRange(),trashScope:'all',photoFocus:0,photoTools:'',spaceNames:names,mediaAccept}),
+    data:()=>({...blankRange(),trashScope:'all',activeAlbumId:0,photoFocus:0,photoTools:'',spaceNames:names,mediaAccept}),
     computed:{
       searchRange(){
         const {spaceScope,lifeScope,albumScope,explicitSearch,searchOrigin}=this;
@@ -34,6 +34,19 @@
       semanticTerms(){return new Set(conditions(this.filter).filter(t=>t.field==='semantic').map(t=>t.value.toLowerCase()))},
       hasStateFilter(){return conditions(this.filter).some(t=>t.field==='state')},
       albumById(){return Object.fromEntries((this.s.albums||[]).map(a=>[a.id,a]))},
+      activeAlbum(){return this.albumById[this.activeAlbumId]},
+      scopeMissing(){return this.scopeId&&(!this.map[this.scopeId]||this.map[this.scopeId].trash)},
+      searchHint(){
+        if(this.albumScope&&!this.albumById[this.albumScope])return '原相册已删除，请更换范围';
+        if(this.scopeMissing)return '原文件夹不可用，请更换范围';
+        const trash=this.page==='trash';
+        const range=this.page==='photos'?{albumScope:this.activeAlbum?.id,spaceScope:'photos'}:
+          trash?{spaceScope:this.trashScope}:this;
+        const scope=this.viewRange(range);
+        if(trash||this.lifeScope==='trash')return '在'+scope+'的回收站中搜索';
+        return '在'+scope+'中搜索'+(this.lifeScope==='all'?'（含回收站）':'')
+      },
+      canAddToAlbum(){return this.pickedRows.length>0&&this.pickedRows.every(f=>f.photo&&!f.trash)},
       personById(){return Object.fromEntries((this.s.people||[]).map(p=>[p.id,p]))},
       canTransfer(){return this.pickedRows.length&&this.pickedRows.every(f=>!f.folder&&!f.trash&&accepts(mediaAccept,f.name)&&f.space===this.pickedRows[0].space)},
       transferDest(){return this.allFiles?names.photos:names.files},
@@ -47,10 +60,20 @@
     },
     methods:{
       mediaTime,
-      resetRange(){Object.assign(this,blankRange(),{trashScope:'all',photoTools:'',photoFocus:0})},
-      restoreRange(v){for(const [k,value] of Object.entries(blankRange()))this[k]=v[k]??value},
+      resetRange(){Object.assign(this,blankRange(),{trashScope:'all',photoTools:'',photoFocus:0,activeAlbumId:0})},
+      restoreRange(v){
+        for(const [k,value] of Object.entries(blankRange()))this[k]=v[k]??value;
+        if(this.searchOrigin==='photos')this.activeAlbumId=v.originAlbum??this.albumScope
+      },
+      viewRange(v){
+        if(v.albumScope)return this.albumById[v.albumScope]?'相册「'+this.albumById[v.albumScope].name+'」':'原相册已删除';
+        const folder=v.scope??v.scopeId;
+        if(folder)return '「'+this.pathOf(folder)+'」及子目录';
+        return v.spaceScope&&v.spaceScope!=='all'?names[v.spaceScope]:'全部空间'
+      },
       searchPhotos(id=0){
         this.go('files');this.spaceScope='photos';this.albumScope=id||0;this.explicitSearch=true;this.searchOrigin='photos';
+        this.activeAlbumId=this.albumScope;
         this.startFilter()
       },
       searchPerson(person){
@@ -71,17 +94,29 @@
       goTrash(space='all'){this.go('trash');this.trashScope=space;history.replaceState({...history.state,trashScope:space},'')},
       photoReports(){this.goSection('library','reports')},
       photoSmart(){this.goSection('library','smart')},
-      pickPhotos(){const input=this.$refs.photoPicker;input.value='';input.click()},
-      addPhotos(batch){
+      addToAlbum(nodes){
+        this.close();
+        const panel=this.$refs.photoPreview||this.$refs.photos;
+        if(!panel||nodes.some(n=>!n?.photo||this.map[n.id]?.rev!==n.rev||n.trash)){
+          this.error='媒体已变化，请刷新后重新选择。';return
+        }
+        panel.showAlbumPicker(nodes)
+      },
+      pickPhotos(album){
+        const input=this.$refs.photoPicker;
+        input.dataset.album=String(album?.id||0);
+        input.value='';input.click()
+      },
+      addPhotos(batch,album=0){
         if(!batch.length)return;
         const unsupported=batch.find(f=>!accepts(mediaAccept,f.name));
         if(unsupported){
           this.error='未开始上传。暂不支持“'+unsupported.name+'”。请选择 JPEG、PNG、GIF、WebP、BMP、HEIC/HEIF 图片或 MP4、MOV、M4V、WebM、MKV、AVI 视频。';return
         }
-        this.enqueue(batch.map(file=>({file,parent:-1})))
+        this.enqueue(batch.map(file=>({file,parent:-1,album})))
       },
       canPairLive(t){return t.parent===-1&&accepts(images+','+companions,t.name)},
-      pickLive(t){if(!t||this.canPairLive(t))this.$refs.spaces.live(t)},
+      pickLive(t,album){if(!t||this.canPairLive(t))this.$refs.spaces.live(t,album?.id||t?.album||0)},
       transfer(op,nodes){this.close();this.$refs.spaces.cross(op,nodes)},
       thumb(f){return '/api/thumb?version='+f.current},
       hitTitle(k,f){
@@ -93,10 +128,11 @@
   const slot=(kind,title,accept)=>({kind,title,accept,file:null,id:0,key:uid()});
   window.SpaceDialog={
     props:['drive'],
-    data:()=>({mode:'',items:[],slots:[],parent:0,busy:false,error:'',snapshot:null,step:'',pairIntent:null}),
+    data:()=>({mode:'',items:[],slots:[],parent:0,album:0,busy:false,error:'',snapshot:null,step:'',pairIntent:null}),
     computed:{
       d(){return this.drive},
       toPhotos(){return !this.items[0]?.photo},
+      albumMissing(){return this.album&&!this.d.albumById[this.album]},
       title(){return this.mode==='live'?'添加实况照片':(this.mode==='copy'?'复制':'移动')+'到'+(this.toPhotos?names.photos:names.files)},
       amount(){return this.mode==='live'?this.slots.reduce((n,s)=>n+(this.part(s)?.size||0),0):this.items.reduce((n,f)=>n+f.size,0)},
       extra(){return this.mode==='live'?this.slots.reduce((n,s)=>n+(!s.id&&s.file?s.file.size:0),0):this.mode==='copy'?this.amount:0},
@@ -134,16 +170,17 @@
       viewUploads(){this.close();this.d.goSection('tasks','uploads')},
       cross(op,nodes){
         this.items=nodes.map(f=>({...f,original:f.name}));
-        this.parent=this.toPhotos?-1:0;this.open(op)
+        this.album=0;this.parent=this.toPhotos?-1:0;this.open(op)
       },
-      live(t){
+      live(t,album){
+        this.album=album;
         this.slots=[slot('image','静态图',images),slot('video','配套视频',companions)];
         if(t)this.slots.find(s=>accepts(s.accept,t.name)).id=t.id;
         this.open('live')
       },
       replace(s,file=null){
         if(file)s.id=0;
-        Object.assign(s,{key:uid(),file});
+        Object.assign(s,{key:uid(),file,request:null});
         this.pairIntent=null;this.error=''
       },
       part(s){return s.id?this.d.uploadsById.get(s.id):s.file},
@@ -157,8 +194,12 @@
         this.step='正在处理'+s.title;
         const d=this.d;
         if(!s.id){
-          const t=await d.createUpload({key:s.key,file:s.file,parent:-1,autoSave:false});
-          s.id=t.id
+          s.request??={key:s.key,file:s.file,parent:-1,album:this.album,autoSave:false};
+          try{s.id=(await d.createUpload(s.request)).id}
+          catch(e){
+            if(!e.unconfirmed&&!d.readError)s.request=null;
+            throw e
+          }
         }
         if(this.part(s)?.status==='uploading'&&s.file)await d.transferUpload(this.part(s),s.file);
         const t=this.part(s);
@@ -168,7 +209,7 @@
       async pair(){
         // A refresh after a lost reply may already show both tasks as saved.
         // Retry that exact pairing without staging or reserving either part again.
-        if(!this.pairIntent)this.pairIntent={action:'livePair',image:await this.stage(this.slots[0]),
+        if(!this.pairIntent)this.pairIntent={action:'livePair',album:this.album,image:await this.stage(this.slots[0]),
           video:await this.stage(this.slots[1]),confirm:true};
         return this.pairIntent
       },
@@ -178,16 +219,20 @@
         const d=this.d,live=this.mode==='live';
         try{
           const body=live?await this.pair():
-            {action:'photoTransfer',move:this.mode==='move',parent:this.parent,parentRev:this.snapshot[this.parent]?.rev||0,confirm:true,
+            {action:'photoTransfer',move:this.mode==='move',parent:this.parent,album:this.album,parentRev:this.snapshot[this.parent]?.rev||0,confirm:true,
               items:this.items.map(({id,rev,name})=>({id,rev,name}))};
           this.step='正在提交';
           const result=await d.run(body,live?this.slots:this.items);
           d.unselect();this.busy=false;
-          const title=this.title;
+          const title=this.title,album=d.albumById[this.album];
           this.close();
-          if(live){d.go('photos');d.photoFocus=result.node}
-          d.feedback(title+'已完成',result.count+' 项')
+          if(live){
+            if(!album||d.page!=='photos'||d.activeAlbumId!==album.id){d.go('photos');d.photoFocus=result.node}
+            if(result.error){d.savedFeedback(result);return}
+          }
+          d.feedback(title+'已完成',result.count+' 项'+(album?' · 已加入相册「'+album.name+'」':''))
         }catch(e){
+          if(this.album&&!e.unconfirmed&&!d.readError)await d.refresh();
           this.error=e.message+(live?' 可直接重试，或在上传空间核对两份原件。':' 请核对当前状态后重试。');
           this.$nextTick(()=>this.$refs.error?.scrollIntoView({block:'nearest'}))
         }finally{this.busy=false;this.step=''}
@@ -197,6 +242,15 @@
     <dialog ref="dialog" class="space-dialog" aria-labelledby="space-title" @cancel.prevent="close">
       <form v-if="mode" @submit.prevent="submit">
         <div class="line-between"><h2 id="space-title">{{title}}</h2><button type="button" class="icon-btn" aria-label="关闭" @click="close" :disabled="busy"><ic n="X"></ic></button></div>
+        <label v-if="toPhotos&&(d.s.albums.length||album)">目标相册
+          <select v-model.number="album" :disabled="busy" @change="pairIntent=null">
+            <option :value="0">仅保存到媒体库</option>
+            <option v-if="albumMissing" :value="album" disabled>原相册已删除，请重新选择</option>
+            <option v-for="a in d.s.albums" :key="a.id" :value="a.id">{{a.name}}</option>
+          </select>
+          <small v-if="albumMissing" class="error">相册已删除，请选择其他相册或仅保存到媒体库。</small>
+          <small v-else-if="album">保存到媒体库，同时加入相册「{{d.albumById[album].name}}」。加入相册不增加用量。</small>
+        </label>
         <template v-if="mode==='live'">
           <p>手动选取一张静态图和一段配套视频。两份原件校验后一起保存到媒体空间，分别计入配额。</p>
           <strong role="status">已校验 {{completedParts}} / 2 份原件</strong>
@@ -206,11 +260,12 @@
             <label v-if="waiting(s).length">已校验的{{s.title}}
               <select v-model.number="s.id" :disabled="busy" @change="replace(s)">
                 <option :value="0">选择本机文件</option>
-                <option v-for="t in waiting(s)" :value="t.id">#{{t.id}} · {{t.name}} · {{d.bytes(t.size)}}</option>
+                <option v-for="t in waiting(s)" :value="t.id">#{{t.id}} · {{t.name}} · {{d.bytes(t.size)}} · {{d.uploadLocation(t)}}</option>
               </select>
             </label>
             <template v-if="part(s)">
               <span>{{part(s).name}} · {{d.bytes(part(s).size)}} · {{s.id?d.status(part(s)):'等待上传'}}</span>
+              <small v-if="s.id&&part(s).album!==album">该任务原目标为 {{d.uploadLocation(part(s))}}。配对后按上方选择保存。</small>
               <template v-if="s.id&&part(s).status==='uploading'">
                 <progress :aria-label="s.title+'上传进度'" :max="part(s).size||1" :value="part(s).received"></progress>
                 <button type="button" v-if="d.running[s.id]&&part(s).received<part(s).size"
@@ -240,7 +295,7 @@
         <p class="error" v-if="extra>d.free">配额不足，请释放空间后重试。</p>
         <p v-if="error" class="error" role="alert" ref="error">{{error}}</p>
         <footer><button type="button" :disabled="busy" @click="close">{{staged?'稍后处理':'取消'}}</button>
-          <button class="btn" :class="mode==='move'&&!toPhotos?'danger':'primary'" :disabled="busy||extra>d.free||conflicts.some(Boolean)||unavailable">{{busy?step:mode==='live'?'确认配对并保存':'确认'+title}}</button></footer>
+          <button class="btn" :class="mode==='move'&&!toPhotos?'danger':'primary'" :disabled="busy||albumMissing||extra>d.free||conflicts.some(Boolean)||unavailable">{{busy?step:mode==='live'?'确认配对并保存':'确认'+title}}</button></footer>
       </form>
     </dialog>`
   }

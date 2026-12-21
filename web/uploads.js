@@ -25,9 +25,9 @@ const UploadsMixin = (() => {
     if (verified !== t.received) throw Error('任务已变化，请重新核对进度');
   }
 
-  function uploadJob({file, parent, target}, autoSave) {
+  function uploadJob({file, parent, target, album = 0}, autoSave) {
     return {
-      file, parent, key: uid(), autoSave,
+      file, parent, album, key: uid(), autoSave,
       target: target?.id || 0, target_rev: target?.rev || 0
     };
   }
@@ -44,6 +44,10 @@ const UploadsMixin = (() => {
       uploadsById() { return new Map(this.s.uploads.map(t => [t.id, t])) },
       pending() { return this.s.uploads.filter(t => !completed.has(t.status)) },
       completed() { return this.s.uploads.filter(t => completed.has(t.status)).slice(0, 60) },
+      albumIssues() {
+        return this.s.uploads.filter(t => t.status === 'saved' && t.album && t.error &&
+          this.map[t.node]?.photo && !this.map[t.node].trash);
+      },
       problems() {
         return this.pending.filter(t => this.uploadIssue(t) || t.status === 'waiting' ||
           (t.status === 'importing' && !this.running[t.id]));
@@ -70,6 +74,27 @@ const UploadsMixin = (() => {
         }
       },
       uploadIssue(t) { return this.taskErrors[t.id] || t.error || this.conflict(t) },
+      uploadLocation(t) {
+        const path = t.path || this.pathOf(t.parent);
+        if (!t.album) return path;
+        const album = this.albumById[t.album];
+        return path + (album ? ' · 相册「' + album.name + '」' : ' · 原相册已删除');
+      },
+      savedFeedback(result, name) {
+        if (result.error) {
+          this.error = result.error + ' 在“上传空间”可单独添加。';
+          return;
+        }
+        const album = this.albumById[result.album];
+        this.feedback(album ? '已保存到媒体库并加入相册「' + album.name + '」' : '已保存',
+          this.map[result.node]?.name || name);
+      },
+      async keepInLibrary(t) {
+        try {
+          await this.run({action:'keepInLibrary', id:t.id, rev:t.rev, node:t.node}, t,
+            {detail:t.name, success:'已结束本次相册整理，原件保留在媒体库'});
+        } catch {}
+      },
       status(t) {
         if (t.status === 'uploading' && t.received === t.size) return t.error ? '校验待重试' : '等待校验';
         if (t.status === 'uploading' && !this.running[t.id]) return '已暂停';
@@ -79,7 +104,9 @@ const UploadsMixin = (() => {
         return this.s.nodes.some(n => n.name === name && n.parent === parent && !n.trash);
       },
       conflict(t) {
-        if (t.status !== 'ready' || t.parent === -1) return '';
+        if (t.status !== 'ready') return '';
+        if (t.parent === -1) return t.album && !this.albumById[t.album] ?
+          '原相册已删除。请选择其他相册，或仅保存到媒体库。' : '';
         if (t.parent && (!this.map[t.parent] || this.map[t.parent].trash)) return '原位置已不存在，请更换保存位置。';
         if (t.target && (this.map[t.target]?.rev !== t.target_rev || this.map[t.target]?.trash))
           return '原文件已经变化，可以另存为新文件。';
@@ -89,39 +116,49 @@ const UploadsMixin = (() => {
       uploadForm(t) {
         const {parent} = t;
         let name = t.name;
-        if (this.conflict(t)) {
+        if (parent !== -1 && this.conflict(t)) {
           const p = name.lastIndexOf('.');
           const stem = p > 0 ? name.slice(0, p) : name, ext = p > 0 ? name.slice(p) : '';
           for (let i = 2; this.taken(name, parent); i++) name = stem + ' (' + i + ')' + ext;
         }
         const same = parent === -1 ? null : this.s.nodes.find(n =>
           !n.trash && !n.folder && n.parent === parent && n.name === t.name);
-        return {name, parent, same, asNew: !t.target};
+        return {name, parent, same, asNew: !t.target, album: this.albumById[t.album] ? t.album : 0};
       },
       async saveReady(t, form) {
         const {name, asNew, same, discardHistory} = form;
         const parent = asNew ? form.parent : t.parent;
         const result = await this.run({
           action: 'saveUpload', id: t.id, rev: t.rev, name, parent, confirm: true,
+          album: parent === -1 ? form.album : 0,
           parentRev: form.snapshot[parent]?.rev || 0,
           target: asNew ? 0 : t.target || same?.id,
           target_rev: asNew ? 0 : t.target_rev || same?.rev,
           discardHistory: !!discardHistory
         }, form);
-        this.feedback('已保存', this.map[result.node]?.name || t.name);
+        this.savedFeedback(result, t.name);
       },
 
       pick(target = null) {
         this.uploadTarget = target;
-        const input = this.$refs.picker;
-        input.multiple = !target;
+        this.$refs.picker.multiple = !target;
+        this.openFilePicker(this.$refs.picker);
+      },
+      pickDirectory() { this.openFilePicker(this.$refs.dirPicker) },
+      openFilePicker(input) {
+        input.dataset.parent = String(this.folder);
         input.value = '';
         input.click();
+      },
+      sameFolder(input) {
+        if (this.page === 'files' && !this.searching && Number(input.dataset.parent) === this.folder) return true;
+        this.error = '未开始上传。原文件夹已变化，请打开目标文件夹后重新选择。';
+        return false;
       },
       picked(e) {
         const batch = [...e.target.files];
         e.target.value = '';
-        this.pickFiles(batch, this.uploadTarget);
+        if (this.uploadTarget || this.sameFolder(e.target)) this.pickFiles(batch, this.uploadTarget);
         this.uploadTarget = null;
       },
       pickFiles(batch, target = null) {
@@ -131,7 +168,7 @@ const UploadsMixin = (() => {
       folderPicked(e) {
         const batch = [...e.target.files];
         e.target.value = '';
-        if (!batch.length) return;
+        if (!batch.length || !this.sameFolder(e.target)) return;
         this.open('mkdirTree');
         Object.assign(this.form, {batch, name: batch[0].webkitRelativePath.split('/')[0]});
       },
@@ -151,7 +188,7 @@ const UploadsMixin = (() => {
           return;
         }
         if (this.mode || document.querySelector('dialog[open]')) return;
-        if (this.page === 'photos') this.addPhotos([...e.dataTransfer.files]);
+        if (this.page === 'photos') this.addPhotos([...e.dataTransfer.files], this.activeAlbum?.id);
         else if (this.page === 'files') this.$refs.intake.drop(e.dataTransfer);
         else if (e.dataTransfer.files.length) this.error = '未上传。请先打开目标文件夹或媒体空间，再拖入文件。';
       },
@@ -191,16 +228,20 @@ const UploadsMixin = (() => {
               else await this.transferUpload(task);
             } catch (e) {
               job.issue = e.message;
+              // An unconfirmed request may already own a server task. Replay
+              // its exact destination before allowing a change of intent.
+              job.unconfirmed = !!(e.unconfirmed || this.readError);
               this.queue.unshift(job);
               this.queuePaused = true;
+              if (job.album && !job.unconfirmed) await this.refresh();
               this.fail(e);
             }
           }
         } finally { this.processing = false }
       },
-      async createUpload({file, key, parent, target = 0, target_rev = 0, autoSave}) {
+      async createUpload({file, key, parent, album = 0, target = 0, target_rev = 0, autoSave}) {
         const {id} = await this.run({
-          action: 'createUpload', key, name: file.name, size: file.size, parent, autoSave, target, target_rev
+          action: 'createUpload', key, name: file.name, size: file.size, parent, album, autoSave, target, target_rev
         });
         // A replay returns the original creation receipt. The task may have
         // advanced (even finished) by the time the browser sees it.
@@ -270,7 +311,7 @@ const UploadsMixin = (() => {
         delete this.taskErrors[id];
         try {
           if (status === 'uploading') {
-            this.feedback(t.received ? '正在核对已上传的内容' : '正在上传', name, true);
+            this.feedback(t.received ? '正在核对已上传的内容' : '正在上传', name+' · '+this.uploadLocation(t), true);
             // Hand manually staged tasks to the server before the last part.
             if (!t.delegated) await send({action: 'jobResumeUpload', id, rev: t.rev, autoSave});
             if (t.received < t.size) await this.writeParts(t, file);
@@ -283,7 +324,7 @@ const UploadsMixin = (() => {
             this.feedback('正在校验', name, true);
             result = await this.run({action: 'finishUpload', id}, null, {quiet:true});
           }
-          if (result.status === 'saved') return this.feedback('已保存', this.map[result.node]?.name || name);
+          if (result.status === 'saved') return this.savedFeedback(result, name);
           if (result.error) throw Error(result.error);
           if (result.status !== 'ready') throw Error('上传任务已变化，请核对结果');
           this.feedback(autoSave ? '已校验，请在上传空间确认保存' : '已上传，等待保存', name);
@@ -291,7 +332,7 @@ const UploadsMixin = (() => {
           const refreshed = await this.refresh();
           const current = this.uploadsById.get(id);
           if (refreshed && current?.status === 'saved') {
-            return this.feedback('已保存', this.map[current.node]?.name || current.name);
+            return this.savedFeedback(current, current.name);
           }
           if (current && !completed.has(current.status)) this.taskErrors[id] = current.error || e.message;
           this.error = e.message + ' · 请进入“任务与记录 › 上传空间”处理';

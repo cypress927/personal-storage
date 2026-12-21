@@ -20,6 +20,13 @@ const SCHEMA: &str = concat!(
     include_str!("remote/files.sql")
 );
 
+// Old 0.9.0 snapshots have no album intents. An album may disappear while
+// bytes are in flight, so only the upload owns this row and its lifetime.
+const UPLOAD_ALBUMS: &str = "CREATE TABLE upload_albums(
+ upload INTEGER PRIMARY KEY REFERENCES uploads(id) ON DELETE CASCADE,
+ album INTEGER NOT NULL CHECK(album>0)
+)";
+
 fn configure(db: &Connection) -> Result<()> {
     // Queries that retain derived data must use the same extension rules as
     // the worker. No schema object or trigger depends on this local function.
@@ -54,6 +61,7 @@ pub fn memory() -> Result<Connection> {
     configure(&db)?;
     let tx = db.transaction()?;
     tx.execute_batch(SCHEMA)?;
+    tx.execute_batch(UPLOAD_ALBUMS)?;
     tx.commit()?;
     Ok(db)
 }
@@ -79,7 +87,13 @@ pub fn checked(path: &Path, mode: OpenFlags) -> Result<Connection> {
     }
     let db = Connection::open_with_flags(path, mode | OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
     configure(&db)?;
-    if definitions(&db)? != definitions(&memory()?)? {
+    let mut expected = definitions(&memory()?)?;
+    let actual = definitions(&db)?;
+    let previous = !actual.iter().any(|sql| sql == UPLOAD_ALBUMS);
+    if previous {
+        expected.retain(|sql| sql != UPLOAD_ALBUMS);
+    }
+    if actual != expected {
         return err("数据库结构与本程序不一致，请保留原数据并使用创建它的程序，或在空目录启动");
     }
     let configured: bool = db.query_row(
@@ -91,6 +105,9 @@ pub fn checked(path: &Path, mode: OpenFlags) -> Result<Connection> {
     )?;
     if !configured {
         return err("数据库缺少必要设置，请核对原数据及备份");
+    }
+    if previous && mode.contains(OpenFlags::SQLITE_OPEN_READ_WRITE) {
+        db.execute_batch(UPLOAD_ALBUMS)?;
     }
     Ok(db)
 }

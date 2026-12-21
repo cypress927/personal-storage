@@ -322,9 +322,10 @@
       closeFilter(){this.$refs.filterBox?.close();this.editingFilters=false},
       applyFilter(tree){this.closeFilter();this.filter=tree;this.searchChange();if(this.hasStateFilter)this.lifeScope='all'},
       resetSearch(){
-        const origin=this.searchOrigin;
+        const origin=this.searchOrigin,album=this.activeAlbum;
         if(origin==='trash')this.goTrash(this.spaceScope);
-        else this.go(origin==='photos'?'photos':'files',this.folder);
+        else if(origin==='photos'){this.go('photos');this.activeAlbumId=album?.id||0}
+        else this.go('files',this.folder);
         this.scheduleSearch(0)
       },
       scheduleSearch(delay=0){

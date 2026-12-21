@@ -8,6 +8,69 @@ from photo_fixtures import SIZE, transfer, upload
 from support import Client, instance, server
 
 
+def check_album_members(api, other, a, b, file_id, guest_photo):
+    def album_info(album):
+        return next(item for item in api.state()["albums"] if item["id"] == album)
+
+    def album_ref(album):
+        return {"id": album, "rev": album_info(album)["rev"]}
+
+    used = api.state()["user"]["used"]
+    source = api.action("photoAlbum", name="出行", add=api.selection(a, b), cover=a)["id"]
+    target = api.action("photoAlbum", name="精选", add=[b], cover=b)["id"]
+    keep = api.action("photoAlbum", name="保留", add=[a, b])["id"]
+    src, dst = album_ref(source), album_ref(target)
+    selected = api.selection(a, b)
+    before = api.state()["albums"]
+
+    # Failed moves leave both albums and their covers unchanged, even when
+    # the problem is only found while processing the second item.
+    bad = [selected[0], dict(selected[1], rev=selected[1]["rev"] - 1)]
+    for origin, dest, items in (
+        (src, src, selected),
+        (dict(src, rev=0), dst, selected),
+        (src, dict(dst, rev=0), selected),
+        (src, dst, bad),
+        (src, dst, [selected[0], selected[0]]),
+        (src, dst, [selected[0], file_id]),
+        (src, dst, [selected[0], guest_photo]),
+        (dst, src, selected[::-1]),  # a is not a member of the source
+    ):
+        api.action("photoAlbum", **dest, add=items, **{"from": origin}, expected=409)
+    other.action("photoAlbum", name="越权移动", add=[guest_photo], **{"from": src}, expected=409)
+    assert not other.state()["albums"]
+    assert api.state()["albums"] == before and api.selection(a, b) == selected
+    assert set(api.node(a)["photo"]["albums"]) == {source, keep}
+    assert set(api.node(b)["photo"]["albums"]) == {source, target, keep}
+
+    move = {**dst, "from": src, "add": selected, "key": secrets.token_hex(16)}
+    result = api.action("photoAlbum", **move)
+    assert result == {"id": target, "added": 1, "existing": 1, "removed": 2}
+    assert api.action("photoAlbum", **move) == result
+    assert album_info(source)["cover"] is None and album_info(target)["cover"] == b
+    assert album_ref(source)["rev"] > src["rev"] and album_ref(target)["rev"] > dst["rev"]
+    for node in (a, b):
+        assert set(api.node(node)["photo"]["albums"]) == {target, keep}
+    assert api.state()["user"]["used"] == used
+
+    # Adding the same selection again is harmless, removal checks revisions too.
+    current = api.selection(a, b)
+    target_ref = album_ref(target)
+    result = api.action("photoAlbum", **target_ref, add=current)
+    assert result == {"id": target, "added": 0, "existing": 2, "removed": 0}
+    assert album_ref(target) == target_ref and api.selection(a, b) == current
+    api.action("photoAlbum", **target_ref, remove=selected, expected=409)
+    assert api.action("photoAlbum", **target_ref, remove=current)["removed"] == 2
+    assert album_info(target)["cover"] is None
+    assert api.node(b)["photo"]["albums"] == [keep]
+    moved = api.action("photoAlbum", name="新相册", add=api.selection(a), **{"from": album_ref(keep)})
+    assert api.node(a)["photo"]["albums"] == [moved["id"]] and api.node(b)["photo"]["albums"] == [keep]
+    assert api.state()["user"]["used"] == used
+    for album in (source, target, keep, moved["id"]):
+        api.action("photoAlbum", **album_ref(album), delete=True)
+    print("通过：相册多选、修订和账号检查、跨相册原子移动、重复添加与配额不变")
+
+
 def check(binary):
     owner = dict(name="owner", password=secrets.token_hex(12))
     guest = dict(name="guest", password=secrets.token_hex(12))
@@ -71,6 +134,7 @@ def check(binary):
         assert len(other.state()["nodes"]) == 1 and api.state()["admin"]["objects"] == SIZE
         print("通过：图片类型、EXIF/GPS、同名照片、配额去重、跨空间冲突回滚、版本保护和账号隔离")
 
+        check_album_members(api, other, a, b, f, g)
         album = api.action("photoAlbum", name="旅行", add=[a, b], cover=a)["id"]
         assert api.node(a)["photo"]["albums"] == [album]
         assert not other.state()["albums"]

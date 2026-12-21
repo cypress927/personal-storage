@@ -14,14 +14,16 @@ use std::path::Path;
 
 struct PartInfo {
     id: i64,
+    album: i64,
     name: String,
     object: String,
     size: i64,
 }
 
 fn task(c: &Connection, uid: i64, v: &Value) -> Result<PartInfo> {
-    c.query_row("SELECT id,name,object,size FROM uploads WHERE uid=? AND id=? AND rev=? AND status='ready' AND parent=-1 AND coalesce(target,0)=0",
-        params![uid,num(v,"id"),num(v,"rev")], |r|Ok(PartInfo{id:r.get(0)?,name:r.get(1)?,object:r.get(2)?,size:r.get(3)?}))
+    c.query_row("SELECT id,name,object,size,coalesce(a.album,0) FROM uploads u LEFT JOIN upload_albums a ON a.upload=u.id
+        WHERE uid=? AND id=? AND rev=? AND status='ready' AND parent=-1 AND coalesce(target,0)=0",
+        params![uid,num(v,"id"),num(v,"rev")], |r|Ok(PartInfo{id:r.get(0)?,name:r.get(1)?,object:r.get(2)?,size:r.get(3)?,album:r.get(4)?}))
         .optional()?.ok_or_else(||Error(StatusCode::CONFLICT,"请选择两份已校验且尚未保存的媒体空间任务".into()))
 }
 
@@ -79,6 +81,10 @@ pub(crate) fn movie(path: &Path) -> Result<bool> {
 pub fn pair(c: &Connection, root: &Path, uid: i64, v: &Value) -> Result<Value> {
     let image = task(c, uid, &v["image"])?;
     let video = task(c, uid, &v["video"])?;
+    if image.album != video.album && v.get("album").is_none() {
+        return err("两份原件的相册不同，请指定配对后的目标相册");
+    }
+    let album = photos::album_target(c, uid, v, photos::LIBRARY, image.album)?;
     if v["confirm"] != true
         || image.id == video.id
         || crate::video::is_video(&image.name)
@@ -122,7 +128,9 @@ pub fn pair(c: &Connection, root: &Path, uid: i64, v: &Value) -> Result<Value> {
         }
         c.execute("UPDATE uploads SET status='saved',object=NULL,node=?,updated=?,rev=rev+1,error='' WHERE uid=? AND id=?",params![id,stamp,uid,part.id])?;
     }
-    Ok(json!({"node":id,"count":1}))
+    c.execute("DELETE FROM upload_albums WHERE upload=?", [video.id])?;
+    let issue = upload::finish_album(c, uid, image.id, id, album)?;
+    Ok(json!({"node":id,"count":1,"album":album,"error":issue}))
 }
 
 pub fn annotate(c: &Connection, uid: i64, data: &mut Value) -> Result<()> {

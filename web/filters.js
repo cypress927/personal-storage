@@ -172,7 +172,7 @@
 
   window.SearchFilters = {
     components:{FilterGroup},
-    props:{modelValue:Object},
+    props:{modelValue:Object,scope:String},
     emits:['update:modelValue','apply','clear','cancel'],
     data() { return {tree:draft(this.modelValue), attempted:false} },
     computed:{
@@ -198,7 +198,7 @@
           <span class="badge">{{total}} / 24 条条件</span>
           <button type="button" class="icon-btn" aria-label="关闭" @click="$emit('cancel')"><ic n="X"></ic></button>
         </div>
-        <p class="muted">可按所属空间和数据状态组合筛选。两个空间均可查人物、画面文字和视频语音。相册仅匹配媒体库。视频条件匹配同一文件，可能出现在不同时刻。添加数据状态条件会同时查询正常和回收项。</p>
+        <p class="muted"><strong>{{scope}}</strong>。可在结果页更改范围。视频条件匹配同一文件，可能出现在不同时刻。添加数据状态条件会同时查询正常和回收项。</p>
         <div class="filter-scroll">
           <filter-group :group="tree" :depth="1" :total="total" :attempted="attempted"></filter-group>
         </div>

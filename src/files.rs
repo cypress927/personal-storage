@@ -345,6 +345,7 @@ pub fn photo_transfer(c: &Connection, root: &Path, uid: i64, v: &Value) -> Resul
     if items.is_empty() || items.len() > 1000 || v["confirm"] != true {
         return err("请核对并确认 1 到 1000 项内容");
     }
+    let album = photos::album_target(c, uid, v, parent, 0)?;
     if parent > 0
         && v.get("parentRev").is_some()
         && node(c, uid, parent)?.rev != num(v, "parentRev")
@@ -403,10 +404,16 @@ pub fn photo_transfer(c: &Connection, root: &Path, uid: i64, v: &Value) -> Resul
         };
         if parent == photos::LIBRARY {
             photos::attach(c, root, uid, id)?;
+            if album != 0 && !photos::add_uploaded(c, uid, album, id)? {
+                return err("目标相册不可用，请重新选择");
+            }
         }
         ids.push(id);
     }
     if moving {
+        if parent != photos::LIBRARY {
+            crate::upload::resolve_album_issues(c, uid, &ids)?;
+        }
         touch_parents(c, uid, parent)?;
     }
     Ok(json!({"ids":ids,"count":ids.len()}))

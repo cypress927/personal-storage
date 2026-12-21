@@ -9,7 +9,7 @@ const labels = {
   restore:'恢复', purge:'彻底删除', purgeAll:'清空回收站', share:'创建分享链接',
   versions:'历史版本', restoreVersion:'恢复为当前版本', deleteVersion:'删除历史版本',
   description:'编辑描述',tags:'编辑标签',favorite:'更新收藏', pauseShare:'更新分享状态', revokeShare:'撤销链接',
-  saveUpload:'保存文件', cancelUpload:'放弃上传', clearRecords:'清除已完成记录',
+  saveUpload:'保存文件', keepInLibrary:'仅保留在媒体库', cancelUpload:'放弃上传', clearRecords:'清除已完成记录',
   resetPrefs:'重置偏好',clearRecent:'清空最近使用',clearPlayback:'清空播放进度',profileData:'更新个人资料',imports:'导入方式',batchMore:'所选项目',removeView:'移除视图', password:'修改密码', more:'文件操作', profile:'账号菜单',
   prefs:'更新偏好', defer:'加入待处理',discardPlan:'取消计划',
   createUpload:'创建上传任务',extendUpload:'延长断点',retryUpload:'重新申请空间',finishUpload:'校验上传'

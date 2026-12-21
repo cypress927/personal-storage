@@ -251,6 +251,7 @@
           <button type="button" class="icon-btn" aria-label="关闭以图搜图" @click="close"><ic n="X"></ic></button>
         </div>
         <template v-if="enabled">
+          <small>{{drive.searchHint}}，可在结果页更改范围。</small>
           <div class="actions">
             <button type="button" ref="choose" :disabled="!!status" @click="$refs.input.value='';$refs.input.click()">
               <ic n="Image"></ic>{{source?'更换图片':'选择图片'}}

@@ -251,6 +251,7 @@ body:has(dialog[open]) { overflow: hidden }
 }
 .search:focus-within { border-color: var(--teal); background: white; box-shadow: 0 0 0 2px #087f701f }
 .search input {
+  text-overflow: ellipsis;
   flex: 1; background: transparent; height: 100%; min-height: 0; padding: 0; color: var(--ink);
   border: 0; outline: 0; font-size: .94rem; border-radius: 0;
 }

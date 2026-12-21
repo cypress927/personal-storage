@@ -6,10 +6,12 @@ use crate::files;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use std::path::Path;
+mod albums;
 mod analysis;
 mod metadata;
 mod people;
 pub(crate) mod semantic;
+pub(crate) use albums::{add_uploaded, album_target};
 pub(crate) use analysis::{publish, settings, KINDS};
 pub(crate) use metadata::{attach, check_rename, properties, valid_date};
 pub(crate) use people::merge_sources;
@@ -115,95 +117,6 @@ fn checked_name(v: &Value) -> Result<&str> {
     Ok(name)
 }
 
-fn album(c: &Connection, uid: i64, v: &Value) -> Result<Value> {
-    let mut id = num(v, "id");
-    if id == 0 {
-        let name = checked_name(v)?;
-        c.execute("INSERT INTO photo_albums(uid,name,position) SELECT ?1,?2,coalesce(max(position),-1)+1 FROM photo_albums WHERE uid=?1",params![uid,name])?;
-        id = c.last_insert_rowid()
-    } else {
-        if c.execute(
-            "UPDATE photo_albums SET rev=rev+1 WHERE id=? AND uid=? AND rev=?",
-            params![id, uid, num(v, "rev")],
-        )? != 1
-        {
-            return err("相册已变化，请刷新后重试");
-        }
-        if v["delete"] == true {
-            c.execute("UPDATE photo_data SET lost_albums=lost_albums+1 WHERE node IN
-                    (SELECT m.node FROM photo_members m JOIN nodes n ON n.id=m.node WHERE m.album=? AND n.trash IS NOT NULL)",[id])?;
-            c.execute("DELETE FROM photo_albums WHERE id=?", [id])?;
-            return Ok(json!({"id":id}));
-        }
-        if v.get("name").is_some() {
-            c.execute(
-                "UPDATE photo_albums SET name=? WHERE id=?",
-                params![checked_name(v)?, id],
-            )?;
-        }
-    }
-    for verb in ["add", "remove"] {
-        if let Some(raw) = v.get(verb) {
-            let Some(ids) = raw.as_array().filter(|a| a.len() <= 5000) else {
-                return err("每次可处理至多 5000 项媒体");
-            };
-            for node in ids {
-                let n = node.as_i64().unwrap_or_default();
-                member(c, uid, n, None)?;
-                let changed = if verb == "add" {
-                    c.execute(
-                        "INSERT OR IGNORE INTO photo_members(album,node) VALUES(?,?)",
-                        params![id, n],
-                    )?
-                } else {
-                    c.execute(
-                        "UPDATE photo_albums SET cover=NULL WHERE id=? AND cover=?",
-                        params![id, n],
-                    )?;
-                    c.execute(
-                        "DELETE FROM photo_members WHERE album=? AND node=?",
-                        params![id, n],
-                    )?
-                };
-                if changed != 0 {
-                    files::touch_parents(c, uid, n)?;
-                }
-            }
-        }
-    }
-    if let Some(raw) = v.get("cover") {
-        let cover = raw.as_i64().filter(|i| *i != 0);
-        if let Some(node) = cover {
-            member(c, uid, node, None)?;
-            if !c.query_row(
-                "SELECT EXISTS(SELECT 1 FROM photo_members WHERE album=? AND node=?)",
-                params![id, node],
-                |r| r.get::<_, bool>(0),
-            )? {
-                return err("封面必须是本相册内的媒体");
-            }
-        }
-        c.execute(
-            "UPDATE photo_albums SET cover=? WHERE id=?",
-            params![cover, id],
-        )?;
-    }
-    if let Some(pos) = v["position"].as_u64() {
-        let mut sorted = c
-            .prepare("SELECT id FROM photo_albums WHERE uid=? AND id<>? ORDER BY position,id")?
-            .query_map(params![uid, id], |r| r.get::<_, i64>(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        sorted.insert((pos as usize).min(sorted.len()), id);
-        for (p, album) in sorted.into_iter().enumerate() {
-            c.execute(
-                "UPDATE photo_albums SET position=?1,rev=rev+1 WHERE id=?2 AND position<>?1",
-                params![p as i64, album],
-            )?;
-        }
-    }
-    Ok(json!({"id":id}))
-}
-
 pub fn detach(c: &Connection, id: i64) -> Result<()> {
     c.execute("UPDATE photo_albums SET rev=rev+1 WHERE id IN(SELECT album FROM photo_members WHERE node=?)",[id])?;
     c.execute("DELETE FROM photo_data WHERE node=?", [id])?;
@@ -213,7 +126,7 @@ pub fn detach(c: &Connection, id: i64) -> Result<()> {
 pub fn command(c: &Connection, root: &Path, uid: i64, a: &str, v: &Value) -> Result<Value> {
     match a {
         "photoTransfer" => files::photo_transfer(c, root, uid, v),
-        "photoAlbum" => album(c, uid, v),
+        "photoAlbum" => albums::command(c, uid, v),
         "photoMeta" => edit(c, uid, v),
         "photoFace" => people::face(c, uid, v),
         "photoPerson" => people::person(c, uid, v),

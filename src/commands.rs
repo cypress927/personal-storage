@@ -127,9 +127,8 @@ fn write(
         "prefs" | "profileData" | "resetPrefs" => preferences::command(&tx, uid, a, v)?,
         "password" => accounts::password(&tx, uid, h, v)?,
         "clearRecords" => records::clear(&tx, uid)?,
-        "createUpload" | "saveUpload" | "cancelUpload" | "retryUpload" | "extendUpload" => {
-            upload::command(&tx, &app.root, uid, a, v)?
-        }
+        "createUpload" | "saveUpload" | "cancelUpload" | "retryUpload" | "extendUpload"
+        | "keepInLibrary" => upload::command(&tx, &app.root, uid, a, v)?,
         "adminSettings" | "addUser" | "editUser" | "deleteUser" | "maintenance" | "consolidate"
         | "verifyObjects" | "backup" | "deleteBackup" | "deletePrevious" | "rebuildIndex"
         | "clearIndex" => admin::command(&tx, &app.root, uid, a, v)?,

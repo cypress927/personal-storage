@@ -33,7 +33,7 @@ const NavigationMixin = {
     groups(){
       return destinations.map(([name,items])=>[name,items.filter(([id])=>id!=='admin'||this.user?.admin)])
     },
-    taskNumbers(){return {uploads:this.pending.length+this.queue.length,work:this.s.plans.length}},
+    taskNumbers(){return {uploads:this.pending.length+this.queue.length+this.albumIssues.length,work:this.s.plans.length}},
     taskCount(){return this.taskNumbers.uploads+this.taskNumbers.work},
     mobile(){
       const items=this.groups.flatMap(([,list])=>list);
@@ -109,13 +109,16 @@ const NavigationMixin = {
     },
     rememberSearch(){
       if(!this.searching||this.visualQuery)return;
-      const state={...this.searchRange,scopeId:this.scopeId,query:this.query,owner:this.user.id,
+      const state={...this.searchRange,originAlbum:this.activeAlbumId,scopeId:this.scopeId,query:this.query,owner:this.user.id,
         filter:this.filter&&JSON.parse(JSON.stringify(this.filter)),folder:this.folder};
       history.replaceState({...history.state,driveSearch:state},'');
     },
     searchChange(){
       this.unselect();
-      if(this.page==='photos'){this.searchOrigin='photos';this.spaceScope='photos';this.explicitSearch=true}
+      if(this.page==='photos'){
+        this.searchOrigin='photos';this.spaceScope='photos';this.explicitSearch=true;
+        this.albumScope=this.activeAlbum?.id||0
+      }
       if(this.page==='trash'){this.searchOrigin='trash';this.lifeScope='trash';this.spaceScope=this.trashScope;this.explicitSearch=true}
       if(this.page!=='files'){this.page='files';this.folder=0;this.section=''}
     },

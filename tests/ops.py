@@ -10,7 +10,7 @@ import tempfile
 import zipfile
 
 from scenarios import run_scenarios
-from support import Client, CONTENT, SCRATCH, server
+from support import Client, CONTENT, SCRATCH, instance, server
 
 
 def reject(binary, *args):
@@ -45,6 +45,24 @@ def check_incompatible_database(binary):
     reject(binary, "--reset-owner")
     reject(binary, "--reset-settings")
     assert path.read_bytes() == before and unknown.read_bytes() == CONTENT
+    # Only the exact previous schema may acquire the upload intent table.
+    with instance("album-upgrade") as exe:
+        dbfile = exe.parent / "data/state/drive.sqlite3"
+        owner = dict(name="original", password=secrets.token_hex(16))
+        with server(exe) as api:
+            api.action("setup", **owner)
+            album = api.action("photoAlbum", name="原有相册")["id"]
+        with closing(sqlite3.connect(dbfile)) as db:
+            db.executescript("DROP TABLE upload_albums; CREATE TABLE unexpected(id);")
+        reject(exe, "--port", "0")
+        with closing(sqlite3.connect(dbfile)) as db:
+            assert not db.execute("SELECT 1 FROM sqlite_schema WHERE name='upload_albums'").fetchall()
+            db.execute("DROP TABLE unexpected")
+        with server(exe) as api:
+            api.action("login", **owner)
+            assert api.state()["albums"][0]["id"] == album
+            api.action("createUpload", name="test.png", size=10, parent=-1, album=album)
+            assert api.state()["uploads"][0]["album"] == album
     print("通过：缺失数据库时保留已有对象，拒绝重置未知数据库的密码及配置")
 
 

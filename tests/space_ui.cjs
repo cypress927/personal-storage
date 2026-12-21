@@ -58,6 +58,7 @@ module.exports=async({page,btn,nav,dialog,url})=>{
   await btn("退出搜索").click();
 
   await nav("媒体空间");
+  assert.equal(await search.getAttribute("placeholder"),"在媒体空间中搜索");
   await search.fill("西湖");
   await result.locator(".excerpt mark",{hasText:"西湖"}).first().waitFor();
   assert.equal(await scope.getByLabel("所属空间").inputValue(),"photos");
@@ -87,6 +88,7 @@ module.exports=async({page,btn,nav,dialog,url})=>{
   await nav("媒体空间");
   await btn("媒体空间回收站").click();
   await row(photo.id).waitFor();
+  assert.equal(await search.getAttribute("placeholder"),"在媒体空间的回收站中搜索");
   assert.equal(await row(file.id).count(),0);
   await search.fill(name);
   await result.filter({hasText:name}).waitFor();

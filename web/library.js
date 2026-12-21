@@ -141,7 +141,7 @@
         <h2>{{({rule:d.spaceNames[ruleSpace]+'自动清理规则',view:d.spaceScope==='photos'?'保存智能相册':'保存视图',trend:'清空容量趋势',rename:'批量重命名',undo:'撤销批量重命名'})[mode]}}</h2>
         <template v-if="mode==='view'">
           <label>视图名称<input v-model="title" maxlength="80" required autofocus></label>
-          <p>{{d.scopeId?d.pathOf(d.scopeId):d.spaceNames[d.spaceScope]}} · {{d.query}} {{d.summary}}</p>
+          <p>{{d.viewRange(d)}} · {{d.query}} {{d.summary}}</p>
           <small>保存搜索范围、条件和排序。每次打开都显示最新匹配项，可在“整理与查找”移除。</small>
         </template>
         <template v-else-if="mode==='rule'">
@@ -200,7 +200,7 @@
         <section class="panel card stack"><h2>保存的视图</h2><p class="muted">{{d.photoTools?'搜索媒体后点击“保存智能相册”，每次打开按条件查找最新媒体。':'搜索时点击“保存视图”或“保存智能相册”。打开后可以修改条件并另存。'}}</p>
           <div class="lib-row" v-for="v in views" :key="v.id">
             <div class="flex1"><button class="link" @click="restore(v)" :disabled="!!v.scope&&(!d.map[v.scope]||!!d.map[v.scope].trash)">{{v.title}}</button>
-            <small>{{v.scope&&(!d.map[v.scope]||d.map[v.scope].trash)?'原位置不可用':v.scope?d.pathOf(v.scope):d.spaceNames[v.spaceScope||'all']}} · {{v.query||'高级筛选'}}</small></div>
+            <small>{{v.scope&&(!d.map[v.scope]||d.map[v.scope].trash)?'原位置不可用':d.viewRange(v)}} · {{v.query||'高级筛选'}}</small></div>
             <button @click="remove(v)">移除视图</button></div>
           <div><button class="link" v-if="d.photoTools" @click="d.searchPhotos()">搜索媒体</button><button v-else class="link" @click="d.startFilter()">高级搜索</button></div>
         </section>

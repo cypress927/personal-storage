@@ -39,12 +39,14 @@
   const isVideo = n => !!media(n)?.video;
   const kindName = n => isVideo(n)?'视频':'照片';
   const titles = {
-    album:'新建相册', editAlbum:'编辑相册', add:'添加到相册', remove:'从相册移除', deleteAlbum:'删除相册',
+    album:'新建相册', editAlbum:'编辑相册', add:'添加到相册', pick:'从媒体库添加', move:'移动到其他相册', remove:'从相册移除', deleteAlbum:'删除相册',
     person:'新建人物', editPerson:'编辑人物', merge:'合并人物', deletePerson:'删除人物',
     faces:'标记与纠正人物', view:'查看照片'
   };
   const tabs = {all:'媒体库',albums:'相册',people:'人物',places:'地点',scenes:'场景与物体',stars:'收藏'};
   const byId = (items,id) => items.find(x=>x.id===id);
+  const revision = ({id,rev}) => ({id,rev});
+  const albumActions = ['add','pick','move','remove'];
   const personName = p => p?.name || (p ? '未命名人物 '+p.id : '未指定人物');
   const initialMap = () => ({lat:0, lng:0, scale:1, inFrame:false, radius:false, km:50,
     latitude:'',longitude:'',field:'city',place:''});
@@ -225,12 +227,12 @@
   window.PhotoLibrary = {
     props:{drive:{type:Object,required:true},previewOnly:Boolean},
     components:{LocalMap,Portrait,ReviewVideo,MediaThumb,SearchImage:window.SearchImage},
-    data:()=>({
-      tabs,titles,tab:'all',albumId:0,personId:0,scene:'',showHidden:false,mediaType:'all',
+    data(){return {
+      tabs,titles,tab:this.drive.activeAlbum?'albums':'all',personId:0,scene:'',showHidden:false,mediaType:'all',
       area:initialMap(),...initialTime(),timeOptions:false,moreActions:false,
       mode:'',form:{},problem:'',busy:false,playing:false,timer:0,expanded:false,
       imageState:'loading',slideMs:4200,downloadNotice:''
-    }),
+    }},
     computed:{
       d(){return this.drive},
       photos(){return this.d.s.nodes.filter(n=>n.photo&&!n.trash)},
@@ -258,7 +260,19 @@
         if(stats.error)lines.push(stats.error+' 项分析失败');
         return lines.join(' · ')
       },
-      album(){return byId(this.albums,this.albumId)},
+      album(){return this.d.activeAlbum},
+      albumItems(){
+        const x=this.form;
+        return this.mode==='pick'?x.items.filter(n=>x.selected.has(n.id)):x.items
+      },
+      pickerMatches(){
+        const {items,selectedOnly,query}=this.form;
+        const needle=query.trim().toLowerCase();
+        return (selectedOnly?this.albumItems:items).filter(n=>n.name.toLowerCase().includes(needle))
+      },
+      alreadyInTarget(){
+        return this.albumItems.filter(n=>n.photo.albums.includes(this.form.album)).length
+      },
       person(){return byId(this.people,this.personId)},
       scenes(){return this.grouped(p=>p.scenes)},
       albumsById(){return this.grouped(p=>p.albums)},
@@ -287,7 +301,7 @@
       },
       members(){
         if(this.tab==='stars')return this.photos.filter(n=>n.fav);
-        if(this.tab==='albums')return this.albumsById.get(this.albumId)||[];
+        if(this.tab==='albums')return this.albumsById.get(this.album?.id)||[];
         if(this.tab==='people')return (this.peopleById.get(this.personId)||[]).filter(n=>n.photo);
         if(this.tab==='scenes')return this.scenes.get(this.scene)||[];
         if(this.tab==='places')return this.photos.filter(n=>this.inArea(n.photo));
@@ -356,7 +370,7 @@
       dialogTitle(){return this.mode==='meta'?(this.item?kindName(this.item)+'详情':'媒体详情'):this.titles[this.mode]},
       readOnly(){return this.mode==='view'||(this.mode==='meta'&&!this.item?.photo)},
       formButton(){
-        return ({add:'添加',remove:'移除',deleteAlbum:'删除相册',deletePerson:'删除人物',merge:'合并人物',
+        return ({add:'添加',pick:'添加',move:'移动',remove:'移除',deleteAlbum:'删除相册',deletePerson:'删除人物',merge:'合并人物',
           person:'创建人物',album:'创建相册',faces:'保存标记'})[this.mode]||'保存'
       },
       risky(){return ['deleteAlbum','deletePerson','merge'].includes(this.mode)||this.form.act==='delete'},
@@ -442,7 +456,7 @@
       resetArea(){this.area=initialMap()},
       openTab(tab,value=0){
         this.d.unselect();this.year='';this.mediaType='all';this.tab=tab;this.timeOptions=false;this.moreActions=false;
-        this.albumId=tab==='albums'?value:0;
+        this.d.activeAlbumId=tab==='albums'?value:0;
         this.personId=tab==='people'?value:0;
         this.scene=tab==='scenes'?value:'';
         this.area=initialMap();
@@ -498,11 +512,62 @@
         this.open(a?'editAlbum':'album',a?
           {id:a.id,rev:a.rev,name:a.name,originalName:a.name,cover:a.cover||0,originalCover:a.cover||0,position:this.albums.findIndex(item=>item.id===a.id)}:{name:''})
       },
-      showAlbumPicker(){
-        if(this.chosen.length)this.open('add',{album:0,name:'',ids:this.chosen.map(n=>n.id),albums:this.albums.slice()})
+      // Freeze both sides of a membership edit. Snapshot refreshes, a new
+      // search or a slideshow step must not change an outstanding request.
+      showAlbumPicker(nodes,from=null){
+        if(!nodes.length||nodes.some(n=>!n?.photo||n.trash)){
+          this.d.error='请选择媒体库中未移入回收站的照片或视频。';return
+        }
+        const albums=this.albums.filter(a=>a.id!==from?.id);
+        this.open(from?'move':'add',{
+          album:albums.length>1?'':albums[0]?.id||0,name:'',items:nodes.slice(),from,albums,
+          batch:nodes===this.chosen
+        })
+      },
+      libraryItems(album){
+        const available=[],included=[];
+        for(const n of this.photos.slice().sort((a,b)=>b.photo.uploaded-a.photo.uploaded||b.id-a.id)){
+          (n.photo.albums.includes(album)?included:available).push(n)
+        }
+        return available.concat(included)
+      },
+      pickMembers(){
+        this.open('pick',{...revision(this.album),name:this.album.name,items:this.libraryItems(this.album.id),
+          selected:new Set(),query:'',limit:48,selectedOnly:false})
       },
       remove(){
-        this.open('remove',{id:this.album.id,rev:this.album.rev,name:this.album.name,ids:this.chosen.map(n=>n.id)})
+        this.open('remove',{...revision(this.album),name:this.album.name,items:this.chosen.slice(),batch:true})
+      },
+      async reviewAlbum(){
+        if(this.busy)return;
+        this.busy=true;
+        try{
+          if(!await this.d.refresh())throw Error(this.d.readError);
+          const x=this.form, source=x.from?.id||(this.mode==='remove'?x.id:0);
+          const items=this.albumItems.map(n=>{
+            const current=this.d.map[n.id];
+            if(!current?.photo||current.trash||current.current!==n.current||source&&!current.photo.albums.includes(source))
+              throw Error('“'+n.name+'”已变化或移出，请关闭后重新选择媒体。');
+            return current
+          });
+          if(x.id){
+            const album=this.d.albumById[x.id];
+            if(!album)throw Error('相册已删除，请关闭后重新选择相册。');
+            Object.assign(x,revision(album),{name:album.name})
+          }else{
+            if(source&&!this.d.albumById[source])throw Error('来源相册已删除，请关闭后重新选择相册。');
+            if(source)x.from=this.d.albumById[source];
+            x.albums=this.albums.filter(a=>a.id!==source);
+            if(x.album&&!byId(x.albums,x.album))x.album=''
+          }
+          if(this.mode==='pick'){
+            x.items=this.libraryItems(x.id);
+            x.selected=new Set(items.filter(n=>!n.photo.albums.includes(x.id)).map(n=>n.id))
+          }else x.items=items;
+          this.problem='';x.reviewed=true;
+          this.$nextTick(()=>openDriveDialog(this.$refs.box))
+        }catch(e){this.problem=e.message}
+        finally{this.busy=false}
       },
       managePerson(p){
         this.open(p?'editPerson':'person',p?
@@ -568,12 +633,15 @@
           }
           return v
         }
-        if(this.mode==='add'){
-          if(!x.album)return {...album,add:x.ids,name:x.name.trim()};
-          const target=byId(x.albums,x.album);
-          return {...album,id:x.album,rev:target.rev,add:x.ids}
+        if(albumActions.includes(this.mode)){
+          const items=this.albumItems.map(revision);
+          if(!items.length||items.length>5000)throw Error('每次请选择 1 至 5000 项媒体。');
+          if(this.mode==='remove')return {...album,remove:items};
+          if(this.mode==='pick')return {...album,add:items};
+          if(x.album==='')throw Error('请选择目标相册。');
+          const destination=x.album?revision(byId(x.albums,x.album)):{name:x.name.trim()};
+          return {...album,...destination,add:items,from:x.from?revision(x.from):undefined}
         }
-        if(this.mode==='remove')return {...album,remove:x.ids};
         if(this.mode==='deleteAlbum')return {...album,delete:true};
         if(this.mode==='deletePerson')return {...person,delete:true};
         const cover=x.cover===x.originalCover?undefined:(x.cover||null);
@@ -603,16 +671,24 @@
         if(this.busy||this.readOnly)return;
         this.busy=true;this.problem='';
         try{
-          await this.d.run(this.payload(),this.form);
-          const msg={album:'已创建相册',person:'已创建人物',add:'已添加到相册',remove:'已从相册移除，原件仍在媒体库',
+          const result=await this.d.run(this.payload(),this.form);
+          const msg={album:'已创建相册',person:'已创建人物',
             editAlbum:'已保存相册',editPerson:'已保存人物',deleteAlbum:'已删除相册，原件仍在媒体库',deletePerson:'已删除人物',
             meta:'已保存拍摄信息',faces:'已更新相同内容的人物标记',merge:'已合并人物'}[this.mode];
           if(!this.previewOnly&&['deleteAlbum','deletePerson'].includes(this.mode))this.openTab(this.tab);
-          if(!this.previewOnly&&['add','remove','merge'].includes(this.mode))this.d.unselect();
-          this.d.feedback(msg);
+          if(this.mode==='album')this.openTab('albums',result.id);
+          if(this.form.batch||this.mode==='merge')this.d.unselect();
+          if(this.mode==='remove')this.d.feedback('已从“'+this.form.name+'”移除 '+result.removed+' 项','原件仍在媒体库');
+          else if(albumActions.includes(this.mode)){
+            const name=this.d.albumById[result.id]?.name||byId(this.form.albums||[],result.id)?.name||this.form.name;
+            const detail='新增 '+result.added+' 项'+(result.existing?' · 已在相册 '+result.existing+' 项':'');
+            const state=this.mode==='move'?'已移动 '+result.removed+' 项到':result.added?'已添加到':'已在相册';
+            this.d.feedback(state+'“'+name+'”',detail)
+          }else this.d.feedback(msg);
           this.busy=false;this.close()
         }catch(e){
           this.problem=e.message;
+          this.form.canReview=albumActions.includes(this.mode)&&!e.unconfirmed&&!this.d.readError;
           this.$nextTick(()=>this.$refs.problem?.scrollIntoView({block:'nearest'}))
         }
         finally{this.busy=false}
@@ -621,27 +697,33 @@
     template:`
       <template v-if="!previewOnly">
       <div class="heading photo-heading">
-        <h1>媒体空间 <small>{{photos.length}} 项</small></h1>
+        <h1>媒体空间 <small v-if="!album">{{photos.length}} 项</small></h1>
         <div class="actions">
           <button @click="d.goTrash('photos')" aria-label="媒体空间回收站"><ic n="Trash2"></ic>回收站</button>
-          <button @click="d.pickLive()">添加实况照片</button>
-          <button class="primary" @click="d.pickPhotos()"><ic n="Upload"></ic>上传照片和视频</button>
+          <button @click="d.pickLive(null,album)">添加实况照片</button>
+          <button class="primary" @click="d.pickPhotos(album)"><ic n="Upload"></ic>{{album?'上传到本相册':tab==='all'?'上传照片和视频':'上传到媒体库'}}</button>
         </div>
       </div>
       <div class="page-scroll photo-page" ref="scroller">
         <nav class="ph-tabs" aria-label="媒体浏览">
           <button v-for="(title,k) in tabs" :key="k" :aria-pressed="tab===k" @click="openTab(k)">{{title}}</button>
-          <button class="ph-search" @click="d.searchPhotos(albumId)"><ic n="Search"></ic>{{album?'搜索本相册':'搜索媒体'}}</button>
+          <button class="ph-search" @click="d.searchPhotos(album?.id||0)"><ic n="Search"></ic>{{album?'搜索本相册':'搜索媒体'}}</button>
         </nav>
+        <p v-if="tab!=='all'" class="muted">{{album?'上传或拖入的媒体将保存在媒体库，同时加入本相册。':'上传或拖入的媒体只保存到媒体库。'}}</p>
         <div v-if="!opts.thumbs" class="notice">缩略图已关闭。仍可点开查看原件。</div>
         <template v-if="tab==='albums'">
           <div class="ph-row">
             <button v-if="album" class="link" @click="openTab('albums')"><ic n="ChevronLeft"></ic>所有相册</button>
             <h2 v-else>我的相册</h2>
             <div class="actions">
-              <button v-if="album" @click="manageAlbum(album)">编辑相册</button>
-              <button v-else @click="d.photoSmart()">智能相册</button>
-              <button class="soft" @click="manageAlbum()"><ic n="Plus"></ic>新建相册</button>
+              <template v-if="album">
+                <button class="soft" @click="pickMembers"><ic n="Plus"></ic>从媒体库添加</button>
+                <button @click="manageAlbum(album)">编辑相册</button>
+              </template>
+              <template v-else>
+                <button @click="d.photoSmart()">智能相册</button>
+                <button class="soft" @click="manageAlbum()"><ic n="Plus"></ic>新建相册</button>
+              </template>
             </div>
           </div>
           <template v-if="!album">
@@ -751,7 +833,7 @@
         <template v-if="viewing&&!(person&&personFiles.length&&!members.length)">
           <div class="ph-row ph-controls">
             <h2>{{person?'媒体空间':groupTitle}} <small>{{visible.length}} 项</small></h2>
-            <div class="actions">
+            <div v-if="!album||members.length" class="actions">
               <select v-model="mediaType" aria-label="媒体类型" @change="year=''">
                 <option value="all">所有类型</option><option value="image">照片</option>
                 <option value="live">实况照片</option><option value="video">视频</option>
@@ -761,11 +843,15 @@
               <button v-if="slides.length>1" @click="beginView(slides[0],true)"><ic n="Play"></ic>照片幻灯片</button>
             </div>
           </div>
-          <div class="actions ph-time">
+          <div v-if="!album||members.length" class="actions ph-time">
             <small>{{timeLabel}}</small>
             <button v-if="year" class="link" @click="year=''">查看所有年份</button>
+            <template v-if="mediaType!=='all'||year">
+              <small>当前筛选显示 {{visible.length}} / {{members.length}} 项</small>
+              <button class="link" @click="mediaType='all';year=''">清除类型和年份筛选</button>
+            </template>
           </div>
-          <div class="ph-fields ph-time-options" id="ph-time-options" v-show="timeOptions">
+          <div class="ph-fields ph-time-options" id="ph-time-options" v-show="timeOptions&&(!album||members.length)">
               <label>时间来源<select aria-label="时间来源" v-model="field" @change="year=''">
                 <option value="taken">按拍摄时间</option><option value="uploaded">按上传时间</option>
               </select></label>
@@ -784,7 +870,8 @@
             <template v-if="chosen.length">
               <strong>已选 {{chosen.length}} 项</strong>
               <button class="link" @click="d.unselect()">取消选择</button>
-              <button @click="showAlbumPicker">添加到相册</button>
+              <button @click="showAlbumPicker(chosen)">添加到相册</button>
+              <button v-if="album" @click="showAlbumPicker(chosen,album)">移动到其他相册</button>
               <button v-if="album" @click="remove">从相册移除</button>
               <button @click="d.bundle()">打包下载</button>
               <button @click="d.shareSelection()">分享链接</button>
@@ -798,7 +885,7 @@
                 <button class="danger" @click="d.open('trash')">移入回收站</button>
               </div>
             </template>
-            <small v-else>点击查看原件，勾选后可批量整理。</small>
+            <small v-else>点击查看原件，勾选后可添加到相册或批量整理。</small>
           </div>
           <div v-if="!visible.length" class="ph-empty">
             <ic n="Image"></ic>
@@ -807,9 +894,12 @@
               <p>拖入照片和视频，或从文件空间复制或移动。两个空间共用配额，添加到相册不增加用量。实况照片请用“添加实况照片”配对。</p>
               <button class="primary" @click="d.pickPhotos()"><ic n="Plus"></ic>选择照片和视频</button>
             </template>
+            <template v-else-if="album&&!members.length">
+              <h2>相册里还没有照片和视频</h2>
+              <p>选择“从媒体库添加”，或直接拖入本机文件。一项媒体可以加入多个相册，加入相册不增加配额用量。</p>
+            </template>
             <template v-else>
               <h2>当前范围没有匹配的媒体</h2>
-              <button v-if="mediaType!=='all'||year" @click="mediaType='all';year=''">清除类型和年份筛选</button>
               <button @click="openTab('all')">返回媒体库</button>
             </template>
           </div>
@@ -871,6 +961,7 @@
             <strong>{{item.name}}</strong>
             <div class="actions">
               <button type="button" @click="editPhoto(item)">照片详情</button>
+              <button type="button" v-if="item.photo" @click="showAlbumPicker([item])">添加到相册</button>
               <button type="button" @click="pause();d.openVisual(item)">用此图搜索</button>
               <a class="btn" :href="d.url(item.current)" download @click="download('原图')">下载原图</a>
               <button type="button" @click="editFaces(item)">标记与纠正人物</button>
@@ -897,6 +988,7 @@
               </div>
             </div>
             <div class="actions">
+              <button type="button" v-if="item.photo" :disabled="busy||metaChanged" @click="showAlbumPicker([item])">添加到相册</button>
               <button type="button" :disabled="busy||metaChanged" @click="withItem('description')">{{item.description?'编辑描述':'添加描述'}}</button>
               <button type="button" :disabled="busy||metaChanged" @click="withItem('tags')">{{item.tags?'编辑标签':'添加标签'}}</button>
               <button type="button" :disabled="busy||metaChanged" @click="editFaces(item)">标记与纠正人物</button>
@@ -968,16 +1060,49 @@
             <small v-if="info.video&&!activeFace">新增标记适用于整段视频。</small>
             <button v-if="faceChanged" type="button" class="link" @click="editFaces(item,activeFace)">放弃本次标记修改</button>
           </template>
-          <template v-else-if="mode==='add'">
-            <p>添加 {{form.ids.length}} 项。原件仍在媒体库，不新增配额占用。</p>
-            <label>目标相册<select v-model.number="form.album">
-              <option :value="0">新建相册</option>
+          <template v-else-if="mode==='pick'">
+            <p>添加到“{{form.name}}”。原件仍在媒体库，不增加配额用量。</p>
+            <p v-if="!form.items.length" class="notice">媒体库还是空的。关闭后，选择“上传到本相册”即可添加照片和视频。</p>
+            <template v-else>
+              <label>按文件名搜索<input type="search" :placeholder="form.selectedOnly?'在已选项目中搜索':'在媒体库中查找照片和视频'" autofocus v-model="form.query" @input="form.limit=48" @keydown.enter.prevent></label>
+              <div class="actions">
+                <strong role="status">已选 {{form.selected.size}} 项</strong>
+                <button type="button" class="link" @click="form.selectedOnly=!form.selectedOnly;form.query='';form.limit=48">{{form.selectedOnly?'显示全部':'查看已选'}}</button>
+                <small>匹配 {{pickerMatches.length}} 项</small>
+              </div>
+              <div class="ph-picker" v-if="pickerMatches.length">
+                <label v-for="n in pickerMatches.slice(0,form.limit)" :key="n.id" :class="{'ph-picked':form.selected.has(n.id)}">
+                  <span class="ph-image">
+                    <media-thumb :drive="d" :item="n"></media-thumb>
+                    <small v-if="n.live||isVideo(n)" class="ph-live">{{n.live?'实况':'视频'}}</small>
+                  </span>
+                  <span class="ph-check">
+                    <input type="checkbox" v-model="form.selected" :value="n.id" :aria-label="'选择'+kindName(n)+' '+n.name"
+                      :disabled="n.photo.albums.includes(form.id)||form.selected.size>=5000&&!form.selected.has(n.id)">
+                    <span>{{n.name}}</span>
+                  </span>
+                  <small>{{n.photo.albums.includes(form.id)?'已在相册':d.stamp(n.photo.uploaded||n.modified)}}</small>
+                </label>
+              </div>
+              <p v-else class="muted">{{form.selectedOnly&&!form.selected.size?'尚未选择媒体。':'没有匹配的文件。'}}</p>
+              <button v-if="pickerMatches.length>form.limit" type="button" @click="form.limit+=48">显示更多</button>
+              <small v-if="form.selected.size>=5000">已选满 5000 项，请分批添加。</small>
+            </template>
+          </template>
+          <template v-else-if="mode==='add'||mode==='move'">
+            <p v-if="form.from">将 {{form.items.length}} 项加入目标相册，同时从“{{form.from.name}}”移除。媒体库原件和其他相册不受影响。</p>
+            <p v-else>添加 {{form.items.length}} 项。原件仍在媒体库，不增加配额用量。</p>
+            <strong v-if="form.items.length===1">{{form.items[0].name}}</strong>
+            <label>目标相册<select v-model.number="form.album" required autofocus>
+              <option disabled value="">请选择相册</option>
               <option v-for="a in form.albums" :key="a.id" :value="a.id">{{a.name}}</option>
+              <option :value="0">新建相册</option>
             </select></label>
-            <label v-if="!form.album">相册名称<input required v-model="form.name" maxlength="80"></label>
+            <label v-if="form.album===0">相册名称<input required v-model="form.name" maxlength="80"></label>
+            <p v-if="alreadyInTarget" class="notice">目标相册已有 {{alreadyInTarget}} 项，不会重复添加。<template v-if="form.from">这些项目也会从来源相册移除。</template></p>
           </template>
           <template v-else-if="mode==='remove'">
-            <p>从“{{form.name}}”移除 {{form.ids.length}} 项，媒体库原件和其他相册不受影响。</p>
+            <p>从“{{form.name}}”移除 {{form.items.length}} 项，媒体库原件和其他相册不受影响。</p>
           </template>
           <template v-else-if="mode==='merge'">
             <p>将两个空间内的所选人物并入“{{form.name}}”，合并后只保留目标人物及其名称。此操作不能直接撤销。</p>
@@ -1021,10 +1146,14 @@
             </div>
           </template>
           </fieldset>
-          <p v-if="problem" class="error" role="alert" ref="problem">{{problem}}</p>
+          <p v-if="problem" class="error" role="alert" ref="problem">{{problem}}
+            <button type="button" v-if="form.canReview" :disabled="busy" @click="reviewAlbum">重新核对</button>
+          </p>
+          <p v-else-if="form.reviewed" role="status">已更新相册和所选项目，请核对后再提交。</p>
           <footer>
+            <strong class="ph-basket" v-if="mode==='pick'">已选 {{form.selected.size}} 项</strong>
             <button type="button" :disabled="busy" @click="close">{{readOnly?'关闭':'取消'}}</button>
-            <button v-if="!readOnly&&(!['meta','faces'].includes(mode)||item)" type="submit" class="btn" :class="risky?'danger':'primary'" :disabled="busy">{{busy?'提交中…':formButton}}</button>
+            <button v-if="!readOnly&&(!['meta','faces'].includes(mode)||item)" type="submit" class="btn" :class="risky?'danger':'primary'" :disabled="busy||mode==='pick'&&!form.selected.size">{{busy?'提交中…':formButton}}</button>
           </footer>
         </form>
       </dialog>

@@ -22,6 +22,7 @@ struct Task {
     id: i64,
     name: String,
     parent: i64,
+    album: i64,
     size: i64,
     received: i64,
     status: String,
@@ -42,8 +43,8 @@ struct Task {
 impl Task {
     const SELECT: &'static str = "SELECT id,name,parent,size,received,status,rev,coalesce(node,0),
         coalesce(target,0),coalesce(target_rev,0),path,updated,error,auto_save,resume_hours,
-        EXISTS(SELECT 1 FROM upload_finish WHERE upload=u.id)
-        FROM uploads u WHERE uid=?";
+        EXISTS(SELECT 1 FROM upload_finish WHERE upload=u.id), coalesce(a.album,0)
+        FROM uploads u LEFT JOIN upload_albums a ON a.upload=u.id WHERE uid=?";
 
     fn read(r: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
         Ok(Self {
@@ -63,6 +64,7 @@ impl Task {
             auto_save: r.get(13)?,
             resume_hours: r.get(14)?,
             delegated: r.get(15)?,
+            album: r.get(16)?,
         })
     }
 
@@ -91,7 +93,7 @@ impl Task {
 
     fn result(&self) -> Value {
         json!({"id":self.id,"rev":self.rev,"node":self.node,
-               "status":self.status,"received":self.received,"error":self.error})
+               "status":self.status,"received":self.received,"error":self.error,"album":self.album})
     }
 }
 
@@ -196,6 +198,7 @@ struct Destination {
     target_rev: i64,
     name: String,
     parent: i64,
+    album: i64,
     path: String,
 }
 
@@ -243,6 +246,7 @@ fn destination(
     };
     check_name(&name)?;
     let (path, parent_rev) = directory(c, uid, parent)?;
+    let album = photos::album_target(c, uid, v, parent, original.map_or(0, |t| t.album))?;
     if let Some(task) = original {
         if v["confirm"] == true {
             if parent > 0 && v["parentRev"].as_i64() != Some(parent_rev) {
@@ -252,6 +256,7 @@ fn destination(
             || target_rev != task.target_rev
             || name != task.name
             || parent != task.parent
+            || album != task.album
             || path != task.path
         {
             return err("保存位置、名称或目标版本发生了变化。已上传的内容仍在，请确认后再保存");
@@ -262,6 +267,7 @@ fn destination(
         target_rev,
         name,
         parent,
+        album,
         path,
     })
 }
@@ -288,6 +294,7 @@ fn create(c: &Connection, uid: i64, v: &Value) -> Result<i64> {
         target_rev,
         name,
         parent,
+        album,
         path,
     } = destination(c, uid, v, None)?;
     let (status, message) = reservation(c, uid, size)?;
@@ -314,12 +321,55 @@ fn create(c: &Connection, uid: i64, v: &Value) -> Result<i64> {
         ],
     )?;
     let id = c.last_insert_rowid();
+    if album != 0 {
+        c.execute("INSERT INTO upload_albums VALUES(?,?)", params![id, album])?;
+    }
     // Omitting the policy reserves the task for manual verification and save.
     // Explicit false delegates verification only, e.g. for a Live Photo pair.
     if v["autoSave"].is_boolean() {
         delegate(c, id)?;
     }
     Ok(id)
+}
+
+// A saved upload with a missing album needs only a new association. Keep the
+// issue on the upload receipt (one per original, even for Live Photos).
+pub(crate) fn finish_album(
+    c: &Connection,
+    uid: i64,
+    upload: i64,
+    node: i64,
+    album: i64,
+) -> Result<&'static str> {
+    if album == 0 {
+        c.execute("DELETE FROM upload_albums WHERE upload=?", [upload])?;
+        return Ok("");
+    }
+    c.execute(
+        "INSERT INTO upload_albums VALUES(?,?) ON CONFLICT(upload) DO UPDATE SET album=excluded.album",
+        params![upload,album],
+    )?;
+    if photos::add_uploaded(c, uid, album, node)? {
+        return Ok("");
+    }
+    let issue = "已保存到媒体库，原相册已删除。请重新选择相册，无需再次上传。";
+    c.execute(
+        "UPDATE uploads SET error=? WHERE id=?",
+        params![issue, upload],
+    )?;
+    Ok(issue)
+}
+
+// Adding to an album or moving out of Media completes the outstanding
+// decision. Moving the node back later must not revive the old reminder.
+pub(crate) fn resolve_album_issues(c: &Connection, uid: i64, nodes: &[i64]) -> Result<()> {
+    c.execute(
+        "UPDATE uploads SET error='' WHERE uid=? AND status='saved' AND error<>''
+          AND id IN (SELECT upload FROM upload_albums)
+          AND node IN (SELECT value FROM json_each(?))",
+        params![uid, json!(nodes).to_string()],
+    )?;
+    Ok(())
 }
 
 // The caller owns the transaction. Photo registration only reads immutable
@@ -333,6 +383,7 @@ fn save(c: &Connection, root: &Path, uid: i64, task: &Task, v: &Value) -> Result
         target_rev,
         name,
         parent,
+        album,
         path,
     } = destination(c, uid, v, Some(task))?;
     let timestamp = now();
@@ -386,6 +437,9 @@ fn save(c: &Connection, root: &Path, uid: i64, task: &Task, v: &Value) -> Result
          name=?,parent=?,path=?,target=?,target_rev=?,error='' WHERE id=?",
         params![node, timestamp, name, parent, path, target, target_rev, task.id],
     )?;
+    if album != 0 || task.album != 0 {
+        finish_album(c, uid, task.id, node, album)?;
+    }
     files::touch_parents(c, uid, parent)?;
     if target != 0 {
         search::prune(c, uid)?;
@@ -400,6 +454,16 @@ pub fn command(c: &Connection, root: &Path, uid: i64, a: &str, v: &Value) -> Res
     }
     let id = num(v, "id");
     let task = Task::get(c, uid, id)?;
+    if a == "keepInLibrary" {
+        if task.status != "saved" || task.rev != num(v, "rev") || task.node != num(v, "node") {
+            return err("上传记录已变化，请刷新后核对");
+        }
+        if task.album != 0 && !task.error.is_empty() {
+            c.execute("UPDATE uploads SET error='' WHERE id=?", [id])?;
+            c.execute("DELETE FROM upload_albums WHERE upload=?", [id])?;
+        }
+        return Ok(json!({"node":task.node}));
+    }
     match task.status.as_str() {
         "saved" if a == "saveUpload" => return Ok(task.result()),
         "saved" => return err("这项上传已经保存，无法再放弃。请到文件位置查看"),

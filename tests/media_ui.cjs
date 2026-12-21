@@ -206,6 +206,9 @@ async function reachable(target){
     await dialog.locator('.ph-review svg rect').waitFor();
     await btn('取消',dialog).click()
   }
+  await page.unroute('**/api/state');
+  await page.goto(url);
+  await require('./album_ui.cjs')({page,btn,nav,wall,dialog,player,upload,image,movie,state,reachable});
   assert.deepEqual(errors,[]);
   console.log('媒体界面通过，独立视频、人物跨空间纠正与搜索、文件归属、窄屏滚动和关闭保留索引')
 })().catch(async error=>{

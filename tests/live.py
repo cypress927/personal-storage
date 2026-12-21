@@ -24,6 +24,81 @@ MOVIE = movie()
 PAIR_SIZE = SIZE + len(MOVIE)
 
 
+def check_album_uploads(binary):
+    owner = dict(name="owner", password=secrets.token_hex(16))
+    with server(binary) as api:
+        api.action("setup", **owner)
+        album = api.action("photoAlbum", name="旅途")["id"]
+        # Two queued items have the same destination, even as membership changes.
+        for _ in range(2):
+            task = upload(api, album=album, autoSave=True)
+            saved = api.action("finishUpload", id=task["id"])
+            assert saved["status"] == "saved" and api.node(saved["node"])["photo"]["albums"] == [album]
+        assert api.state()["user"]["used"] == 2 * SIZE
+        api.action("createUpload", parent=0, name="a.png", size=SIZE, album=album, expected=409)
+        guest = dict(name="guest", password=secrets.token_hex(16))
+        api.action("addUser", **guest, quota=PAIR_SIZE)
+        other = Client(api.port)
+        other.action("login", **guest)
+        other.action("createUpload", parent=-1, name="a.png", size=SIZE, album=album, expected=409)
+        assert not other.state()["uploads"]
+        manual = upload(api, album=album)
+        staged = upload(api, album=album)
+        keep = upload(api, album=album)
+        moved = upload(api, name="转移.png", album=album)
+        regular = upload(api)
+        backup = api.action("backup")["name"]
+
+    subprocess.run([binary, "--restore", backup], cwd=binary.parent, check=True)
+    with server(binary) as api:
+        api.action("login", **owner)
+        current = api.state()["albums"][0]
+        api.action("photoAlbum", id=album, rev=current["rev"], name="改名")
+        result = api.action("saveUpload", **manual)
+        assert api.node(result["node"])["photo"]["albums"] == [album]
+        image = upload(api, album=album)
+        video = upload(api, name="旅行.MOV", content=MOVIE)
+        api.action("livePair", image=image, video=video, confirm=True, expected=409)
+        live = api.action("livePair", image=image, video=video, confirm=True, album=album)
+        assert api.node(live["node"])["photo"]["albums"] == [album]
+        check_streams(api, live["node"])
+        current = api.state()["albums"][0]
+        api.action("photoAlbum", id=album, rev=current["rev"], delete=True)
+        replacement = api.action("photoAlbum", name="改名")["id"]
+        assert replacement != album
+        # A same-name replacement must never silently receive the original.
+        result = api.action("saveUpload", **staged)
+        assert result["status"] == "saved" and "相册" in result["error"]
+        node = api.node(result["node"])
+        assert not node["photo"]["albums"]
+        assert api.action("saveUpload", **staged)["node"] == node["id"]
+        kept = api.action("saveUpload", **keep)
+        fields = {k: kept[k] for k in ("id", "rev", "node")}
+        api.action("keepInLibrary", **dict(fields, node=node["id"]), expected=409)
+        api.action("keepInLibrary", **fields)
+        api.action("keepInLibrary", **fields)
+        assert not api.node(kept["node"])["photo"]["albums"]
+        assert not api.action("saveUpload", **keep)["error"]
+        used = api.state()["user"]["used"]
+        api.action("photoAlbum", id=replacement, rev=1, add=api.selection(node["id"]))
+        assert api.state()["user"]["used"] == used
+        assert not next(t for t in api.state()["uploads"] if t["id"] == staged["id"])["error"]
+        api.action("saveUpload", **regular, album=replacement, expected=409)
+        saved = api.action("saveUpload", **regular, album=replacement, confirm=True)
+        assert api.node(saved["node"])["photo"]["albums"] == [replacement]
+        file = api.action("saveUpload", **upload(api, parent=0))["node"]
+        copied = transfer(api, -1, file, album=replacement)["ids"][0]
+        assert api.node(copied)["photo"]["albums"] == [replacement]
+        transfer(api, -1, file, move=True, album=album, expected=409)
+        assert api.node(file)["space"] == "files"
+        missing = api.action("saveUpload", **moved)
+        assert missing["error"]
+        transfer(api, 0, missing["node"], move=True)
+        transfer(api, -1, missing["node"], move=True)
+        assert not api.action("saveUpload", **moved)["error"]
+        print("通过：上传与实况配对保留相册目标，备份还原、同名重建、重选相册和跨空间整理")
+
+
 def check_streams(api, photo):
     node = api.node(photo)
     live = node["live"]
@@ -160,5 +235,7 @@ def check(binary):
 
 
 if __name__ == "__main__":
+    with instance("album-upload") as binary:
+        check_album_uploads(binary)
     with instance("live") as binary:
         check(binary)

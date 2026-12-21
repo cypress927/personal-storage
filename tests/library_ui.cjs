@@ -15,6 +15,17 @@ module.exports=async ({page,btn,nav,dialog,url,shot})=>{
   const pickFile=(name,buffer="same-text")=>({name,mimeType:"text/plain",buffer:Buffer.from(buffer)});
   const folder=(await send("mkdir",{name:"整理测试",parent:0})).id;
   await page.goto(url+"/#files/"+folder);await page.reload();
+  assert.equal(await page.locator(".topbar input[type=search]").getAttribute("placeholder"),"在全部空间中搜索");
+  // File picker responses can arrive after a navigation or a refresh that
+  // removed the current folder. Never send those bytes to the root instead.
+  const choosing=page.waitForEvent("filechooser");
+  await btn("上传").click();
+  const late=await choosing;
+  await nav("我的文件");
+  await late.setFiles(pickFile("不应落入根目录.txt"));
+  await page.locator(".feedback.error").getByText(/原文件夹已变化/).waitFor();
+  assert(!(await state()).uploads.some(t=>t.name==="不应落入根目录.txt"));
+  await page.goto(url+"/#files/"+folder);await page.reload();
   await btn("添加常用位置").click();
   await btn("移出常用位置").waitFor();
   const pair=[pickFile("files-a.txt"),pickFile("files-b.txt")];
@@ -69,6 +80,10 @@ module.exports=async ({page,btn,nav,dialog,url,shot})=>{
   await btn("我的冬天").click();
   await page.locator(".results tbody tr").nth(1).waitFor();
   assert.equal(await page.getByLabel("搜索范围").inputValue(),String(folder));
+  const query=page.locator(".topbar input[type=search]");
+  await query.fill("");
+  assert.equal(await page.getByLabel("搜索范围").inputValue(),String(folder));
+  assert.match(await query.getAttribute("placeholder"),/整理测试.*及子目录/);
   await btn("退出搜索").click();
   await btn("高级搜索").click();
   await dialog.getByLabel("筛选字段").selectOption("path");

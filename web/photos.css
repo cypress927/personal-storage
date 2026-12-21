@@ -1,5 +1,5 @@
-/* No fixed toolbar: the heading, picker, map, form and last action all
-   participate in natural scrolling when a window becomes short. */
+/* The heading, picker, map, form and last action all participate in
+   natural scrolling when a window becomes short. */
 .main .photo-heading{height:auto;max-height:none;flex-wrap:wrap;gap:8px 14px;overflow:visible}
 .photo-heading h1{font-size:1.4rem;overflow:visible;white-space:normal}
 .photo-heading h1 small{font-size:1rem;font-weight:450;margin-left:7px}
@@ -28,6 +28,12 @@
 .ph-actions label{display:inline-flex;align-items:center;gap:7px;min-height:38px;margin-right:5px;color:var(--text)}
 .ph-actions strong{color:var(--deep)}
 .ph-actions button{font-size:.89rem;min-height:38px;padding:5px 9px}
+@media(min-height:46rem){
+ @container photo-page (min-width:54rem){
+  .ph-actions:has(strong){position:sticky;top:0;z-index:2;box-shadow:0 4px 12px #172a3412}
+  .ph-actions:has(strong)~.ph-group :is(button,input){scroll-margin-top:12rem}
+ }
+}
 .ph-empty{display:flex;flex-direction:column;align-items:center;text-align:center;gap:15px;padding:clamp(28px,8vh,72px) 18px;border:1px solid var(--line);background:white;border-radius:var(--radius)}
 .ph-empty p{max-width:34em;color:var(--muted)}
 .ph-empty>.icon{width:70px;height:70px;background:var(--mint);border-radius:20px;padding:16px;color:var(--teal);stroke-width:1.5}
@@ -74,6 +80,17 @@
 .ph-dialog :is(.line-between,.actions,.ph-info) > *{min-width:0}
 .ph-dialog :is(p,strong,label,small,h3,.btn,details){overflow-wrap:anywhere;white-space:normal;min-width:0}
 .ph-dialog :is(label,select,input){min-width:0;max-width:100%}
+.ph-picker{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(10rem,100%),1fr));gap:10px}
+dialog.ph-dialog .ph-picker label{align-items:stretch;flex-direction:column;padding:6px;gap:6px;border:1px solid var(--line);border-radius:12px}
+.ph-picker .ph-check{display:flex;gap:7px;align-items:flex-start;overflow-wrap:anywhere}
+.ph-picker .ph-check input{flex:none}
+.ph-picker label:has(input:disabled){cursor:default;background:var(--bg)}
+.ph-picker label.ph-picked{background:var(--mint);border-color:var(--teal)}
+.ph-picker label:has(:focus-visible){outline:2px solid var(--teal);outline-offset:-2px}
+.ph-basket{margin-right:auto;align-self:center;color:var(--deep)}
+@media(min-height:46rem){
+ .ph-picker{max-height:43dvh;overflow:auto;scroll-padding-block:10px}
+}
 .ph-live-panel{--video-height:clamp(132px,45dvh,410px);display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
 .ph-review{position:relative;min-width:0}
 .ph-live-panel video{display:block;width:100%;height:var(--video-height);object-fit:contain;border-radius:9px;background:#152930}

@@ -326,6 +326,11 @@
         this.close();
         this.drive.manageMedia(file,faces);
       },
+      addToAlbum(){
+        const file=this.file;
+        this.close();
+        this.drive.addToAlbum([file])
+      },
       locateVideo(step=0){
         const el=this.$refs.media,times=this.activeHit?.times;
         if(!el||!times?.length||!el.readyState)return;
@@ -516,6 +521,7 @@
           <button v-if="kind==='image'" @click="drive.openVisual(file)">用此图搜索</button>
           <button v-if="kind==='video'" :disabled="busy||!!previewIssue" @click="drive.openVisual($refs.media)">用当前画面搜索</button>
           <button @click="manageMedia(false)">媒体详情</button>
+          <button v-if="file.photo&&!file.trash" @click="addToAlbum">添加到相册</button>
           <button @click="manageMedia(true)">标记与纠正人物</button>
         </div>
         <template v-if="activeHit&&!busy&&!previewIssue&&['pdf','text'].includes(kind)">

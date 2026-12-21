@@ -54,14 +54,14 @@
   </div>
  </aside>
  <header class="topbar">
-  <label class="search" @paste="pasteVisual" @drop.prevent.stop="openVisual($event.dataTransfer.files)"><ic n="Search"></ic><input type="search" aria-label="搜索" v-model="query" maxlength="256" :placeholder="page==='photos'?'搜索媒体、人物、地点或描述':page==='trash'?'搜索回收站':'搜索文件、内容、描述或设置'" ref="search" @input="searchChange"><kbd>⌘ K</kbd></label>
+  <label class="search" @paste="pasteVisual" @drop.prevent.stop="openVisual($event.dataTransfer.files)"><ic n="Search"></ic><input type="search" aria-label="搜索" v-model="query" maxlength="256" :placeholder="searchHint" :title="searchHint" :aria-description="searchHint" ref="search" @input="searchChange"><kbd>⌘ K</kbd></label>
   <button class="btn open-filter" aria-label="以图搜图" title="以图搜图" :class="{soft:visualQuery}"
     @click="openVisual()" @drop.prevent.stop="openVisual($event.dataTransfer.files)"><ic n="Image"></ic><span>以图搜图</span></button>
   <button class="btn open-filter" aria-label="高级搜索" title="高级搜索" :class="{soft:filter}" @click="startFilter"><ic n="SlidersHorizontal"></ic><span>高级搜索</span></button>
   <button class="profile" @click="open('profile')" aria-label="账号菜单"><span class="avatar">{{user.name.slice(0,1)}}</span><span>{{user.name}}</span><small v-if="user.admin">管理员</small><ic n="ChevronDown"></ic></button>
  </header>
  <main class="main" ref="main">
-  <input hidden ref="photoPicker" type="file" multiple :accept="mediaAccept" @change="addPhotos([...$event.target.files])">
+  <input hidden ref="photoPicker" type="file" multiple :accept="mediaAccept" @change="addPhotos([...$event.target.files],Number($event.target.dataset.album||0))">
   <input hidden ref="picker" type="file" multiple @change="picked">
   <input hidden ref="dirPicker" type="file" webkitdirectory multiple @change="folderPicked">
   <input hidden ref="resume" type="file" @change="resumePicked">
@@ -91,7 +91,7 @@
         <button class="icon-btn" @click="removeVisual" aria-label="移除搜索图片" title="移除搜索图片"><ic n="X"></ic></button>
         <small role="status" aria-live="polite">
           <template v-if="visualInfo">
-            全部空间已检索 {{visualInfo.indexed}} / {{visualInfo.total}} 份不同内容<template v-if="visualInfo.indexed<visualInfo.total">，部分内容暂时无法匹配</template>。{{visualInfo.note}}
+            两个空间的视觉索引已覆盖 {{visualInfo.indexed}} / {{visualInfo.total}} 份不同内容<template v-if="visualInfo.indexed<visualInfo.total">，部分内容暂时无法匹配</template>。{{visualInfo.note}}
           </template>
           <template v-else>{{searchError?'保留搜索图片，可重试或调整条件。':'正在匹配图片和视频…'}}</template>
         </small>
@@ -99,7 +99,7 @@
       <select aria-label="所属空间" v-model="spaceScope" @change="scopeId=0;albumScope=0;explicitSearch=true"><option value="all">全部空间</option><option value="files">文件空间</option><option value="photos">媒体空间</option></select>
       <select aria-label="数据状态" v-model="lifeScope" @change="explicitSearch=true"><option value="active">正常项目</option><option value="trash">回收站</option><option value="all">含回收站</option></select>
       <select v-if="spaceScope==='photos'" aria-label="相册范围" v-model.number="albumScope"><option :value="0">所有媒体</option><option v-if="albumScope&&!albumById[albumScope]" :value="albumScope">原相册已删除</option><option v-for="a in s.albums" :value="a.id">{{a.name}}</option></select>
-      <select v-else aria-label="搜索范围" v-model.number="scopeId" @change="scopeId&&(spaceScope='files')"><option :value="0">不限文件夹</option><option v-for="f in folders" :value="f.id">{{pathOf(f.id)}} 及子目录</option></select>
+      <select v-else aria-label="搜索范围" v-model.number="scopeId" @change="explicitSearch=true;scopeId&&(spaceScope='files')"><option :value="0">不限文件夹</option><option v-if="scopeMissing" :value="scopeId">原文件夹不可用</option><option v-for="f in folders" :value="f.id">{{pathOf(f.id)}} 及子目录</option></select>
       <button v-if="filter" class="link filter-label" @click="startFilter" :title="summary">{{summary}}</button>
       <span v-else-if="!visualQuery">名称、描述、标签、正文、画面、语音和人物</span>
       <button v-if="indexChanged" class="link" @click="refreshNow" :disabled="refreshing" :aria-busy="refreshing">索引状态有更新，刷新结果</button>
@@ -122,6 +122,7 @@
         <button v-else @click="bundle()"><ic n="Download"></ic>打包下载</button>
         <button v-if="canShare" @click="shareSelection()"><ic n="Link"></ic>分享链接</button>
         <button v-if="allFiles" @click="open('move')"><ic n="FolderInput"></ic>移动</button>
+        <button v-if="canAddToAlbum" @click="addToAlbum(pickedRows)">添加到相册</button>
         <button @click="open('trash')"><ic n="Trash2"></ic>移入回收站</button>
         <button @click="selected?more(selected):open('batchMore')"><ic n="Ellipsis"></ic>更多</button>
         <button aria-label="取消选择" title="取消选择" @click="unselect"><ic n="X"></ic></button>
@@ -253,7 +254,6 @@
      <p class="muted">选中一项查看详情，双击或按 Enter 打开。</p>
     </aside>
    </div>
-   <photo-library v-if="page!=='trash'" ref="photoPreview" :drive="drive" preview-only></photo-library>
   </template>
   <photo-library v-else-if="page==='photos'" :drive="drive" ref="photos"></photo-library>
   <admin-panel v-else-if="page==='admin'&&user.admin" ref="admin" :state="s" :run="run" :bytes="bytes" :stamp="stamp" :refresh="refresh"></admin-panel>
@@ -313,13 +313,14 @@
  <nav class="mobile-nav"><button v-for="item in mobile" :class="{active:page===item[0]}" :key="item[0]" @click="go(item[0])"><ic :n="item[1]"></ic>{{item[2]}}</button></nav>
 
  <visual-picker ref="visualPicker" :drive="drive"></visual-picker>
+ <photo-library v-if="page!=='photos'&&page!=='trash'" ref="photoPreview" :drive="drive" preview-only></photo-library>
  <portable-panel ref="portable" :drive="drive"></portable-panel>
  <collections-panel :drive="drive"></collections-panel>
  <space-dialog ref="spaces" :drive="drive"></space-dialog>
  <library-panel ref="library" :drive="drive"></library-panel>
  <intake-panel ref="intake" :drive="drive"></intake-panel>
  <dialog ref="filterBox" class="search-editor" aria-labelledby="search-editor-title" @cancel.prevent="closeFilter">
-  <search-filters v-if="editingFilters" v-model="filter" @apply="applyFilter" @cancel="closeFilter" @clear="applyFilter(null)"></search-filters>
+  <search-filters v-if="editingFilters" v-model="filter" :scope="searchHint" @apply="applyFilter" @cancel="closeFilter" @clear="applyFilter(null)"></search-filters>
  </dialog>
  <dialog ref="modal" aria-labelledby="action-title" @cancel.prevent="!busy&&close()">
   <form v-if="mode" @submit.prevent="submit">
@@ -333,7 +334,7 @@
    <template v-else-if="mode==='imports'">
     <p class="muted">保存到 {{pathOf(folder)}}</p>
     <div class="import-methods">
-     <button type="button" aria-label="上传文件夹" @click="close();$refs.dirPicker.click()"><ic n="FolderInput"></ic><span>上传文件夹<small>保留文件夹和子目录结构。</small></span></button>
+     <button type="button" aria-label="上传文件夹" @click="close();pickDirectory()"><ic n="FolderInput"></ic><span>上传文件夹<small>保留文件夹和子目录结构。</small></span></button>
      <button type="button" aria-label="增量导入与照片归档" @click="close();$refs.intake.open()"><ic n="Copy"></ic><span>增量导入与照片归档<small>先比对差异，或把照片按日期放入文件夹。</small></span></button>
      <button type="button" aria-label="导入导出包" @click="portableImport()"><ic n="Download"></ic><span>导入导出包<small>从云盘导出的文件包中选择内容。</small></span></button>
     </div>
@@ -344,6 +345,7 @@
     <div class="menu-grid">
      <button type="button" @click="close();$refs.library.show('rename')">批量重命名</button>
      <button type="button" v-if="allFiles" @click="open('copy')">复制</button>
+     <button type="button" v-if="canAddToAlbum" @click="addToAlbum(pickedRows)">添加到相册</button>
      <button type="button" v-if="canTransfer" @click="transfer('copy',pickedRows)">复制到{{transferDest}}</button>
      <button type="button" v-if="canTransfer" @click="transfer('move',pickedRows)">移动到{{transferDest}}</button>
      <button type="button" @click="portableExport(false)">导出文件</button>
@@ -357,6 +359,7 @@
        <button type="button" @click="close();mobileDetail=true">查看详情</button>
        <button type="button" v-if="kind(target)==='image'" @click="openVisual(target)">用此图搜索</button>
        <button type="button" v-if="target.photo||target.media" @click="manageMedia(target)">媒体详情</button>
+       <button type="button" v-if="target.photo" @click="addToAlbum([target])">添加到相册</button>
        <button type="button" v-if="target.photo||target.media" @click="manageMedia(target,true)">标记与纠正人物</button>
        <button type="button" v-if="referenceView" @click="showLocation(target)">打开所在位置</button>
        <button type="button" v-for="a in (target.photo?['rename','tags','description']:['rename','move','copy','tags','description'])" @click="open(a,target)">{{labels[a]}}</button>
@@ -377,7 +380,7 @@
     <fieldset class="action-fields" :disabled="busy">
     <div v-if="mode==='saveUpload'" class="stack">
      <span class="badge">已校验 · 尚未保存 · {{bytes(target.size)}}</span>
-     <p>{{target.name}} · 原位置 {{target.path}}</p>
+     <p>{{target.name}} · 原位置 {{uploadLocation(target)}}</p>
      <p v-if="uploadIssue(target)" class="notice">{{uploadIssue(target)}}</p>
      <p>完整内容会保留到保存或主动放弃。改名或换位置后无需重传。</p>
      <label v-if="!target.target&&form.same"><input type="checkbox" :checked="!form.asNew" @change="form.asNew=!$event.target.checked">作为同名文件「{{form.same.name}}」的新版本保存</label>
@@ -397,6 +400,13 @@
       <option v-if="mode==='saveUpload'&&!target.target" :value="-1">媒体空间</option>
       <option :value="0">我的文件</option><option v-for="f in folders" :key="f.id" :value="f.id">{{pathOf(f.id)}}</option>
      </select></label>
+     <label v-if="mode==='saveUpload'&&form.parent===-1&&(s.albums.length||form.album)">目标相册
+       <select v-model.number="form.album">
+        <option :value="0">仅保存到媒体库</option>
+        <option v-if="form.album&&!albumById[form.album]" :value="form.album" disabled>原相册已删除，请重新选择</option>
+        <option v-for="a in s.albums" :key="a.id" :value="a.id">{{a.name}}</option>
+       </select>
+     </label>
      <label v-if="form.items.length<2">{{mode==='mkdir'?'文件夹名称':'新名称'}}<input v-model="form.name" autofocus required autocomplete="off" maxlength="255"></label>
      <p v-if="form.items.length>1">将依次处理 {{form.items.length}} 项。</p>
     </template>
@@ -410,6 +420,7 @@
      <p>{{form.items.length}} 项 · {{bytes(form.items.reduce((v,n)=>v+totalSize(n),0))}}（含历史版本）</p>
      <ul class="chosen"><li v-for="n in form.items" :key="n.id">{{n.name}}</li></ul>
      <p v-if="form.items.some(f=>f.live)">实况照片包含静态图和配套视频，将一起处理。</p>
+     <p v-if="mode==='trash'&&form.items.some(f=>f.photo?.albums.length)" class="notice">将回收所选的媒体库原件，所有相册中都会暂时隐藏这些项目。只想整理相册，请取消后在相册中选择“从相册移除”。</p>
      <template v-if="mode==='trash'"><p v-for="r in affectedRules" class="notice">{{spaceNames[r.space]}}已开启自动清理，移入 {{r.days}} 天后将在检查时永久删除，含指定保留版本的项目除外。</p></template>
      <p class="notice" v-if="mode==='trash'">移入后仍占用配额，可以恢复。关联的 {{linksAffected}} 条分享链接将永久失效。</p>
      <p class="error" v-else>选中的文件和历史版本将彻底删除，无法恢复。另有副本的内容仍会保留。</p>
@@ -424,6 +435,7 @@
        <button v-else type="button" class="btn" @click="estimatePurge">重新核对空间</button>
      </template>
     <p v-if="mode==='clearRecords'">清除本账号的操作记录、失败历史、已结束的上传和批量任务记录，包括列表中未显示的旧记录。清除后无法从这里撤销操作。原件、未完成任务、相似图片报告和管理员记录保留。</p>
+    <p v-if="mode==='clearRecords'&&albumIssues.length" class="notice">同时清除 {{albumIssues.length}} 项未加入相册的上传提醒。之后仍可从媒体库添加。</p>
     <p v-if="mode==='resetPrefs'">恢复文件视图、详情栏、界面动效、上传限速和提醒的默认值。保留记录开关、已有记录、常用位置、保存的视图和自动清理规则。</p>
     <p v-if="mode==='clearRecent'">清空本账号的 {{form.previous.recent?.length||0}} 条最近使用记录。原件和记录开关不变，清空后无法恢复。</p>
     <p v-if="mode==='clearPlayback'">清空本账号的 {{Object.keys(form.previous.positions||{}).length}} 条播放进度。原件和记录开关不变，清空后无法恢复。</p>
