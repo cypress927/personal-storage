@@ -4,7 +4,6 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from graphlib import TopologicalSorter
 import io
-import json
 import os
 from pathlib import Path
 import signal
@@ -125,34 +124,29 @@ _LABELS = {"waiting": "等待", "running": "执行中", "passed": "通过", "fai
 
 
 class _Output:
-    def __init__(self, prefix, total):
-        self.prefix = prefix
+    def __init__(self, total):
         self.total = total
         self.finished = 0
         self.lock = threading.Lock()
 
-    def send(self, event, text):
-        # Each event occupies one line. Child output is always data, not a command.
+    def send(self, text):
+        # The scheduler and each child reader share one terminal.
         with self.lock:
-            if self.prefix and event is not None:
-                print(self.prefix + json.dumps(event, ensure_ascii=False), flush=True)
-            elif text:
-                print(text, flush=True)
+            print(text, flush=True)
 
     def log(self, task, text):
-        for start in range(0, len(text), 512):
-            part = text[start:start + 512]
-            self.send({"id": task.id, "log": part}, f"[{task.label}] {part.rstrip()}")
+        for line in text.splitlines():
+            self.send(f"[{task.label}] {line}")
 
     def state(self, row):
         status, seconds = row["status"], row["seconds"]
-        line = "" if status == "waiting" else f"[{row['label']}] {_LABELS[status]} · {seconds:.1f} 秒"
-        if status not in ("waiting", "running"):
+        line = f"[{row['label']}] {_LABELS[status]} · {seconds:.1f} 秒"
+        if status != "running":
             self.finished += 1
             line = f"{self.finished}/{self.total} {line}"
         if row["reason"]:
             line += " · " + row["reason"]
-        self.send(row, line)
+        self.send(line)
 
 
 def _execute(execute, root, env, task, output):
@@ -182,19 +176,12 @@ def _execute(execute, root, env, task, output):
     return code, reason
 
 
-def stop_requested(env):
-    marker = env.get("CLOUD_DRIVE_TEST_STOP")
-    return bool(marker) and os.path.isfile(marker)
-
-
 def run(root, env, tasks, jobs=0, *, execute=None):
     """Run ready tasks in plan order. Only the scheduler owns status and locks."""
     _check(tasks, jobs)
     directory(root, ".work", "tmp", create=True)
     limit = jobs or min(4, os.cpu_count() or 1)
-    child_env = env.copy()
-    output = _Output(child_env.pop("CLOUD_DRIVE_TEST_EVENTS", ""), len(tasks))
-    child_env.pop("CLOUD_DRIVE_TEST_STOP", None)
+    output = _Output(len(tasks))
     rows = {t.id: dict(id=t.id, label=t.label, status="waiting", seconds=0, code=None, reason="")
             for t in tasks}
     started, running = {}, {}
@@ -206,17 +193,13 @@ def run(root, env, tasks, jobs=0, *, execute=None):
         row.update(status=status, code=code, reason=reason)
         output.state(row)
 
-    output.send(None, f"本轮 {len(tasks)} 个模块 · 最多同时执行 {limit} 个")
-    for row in rows.values():
-        output.state(row)
+    output.send(f"本轮 {len(tasks)} 个模块 · 最多同时执行 {limit} 个")
 
     with interrupt() as stop, ThreadPoolExecutor(max_workers=limit) as pool:
         notified = False
         while True:
-            if stop_requested(env):
-                stop.set()
-            if stop.is_set() and not notified:
-                output.send(None, "收到停止请求，等待已启动的模块收尾。")
+            if stop.is_set() and running and not notified:
+                output.send("收到停止请求，等待已启动的模块收尾。")
                 notified = True
             busy = {lock for item in running.values() for lock in item.resources}
             for task in tasks:
@@ -234,13 +217,10 @@ def run(root, env, tasks, jobs=0, *, execute=None):
                     change(task.id, "blocked", reason="、".join(blocked) + " 未通过")
                 elif (len(running) < limit and not busy.intersection(task.resources)
                       and all(d["status"] == "passed" for d in deps)):
-                    if stop_requested(env):
-                        stop.set()
-                        break
                     busy.update(task.resources)
                     started[task.id] = time.monotonic()
                     change(task.id, "running")
-                    future = pool.submit(_execute, execute or execute_task, root, child_env, task, output)
+                    future = pool.submit(_execute, execute or execute_task, root, env, task, output)
                     running[future] = task
             if not running:
                 if any(r["status"] == "waiting" for r in rows.values()):
@@ -252,18 +232,17 @@ def run(root, env, tasks, jobs=0, *, execute=None):
                 code, reason = future.result()
                 change(task.id, "failed" if code else "passed", code, reason)
             for task in running.values():
-                interval = 1 if output.prefix else 15
-                if time.monotonic() - started[task.id] - rows[task.id]["seconds"] >= interval:
+                if time.monotonic() - started[task.id] - rows[task.id]["seconds"] >= 15:
                     change(task.id, "running")
 
     result = list(rows.values())
     counts = [f"{label} {count}" for status, label in _LABELS.items()
               if (count := sum(row["status"] == status for row in result))]
     title = "测试已停止" if stop.is_set() else "测试汇总"
-    output.send(None, title + " · " + " · ".join(counts))
+    output.send(title + " · " + " · ".join(counts))
     for row in result:
         if row["status"] in ("failed", "blocked"):
-            output.send(None, f"  {row['label']} ({row['id']}) · {row['reason']}")
+            output.send(f"  {row['label']} ({row['id']}) · {row['reason']}")
     code = next((row["code"] for row in result if row["status"] == "failed"), 0)
     # 130 at plan level means the user stopped dispatch. A child may itself
     # have returned 130 without a stop request; retain that code on its row.

@@ -40,6 +40,16 @@ fn folder(root: &Path) -> Result<PathBuf> {
     Ok(path)
 }
 
+// The speech model shares the directory, but is installed separately from
+// the two visual packs managed by the web interface.
+pub(crate) fn speech_model(root: &Path) -> Result<PathBuf> {
+    let path = folder(root)?.join("ggml-base.bin");
+    if !metadata(&path)?.is_some_and(|m| m.is_file() && m.len() > 0) {
+        return err("缺少语音模型，请在程序旁安装 models/ggml-base.bin 后重试");
+    }
+    Ok(path)
+}
+
 fn metadata(path: &Path) -> Result<Option<fs::Metadata>> {
     let m = match fs::symlink_metadata(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),

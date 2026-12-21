@@ -85,6 +85,8 @@ def check(program, packs):
     (staged / "resources.tgz").write_bytes(b"partial")
     unrelated = directory / "unrelated"
     unrelated.write_bytes(b"keep")
+    speech = directory / "ggml-base.bin"
+    speech.write_bytes(b"speech")
     with server(program) as api:
         assert not staged.exists()
         api.request(API, expected=401)
@@ -101,6 +103,7 @@ def check(program, packs):
         api.request(API, {"action": "install", "pack": "unknown"}, expected=409)
         api.request(API, {"action": "install", "pack": "faces", "url": "https://example.invalid/"}, expected=409)
         api.request(API, {"action": "remove", "pack": "faces"}, expected=409)
+        api.request(API, {"action": "remove", "pack": "speech", "confirm": True}, expected=409)
         item = next(x for x in MANIFEST if x["name"] == "face-api.min.js")
         (directory / item["name"]).write_bytes(bytes(item["size"]))
         assert not api.request(API)["faces"] and api.request(API)["present"]["faces"]
@@ -112,6 +115,7 @@ def check(program, packs):
                 status = api.request(API, {"action": "remove", "pack": pack, "confirm": True})
                 assert not status[pack] and not status["present"][pack]
         assert unrelated.read_bytes() == b"keep"
+        assert speech.read_bytes() == b"speech"
         print("通过模型管理权限、清单范围、损坏检测、暂存回收和幂等移除")
 
 

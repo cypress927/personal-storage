@@ -1,7 +1,6 @@
 """Exercise the repository scheduler with independent processes and a private root."""
-from contextlib import redirect_stdout
+from contextlib import nullcontext, redirect_stdout
 import io
-import json
 import os
 from pathlib import Path
 import runpy
@@ -27,8 +26,7 @@ class RunnerTests(unittest.TestCase):
         sandbox = tempfile.TemporaryDirectory(dir=work)
         self.addCleanup(sandbox.cleanup)
         self.root = Path(sandbox.name)
-        self.stop = self.root / "stop"
-        self.env = dict(os.environ, CLOUD_DRIVE_TEST_STOP=str(self.stop), PYTHONIOENCODING="utf-8")
+        self.env = dict(os.environ, PYTHONIOENCODING="utf-8")
         self.output = io.StringIO()
 
     def start(self, *tasks, jobs=2, execute=None):
@@ -156,29 +154,30 @@ with support['instance']('crash') as exe:
                 with self.assertRaises(ValueError):
                     runpy.run_path(str(script))
 
-    def test_events_have_stable_ids_and_each_log_belongs_to_one_task(self):
-        prefix = self.env["CLOUD_DRIVE_TEST_EVENTS"] = "control:"
-        text = "测" * 12000
-        script = """
-import os,sys
-assert 'CLOUD_DRIVE_TEST_EVENTS' not in os.environ and 'CLOUD_DRIVE_TEST_STOP' not in os.environ
-print('测' * 12000)
-print('done',file=sys.stderr)
-"""
+    def test_parallel_output_labels_every_chunk_including_stderr(self):
+        script = "import sys; print('测' * 12000); print('done', file=sys.stderr)"
         code, rows = self.start(task("long", script=script), task("other", script="print('other')"))
         self.assertEqual(code, 0)
-        lines = [s for s in self.output.getvalue().splitlines() if s.startswith(prefix)]
-        self.assertTrue(lines)
-        self.assertLess(max(map(len, lines)), 4096)
-        events = [json.loads(line[len(prefix):]) for line in lines]
-        for key, row in rows.items():
+        lines = self.output.getvalue().splitlines()
+        chunks = [line.removeprefix("[Long] ") for line in lines if line.startswith("[Long] 测")]
+        self.assertEqual("".join(chunks), "测" * 12000)
+        self.assertLessEqual(max(map(len, chunks)), 512)
+        self.assertIn("[Long] done", lines)
+        self.assertIn("[Other] other", lines)
+        for row in rows.values():
+            self.assertEqual(row["status"], "passed")
             self.assertNotIn("log", row)
-            states = [e for e in events if e["id"] == key and "status" in e]
-            self.assertEqual(states[0]["status"], "waiting")
-            self.assertEqual(states[1]["status"], "running")
-            self.assertEqual(states[-1], row)
-            content = "".join(e["log"] for e in events if "log" in e and e["id"] == key)
-            self.assertEqual(content, text + "\ndone\n" if key == "long" else "other\n")
+            self.assertIn(f"[{row['label']}] 执行中", self.output.getvalue())
+        self.assertIn("2/2", self.output.getvalue())
+        self.assertIn("测试汇总 · 通过 2", lines)
+
+    def test_multiline_log_never_loses_its_module_name(self):
+        def execute(root, env, item, log):
+            log("line one\nline two\n")
+            return 0
+
+        self.start(task("sample"), execute=execute)
+        self.assertIn("[Sample] line one\n[Sample] line two\n", self.output.getvalue())
 
     def test_child_exit_130_does_not_claim_the_user_stopped_the_plan(self):
         code, rows = self.start(task("aborted"), execute=lambda *args: 130)
@@ -186,35 +185,32 @@ print('done',file=sys.stderr)
         self.assertEqual(rows["aborted"]["status"], "failed")
         self.assertEqual(rows["aborted"]["code"], 130)
 
-    def test_stop_before_start_and_during_last_module_never_pass(self):
-        self.stop.touch()
-        code, rows = self.start(task("noop"), execute=lambda *args: self.fail("already stopped"))
+    def test_interrupt_before_start_launches_nothing(self):
+        stop = threading.Event()
+        stop.set()
+        with patch.object(runner, "interrupt", return_value=nullcontext(stop)):
+            code, rows = self.start(task("noop"), execute=lambda *args: self.fail("already stopped"))
         self.assertEqual(code, 130)
         self.assertEqual(rows["noop"]["status"], "stopped")
 
+    def test_interrupt_stops_dispatch_but_allows_cleanup_and_restores_handler(self):
+        original = signal.getsignal(signal.SIGINT)
+
         def finish(root, env, item, log):
-            self.stop.touch()
+            # Exercise the installed console handler without signalling other tests.
+            signal.getsignal(signal.SIGINT)(signal.SIGINT, None)
+            (Path(env["TMPDIR"]) / "last").touch()
             return 0
 
         for tasks in ([task("only")], [task("first"), task("second")]):
-            self.stop.unlink()
             code, rows = self.start(*tasks, jobs=1, execute=finish)
             self.assertEqual(code, 130)
             self.assertEqual(rows[tasks[0].id]["status"], "passed")
             if len(tasks) > 1:
                 self.assertEqual(rows["second"]["status"], "stopped")
-
-    def test_interrupt_restores_previous_handler(self):
-        original = signal.getsignal(signal.SIGINT)
-        def interrupt(root, env, item, log):
-            signal.getsignal(signal.SIGINT)(signal.SIGINT, None)
-            return 0
-
-        code, rows = self.start(task("run"), task("next"), jobs=1, execute=interrupt)
-        self.assertEqual(code, 130)
-        self.assertEqual(rows["next"]["status"], "stopped")
-        self.assertIn("测试已停止", self.output.getvalue())
-        self.assertIs(original, signal.getsignal(signal.SIGINT))
+            self.assertFalse(list((self.root / ".work/tmp").iterdir()))
+            self.assertIn("测试已停止", self.output.getvalue())
+            self.assertIs(original, signal.getsignal(signal.SIGINT))
 
     def test_timeout_and_launch_error_do_not_block_an_independent_test(self):
         missing = runner.Task("missing", "Missing", [str(self.root / "absent")])

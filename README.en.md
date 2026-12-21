@@ -23,9 +23,9 @@ cd personal-storage
 
 Run `cargo build --release` from the repository root. The default output directory is `target/release/`. Copy `cloud-drive` (`cloud-drive.exe` on Windows) to a dedicated directory before starting it so that cleaning the build directory won’t erase your data. Cargo and the V8 crate’s build script may download files during the first build.
 
-To put the executable in `dist/`, use the repository commands below with Python 3.9+. You can also run `python3 repo.py` or `py -3 repo.py` on Windows and choose **Build project → Start build** (构建项目 → 开始构建). Closing the tab leaves the current task running. Use the full address printed in the terminal to return. Choose **Exit** (退出) when the task finishes to shut down the manager.
+To put the executable in `dist/`, run `python3 repo.py` or `py -3 repo.py` on Windows with Python 3.9+. Choose **Build** (构建程序) in the terminal menu, or use the commands below.
 
-Stop any server using the executable in `dist/` first. The manager runs its `clean` step before every build, calls your local `cargo build --release` and replaces the previous executable only after a successful build. You can skip fetching dependencies and running tests beforehand.
+Stop any server using the executable in `dist/` first. Each build clears intermediate files and runs your local `cargo build --release`. It replaces the executable only after compilation succeeds. The build leaves model downloads and tests to separate commands.
 
 | Platform | Native toolchain | Build | Run |
 | --- | --- | --- | --- |
@@ -33,9 +33,9 @@ Stop any server using the executable in `dist/` first. The manager runs its `cle
 | Linux | C/C++ compilers and system development headers | `python3 repo.py build` | `./dist/cloud-drive` |
 | Windows PowerShell (x64) | Rust MSVC toolchain, Visual Studio C++ Build Tools and Windows SDK | `py -3 repo.py build` | `.\dist\cloud-drive.exe` |
 
-To deploy the executable with [all models](#optional-local-models) (about 358 MB), choose **Build project → Download all models** (构建项目 → 下载全部模型) after building, or run `python3 repo.py models` (`py -3 repo.py models` on Windows). To include video decoding, speech transcription and network backup tools, first select **Also install runtime tools** (同时安装运行工具) or add `--with-tools` to the model command. Building the speech tool from source requires CMake and a C++ compiler.
+To get [all optional models](#optional-local-models), run `python3 repo.py models pull all` (`py -3 repo.py models pull all` on Windows). The files go into `models/` at the repository root. **Copy the entire `models/` directory next to the executable yourself.** If running from `dist/`, copy it to `dist/models/`.
 
-For a fresh installation, copy the executable and any `models/` and `helpers/` directories from `dist/` into a dedicated empty directory. **Leave any existing `data/` directory behind.**
+For long-term use, place the executable, optional models and any platform-specific `helpers/` in a dedicated directory. Leave any existing `data/` directory behind when creating a fresh instance.
 
 Open [http://127.0.0.1:7878/](http://127.0.0.1:7878/) and create the administrator account. Upload a file or photo to get started. **The interface is in Simplified Chinese.** This guide includes the Chinese labels for key controls.
 
@@ -58,7 +58,7 @@ From the directory containing the executable, run `./cloud-drive` on macOS or Li
 2. On your other device, open the **LAN address** displayed in the terminal or admin panel, such as `http://192.168.1.10:7878/`. Sign in with your drive account. Each device's `127.0.0.1` points to itself. Enable LAN access for individual shared links under **Manage shares** (分享管理).
 3. Turn access off from the host's **访问范围** panel. Turning it off or restarting disconnects remote devices and revokes LAN sessions and sharing grants. Starting again with `--lan` opens a fresh listener.
 
-For multiple network adapters, specify the host address explicitly, for example `./cloud-drive --lan 192.168.1.10 --port 7879`. Check that the devices can reach each other, guest network isolation is off, and the firewall permits the server on your trusted private network. The repository manager stays local to the host.
+For multiple network adapters, specify the host address explicitly, for example `./cloud-drive --lan 192.168.1.10 --port 7879`. Check that the devices can reach each other, guest network isolation is off, and the firewall permits the server on your trusted private network.
 
 ## Finding your way around
 
@@ -134,7 +134,7 @@ After searching Media, choose **Save smart album** (保存智能相册). Open **
 
 - Keep a video in **My Files** or **Media**. Both spaces offer the same search fields. Select **More → Tag and correct people** (标记与纠正人物) to identify people in either space. Copies referencing the same stored content share analysis and corrections within one account. Names, descriptions and tags belong to each item. Restoring a retained version reuses its index. With deduplication disabled, separate uploads share results after consolidation.
 - Combine **Person**, **On-screen text** (画面文字), **Video speech** (视频语音), **Scenes**, **Semantic search** and **Space** in advanced search. Conditions apply to the same video and can match at different times. Opening a result jumps to the first matching time before considering the saved playback position. Use the previous and next controls to inspect other matches. A manual tag for an entire video has no timestamp.
-- Storage and downloads work without optional tools. Use the following commands for `dist/helpers/`. Add `--directory "program directory"` for another installation. Compiling the speech helper from source requires CMake and a C++ compiler. Refresh **Admin → Media indexes** and retry failed tasks under **Background indexing**.
+- Storage and downloads work without optional tools. Use the following commands for `dist/helpers/`. Add `--directory "program directory"` for another installation. Transcription also requires `models/ggml-base.bin`. Building the speech tool requires CMake and a C++ compiler. Refresh **Admin → Media indexes** and retry failed tasks under **Background indexing**.
 
 ```sh
 python3 repo.py media --install
@@ -145,11 +145,18 @@ The visual index samples once per second by default. OCR, face grouping, scene a
 
 ### Optional local models
 
-**Deploying from source.** The build produces only the executable. Run `python3 repo.py models` to put the face and Chinese image–text models and licenses in `dist/models/` and the speech model in `dist/helpers/ggml-base.bin`. This command leaves analysis settings unchanged and skips verified files. You can download the speech model without compiling the speech tool. Choose **Verify models** (校验模型) or run `python3 repo.py models verify` for an offline check. Add `--with-tools` to check the tools as well.
+**Deploying from source.** Choose **Download models** (拉取模型) in the terminal menu or use the commands below. Separate multiple IDs with commas. Downloads skip verified files and can be retried. Add `--offline` to reuse only local files.
 
-For a single model, run `python3 repo.py models install faces` or substitute `clip` or `speech` for `faces`. Add `--offline` to use only local files. Use `--root` if the executable is in the repository root. See the [build guide in Chinese](docs/构建.md#媒体模型和离线资源).
+| Command | Result |
+| --- | --- |
+| `python3 repo.py models list` | Show available models, sizes and local status in this checkout |
+| `python3 repo.py models pull faces,clip` | Get the face and Chinese image–text models, runtime files and licenses |
+| `python3 repo.py models pull speech` | Get `ggml-base.bin` without compiling the speech tool |
+| `python3 repo.py models pull all` | Get all three model packs, about 358 MB in total |
 
-**Managing a running server.** Only a local administrator can manage the two [visual model packs](docs/照片分析模型.md) in the web interface. Avoid simultaneous writes from the script and web interface. After using the script, choose **Refresh model status** (刷新模型状态).
+The model command writes to `models/` in the repository root. It leaves `dist/models/` and analysis settings untouched. The server reads only the `models/` next to its executable. Keep the licenses when copying files. Install [video tools](docs/视频分析工具.md) separately if needed. See the [build guide in Chinese](docs/构建.md#媒体模型和离线资源).
+
+**Managing a running server.** Only a local administrator can manage the two [visual model packs](docs/照片分析模型.md) in the web interface. Avoid simultaneous writes from the script and web interface. After manually copying models, choose **Refresh model status** (刷新模型状态).
 
 1. Sign in as the administrator on the host computer using its local address. Open **Admin → Media indexes → Media analysis models** (管理员 → 媒体索引 → 媒体分析模型) and choose **Download and install** (下载并安装). The two fixed packs provide face grouping (7.41 MB) and Chinese image–text matching for scenes, objects and semantic search (202.23 MB). OCR is already bundled.
 2. The host downloads from fixed sources, verifies sizes and SHA-256 hashes and installs into the running instance’s `models/` directory. You can close the browser and return to check progress, cancel a download, retry, verify or repair a pack. Restart an interrupted download manually after server shutdown.
@@ -270,8 +277,8 @@ The server looks for data beside its executable, regardless of the directory you
 
 | Path beside the executable | Contents and cleanup |
 | --- | --- |
-| `models/` | Optional visual models and download staging. The server cleans staging after completion, cancellation or failure and checks for known leftovers at startup. Verify or remove models separately. Full backups exclude model files. |
-| `helpers/` | The optional speech model and tools for backup, video and speech. Reinstall the tools for the destination platform. |
+| `models/` | Optional visual and speech models, plus visual model download staging. The server cleans staging after completion, cancellation or failure and checks for known leftovers at startup. Verify or remove models separately. Full backups exclude model files. |
+| `helpers/` | Optional tools for backup, video and speech. Reinstall the tools for the destination platform. |
 | `data/state/` | SQLite database and transaction files, including accounts, folders, settings, task progress, indexes, image text coordinates and similar-image reports. Avoid copying the database alone while the server is running. |
 | `data/objects/` | Immutable file contents. The server reclaims unreferenced objects and records failed attempts for retry. |
 | `data/staging/` | Uploads in progress and temporary download archives. The server removes archives after download and checks for tracked leftovers or reserved file names at startup. |
@@ -326,7 +333,7 @@ Disable external backup plans before copying a live installation to another host
 ### Move to another computer
 
 1. Review pending tasks and space usage in **Admin → Backup and migration → Migrate** (管理员 → 备份与迁移 → 迁移).
-2. Shut down safely. Copy the executable and the entire `data/` directory. Include `models/` and `helpers/ggml-base.bin` if installed. When switching platforms, use a build of the same version and tools for the destination system.
+2. Shut down safely. Copy the executable and the entire `data/` directory. Include the entire `models/` directory if installed. When switching platforms, use a build of the same version and tools for the destination system.
 3. Start the new instance and verify its contents. Keep the original directory until you finish checking. Run only one instance at a time.
 
 ### Create a full backup
@@ -358,13 +365,15 @@ The Rust server uses Axum and Tokio. It limits concurrency for blocking work and
 
 Independent tests run in parallel. Omit `--jobs` for automatic scheduling. For routine checks, run `python3 repo.py test --all`. The full suite also requires a browser and real test data. The first run may download models, helpers and sample images, and compile the speech tool. See the [build guide](docs/构建.md#测试需要哪些额外工具) for prerequisites.
 
-**Build project → Clean intermediate files** (构建项目 → 清理中间文件) or `python3 repo.py clean` removes only `.work/target/` and `.work/cache/clang/`. It preserves `dist/` and your local Cargo cache. Both `build` and `verify` keep the current executable in `dist/` until the build or verification succeeds. Back up and stop the server before upgrading.
+`python3 repo.py clean` removes intermediate build files and the current platform’s executable in `dist/`. It keeps downloaded resources. `clean --all` also removes [known models, tools and test samples](docs/构建.md#文件边界与失败处理). Both commands preserve drive data, manually deployed `dist/models/` and your local Cargo cache. Stop affected programs before cleaning.
 
 Run `python3 repo.py docs` after editing the design document or illustrations. The [developer guide](AGENTS.md) maps common scenarios to code and regression tests.
 
 | Goal | Command | Build output |
 | --- | --- | --- |
-| [Choose modules](docs/构建.md#选择和重试测试模块) | `python3 repo.py test --only library search` | Runs the selection and its prerequisites with bounded parallelism. Use `test --list` to see all modules. |
+| File transfers, quota, trash, organization, sharing and versions | `python3 repo.py test --core` | Quick checks without a browser or external models |
+| Video face detection, semantic analysis, image search and speech | `python3 repo.py test --models` | Real model tests without a browser. Compiling the speech tool requires CMake and a C++ compiler |
+| [Choose modules](docs/构建.md#选择和重试测试模块) | `python3 repo.py test --only library,search` | Runs the selection and its prerequisites with bounded parallelism. Use `test --list` to see all modules. |
 | Retry failed and blocked modules | `python3 repo.py test --failed` | Includes required steps and preserves `dist/`. Use `--jobs 1` for serial execution. |
 | Rust unit tests only | `python3 repo.py test` | Keeps `dist/` intact |
 | Check docs, formatting, Clippy, repository tools, Rust tests and all API suites | `python3 repo.py test --all` | Builds incrementally in `.work/` and preserves `dist/` on success or failure |

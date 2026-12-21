@@ -95,6 +95,6 @@ def browser_tools(root, env, node, node_version):
     binaries = {"headless_shell", "headless_shell.exe", "chrome-headless-shell", "chrome-headless-shell.exe"}
     if not any(p.name in binaries and p.is_file() for p in folder.rglob("*")):
         raise ValueError(f"缺少 Chromium {folder}，请按 docs/构建.md 安装对应的无头浏览器")
-    # The GUI fixture changes HOME to isolate its own instance.
+    # Child processes may use an isolated HOME.
     env["PLAYWRIGHT_BROWSERS_PATH"] = str(cache)
     return {"playwright": version, "chromium": revision}

@@ -63,7 +63,7 @@ class EnvironmentTests(unittest.TestCase):
         self.assertEqual(result, {"playwright": "1.62.1", "chromium": "1234"})
         self.assertEqual(env["PLAYWRIGHT_BROWSERS_PATH"], str(cache))
         self.assertIn(str(core.parent), env["NODE_PATH"].split(os.pathsep))
-        # A new terminal or a GUI launch does not inherit the installation shell's variables.
+        # A new terminal does not inherit the installation shell's variables.
         project = self.root / ".work/ms-playwright"
         cache.rename(project)
         with patch.object(environment, "probe", return_value=str(package)):

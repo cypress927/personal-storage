@@ -34,6 +34,45 @@ impl Drop for Instance {
 }
 
 #[test]
+fn speech_uses_the_model_beside_the_visual_models_only() -> Result<()> {
+    let app = Instance::new(".work/tmp");
+    let root = app.0.join("data");
+    let helpers = app.0.join("helpers");
+    let models = app.0.join("models");
+    fs::create_dir_all(root.join("objects"))?;
+    fs::create_dir(root.join("maintenance"))?;
+    fs::create_dir(&helpers)?;
+    fs::create_dir(&models)?;
+    for name in ["ffmpeg", "ffprobe", "whisper-cli"] {
+        let exe = helpers.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        fs::write(&exe, b"tool")?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(exe, fs::Permissions::from_mode(0o700))?;
+        }
+    }
+    let source = root.join("objects/movie");
+    fs::write(&source, b"movie")?;
+    let work = Work::new(&root, &source)?;
+    fs::write(helpers.join("ggml-base.bin"), b"wrong directory")?;
+    assert!(available(&root, false));
+    assert!(!available(&root, true));
+    assert!(work
+        .speech()
+        .unwrap_err()
+        .1
+        .contains("models/ggml-base.bin"));
+    let model = models.join("ggml-base.bin");
+    fs::write(&model, b"")?;
+    assert!(!available(&root, true));
+    fs::write(&model, b"model")?;
+    assert!(available(&root, true));
+    assert_eq!(work.speech()?.get_args().nth(1), Some(model.as_os_str()));
+    Ok(())
+}
+
+#[test]
 fn rotation_gps_and_time_follow_the_displayed_video_not_the_cover() {
     let raw = json!({
         "format":{"tags":{"com.apple.quicktime.location.ISO6709":"+32.515-125.12+051.3/",
@@ -107,7 +146,7 @@ fn delayed_video_track_uses_playback_timestamps_not_just_the_duration() {
 }
 
 #[test]
-#[ignore = "Requires python3 -B repo.py media --install --directory .work/media"]
+#[ignore = "Requires python3 -B tools/media.py --directory .work/media"]
 fn real_visual_scan_matches_displayed_frame_at_boundaries_and_drops_all_temps() -> Result<()> {
     let app = Instance::media();
     let root = &app.0;

@@ -1,6 +1,7 @@
 //! Each invocation reads one already-open object. Never pass a user's name,
 //! URL or filesystem path to either FFmpeg program.
 use crate::core::{err, token, Result};
+use crate::models::speech_model;
 use crate::upload;
 use std::fs::{self, File};
 use std::io::Read;
@@ -30,13 +31,10 @@ fn ordinary(path: &Path, directory: bool) -> bool {
 
 fn helper(root: &Path, name: &str) -> Result<PathBuf> {
     let folder = root.parent().unwrap_or(root).join("helpers");
-    let mut path = folder.join(name);
-    if cfg!(windows) && name != "ggml-base.bin" {
-        path.set_extension("exe");
-    }
+    let path = folder.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
     if !ordinary(&folder, true) || !ordinary(&path, false) {
-        return err(if matches!(name, "whisper-cli" | "ggml-base.bin") {
-            "缺少语音工具，请在程序旁的 helpers 安装 whisper-cli 和 ggml-base.bin 后重试"
+        return err(if name == "whisper-cli" {
+            "缺少语音工具，请在程序旁的 helpers 安装 whisper-cli 后重试"
         } else {
             "缺少视频工具，请在程序旁的 helpers 安装 FFmpeg 和 FFprobe 后重试"
         });
@@ -44,7 +42,7 @@ fn helper(root: &Path, name: &str) -> Result<PathBuf> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        if name != "ggml-base.bin" && path.metadata()?.permissions().mode() & 0o111 == 0 {
+        if path.metadata()?.permissions().mode() & 0o111 == 0 {
             return err("本机视频或语音工具没有执行权限，请修复后重试");
         }
     }
@@ -54,8 +52,7 @@ fn helper(root: &Path, name: &str) -> Result<PathBuf> {
 pub(crate) fn available(root: &Path, speech: bool) -> bool {
     helper(root, "ffmpeg").is_ok()
         && helper(root, "ffprobe").is_ok()
-        && (!speech
-            || (helper(root, "whisper-cli").is_ok() && helper(root, "ggml-base.bin").is_ok()))
+        && (!speech || (helper(root, "whisper-cli").is_ok() && speech_model(root).is_ok()))
 }
 
 pub(crate) fn cleanup(root: &Path) -> Result<()> {
@@ -143,7 +140,7 @@ impl<'a> Work<'a> {
     pub fn speech(&self) -> Result<Command> {
         let mut cmd = self.command("whisper-cli")?;
         cmd.arg("-m")
-            .arg(std::path::absolute(helper(self.root, "ggml-base.bin")?)?);
+            .arg(std::path::absolute(speech_model(self.root)?)?);
         Ok(cmd)
     }
 

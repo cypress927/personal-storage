@@ -1,5 +1,4 @@
 """Install fixed models and helpers, reusing verified local files when available."""
-import json
 import os
 from pathlib import Path
 import shutil
@@ -9,15 +8,15 @@ import tempfile
 
 from .paths import directory, validate
 
-MODELS = ("faces", "clip")
-HELPERS = {"ffmpeg": ("ffmpeg", "ffprobe"), "speech": ("whisper-cli",), "rclone": ("rclone",)}
+MODELS = {"faces": "人脸识别", "clip": "中文图文", "speech": "语音识别"}
+HELPERS = {"ffmpeg": ("ffmpeg", "ffprobe"), "whisper": ("whisper-cli",), "rclone": ("rclone",)}
 
 
 def names(root, part):
     if part in MODELS:
-        files = json.loads((root / "tools/models.json").read_text(encoding="utf-8"))
+        files = model_files(root)
         return [item["name"] for item in files if item["pack"] == part]
-    result = ["ggml-base.bin"] if part == "speech" else []
+    result = []
     for tool in HELPERS[part]:
         result.extend([tool + (".exe" if os.name == "nt" else ""), tool + ".sha256"])
     return result
@@ -28,7 +27,7 @@ def command(base, part, *, check=False):
         args = ["tools/models.py", "verify" if check else "install", part]
     else:
         args = ["tools/rclone.py" if part == "rclone" else "tools/media.py"]
-        if part == "speech":
+        if part == "whisper":
             args.append("--speech")
         if check:
             args.append("--check")
@@ -53,7 +52,8 @@ def copy_files(source, dest, part, files):
 
 
 def local_source(root, env, part):
-    for subpath in ((".work", "media"), (), ("dist",)):
+    locations = ((".work", "media"), ()) if part in MODELS else ((".work", "media"), (), ("dist",))
+    for subpath in locations:
         base = directory(root, *subpath)
         source = base / folder(part)
         if validate(source, True) and check(root, env, base, part):
@@ -77,59 +77,50 @@ def stage(root, env, part, base, *, offline, cache=False):
         raise ValueError(f"{part} 与项目固定清单不匹配，请检查指定目录")
 
 
+def model_files(root):
+    """Share the installed names, sizes and digests between listing and cleanup."""
+    from ..models import manifest
+    return manifest(root)
+
+
+def list_models(root):
+    from ..models import valid
+    folder = directory(root, "models")
+    files = model_files(root)
+    print(f"模型目录 · {folder}")
+    for key, label in MODELS.items():
+        items = [item for item in files if item["pack"] == key]
+        ready = sum(valid(folder, item) for item in items)
+        size = sum(item["size"] for item in items)
+        state = "已校验" if items and ready == len(items) else f"待补齐 · 有效文件 {ready}/{len(items)}"
+        print(f"  {key:<8} {label} · {size / 1e6:.2f} MB · {state}")
+
+
 def models(root, env, args):
-    """Install the model files where their respective runtimes look for them."""
-    base = directory(root, "dist") if args.dist else root
-    checking = args.command == "verify"
-    if args.pack != "speech":
-        cmd = [sys.executable, "-B", "tools/models.py", args.command, args.pack]
-        if args.dist:
-            cmd.append("--dist")
+    """Each selected pack is checked and published independently in models/."""
+    for pack in args.packs:
+        print(f"正在准备{MODELS[pack]}模型 · {pack}", flush=True)
+        cmd = [sys.executable, "-B", "tools/models.py", "install", pack]
         if args.offline:
             cmd.append("--offline")
         status = subprocess.run(cmd, cwd=root, env=env).returncode
         if status:
             return status
-    if args.pack in ("speech", "all"):
-        from ..media import speech_model
-        speech_model(base, check=checking, offline=args.offline)
-    if args.pack != "all":
-        return 0
-    print(f"全部模型校验通过 · {base / 'models'} · {base / 'helpers/ggml-base.bin'}", flush=True)
-    if not args.with_tools:
-        if not checking:
-            print("视频分析、语音转写和远程备份另需运行工具。可加 --with-tools 一并安装。")
-        return 0
-    for part, programs in HELPERS.items():
-        print(f"正在处理运行工具 · {', '.join(programs)}", flush=True)
-        if checking:
-            status = subprocess.run(command(base, part, check=True), cwd=root, env=env).returncode
-        else:
-            status = install_helper(root, env, base, part, args.offline)
-        if status:
-            return status
-    print(f"全部运行工具校验通过 · {base / 'helpers'}")
+    print(f"已校验所选模型 · {root / 'models'}")
     return 0
 
 
 def helper(root, env, args):
     base = Path(args.directory).absolute()
-    part = "rclone" if args.action == "helper" else ("speech" if args.speech else "ffmpeg")
+    part = "rclone" if args.action == "helper" else ("whisper" if args.speech else "ffmpeg")
     cmd = command(base, part, check=not args.install)
-    model = getattr(args, "from_model", None)
     if not args.install:
-        if model or args.from_archive:
+        if args.from_archive:
             raise ValueError("本地材料安装需要指定 --install")
         return subprocess.run(cmd, cwd=root, env=env).returncode
     if args.from_archive:
-        if part == "speech" and not model:
-            raise ValueError("离线安装语音工具需要同时指定 --from-archive 和 --from-model")
         cmd.extend(["--from-archive", str(Path(args.from_archive).absolute())])
-        if model:
-            cmd.extend(["--from-model", str(Path(model).absolute())])
         return subprocess.run(cmd, cwd=root, env=env).returncode
-    if model:
-        raise ValueError("请同时指定 --from-archive")
     return install_helper(root, env, base, part, args.offline)
 
 
@@ -150,10 +141,6 @@ def install_helper(root, env, base, part, offline):
             directory(root, "dist", create=True)
         dest = directory(base, "helpers", create=True)
         files = names(root, part)
-        if part == "speech":
-            from ..media import MODEL_NAME, valid_model
-            if valid_model(dest / MODEL_NAME):
-                files.remove(MODEL_NAME)
         for name in files:
             validate(dest / name, False)
         # Destination may be on a different volume. Keep replacements local to it.

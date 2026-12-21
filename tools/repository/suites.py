@@ -1,4 +1,4 @@
-"""Single catalogue for CLI, GUI, resource selection and execution.
+"""Single catalogue for CLI, resource selection and execution.
 
 A prerequisite must pass. A resource only prevents simultaneous use. An extended
 scenario can cover a smaller one, e.g. a real video test includes its smoke pass.
@@ -44,7 +44,7 @@ def api(key, label, group, description, script, *args, resources=(), assets=(), 
 MODULES = (
     Module("docs", "文档检查", ENGINEERING, "版本号与离线文档一致性",
            (*PY, "-c", "import repo; repo.docs(True)")),
-    Module("repo", "仓库工具", ENGINEERING, "本机构建、调度和仓库 GUI 接口",
+    Module("repo", "仓库工具", ENGINEERING, "本机构建、调度和交互式菜单",
            (*PY, "tests/repo_check.py"), timeout=1200),
     Module("fmt", "代码格式", ENGINEERING, "检查 Rust 格式，不改源码",
            ("cargo", "fmt", "--check"), resources=("cargo",)),
@@ -72,8 +72,6 @@ MODULES = (
     api("video", "视频基础", MEDIA, "无解码器时的保存、搜索和恢复", "video"),
     api("visual", "以图搜图基础", MEDIA, "画面匹配、权限、降级与恢复", "visual"),
     api("models", "模型管理", MEDIA, "安装检查、固定清单与移除边界", "models_check"),
-    Module("repo-ui", "仓库管理界面", UI, "仓库工具交互、进度与窄屏",
-           (*PY, "tests/repo_gui.py"), resources=BROWSER),
     Module("layout", "缩放与滚动", UI, "小视口、放大、弹窗和控件可达性",
            ("node", "tests/ui.cjs", "--layout-only"), ("build",), BROWSER),
     Module("ui", "主界面", UI, "文件管理、搜索、备份及跨页流程",
@@ -96,7 +94,7 @@ MODULES = (
            ("node", "tests/visual_ui.cjs", "--real"), ("build",), HEAVY_UI, ("ffmpeg",), covers=("visual-ui",)),
     Module("speech", "语音模型", REAL_GROUP, "加载模型并转写生成的静音样本，不测试识别准确率",
            ("{whisper}", "-m", "{model}", "-ng", "-t", "2", "-np", "-f", "{silence}"),
-           resources=MODEL, assets=("speech",)),
+           resources=MODEL, assets=("speech", "whisper")),
     api("webdav", "WebDAV 备份", REAL_GROUP, "仅使用本机回环服务", "remote_webdav", assets=("rclone",)),
     Module("decode", "视频解码器", REAL_GROUP, "Rust 真实解码、抽帧边界与清理",
            ("cargo", "test", "--", "--ignored", "video::tests::real_visual_scan", "video::tests::real_decoding"),
@@ -105,12 +103,6 @@ MODULES = (
 BY_ID = {item.id: item for item in MODULES}
 if len(BY_ID) != len(MODULES):
     raise ValueError("测试模块标识重复")
-
-
-def catalog():
-    return [dict(id=m.id, label=m.label, group=m.group, description=m.description,
-                 requires=list(m.requires), covers=list(m.covers),
-                 assets=list(parts((m,)))) for m in MODULES]
 
 
 def select(ids):
@@ -127,6 +119,9 @@ def select(ids):
                 todo.append(dep)
     return tuple(m for m in MODULES if m.id in wanted)
 
+
+CORE = ("files", "trash", "library", "collections")
+MODEL_TESTS = ("video-models", "visual-models", "speech")
 
 EXTRAS = {"media": ("video-models", "visual-models", "visual-playback"),
           "vision": ("vision", "video-portrait"),
@@ -179,7 +174,7 @@ def tasks(modules, env, base, offline, problems=None):
     from . import environment, runner
     paths = {"portrait": base / "astronaut.png", "cat": base / "chelsea.png",
              "whisper": base / "helpers" / ("whisper-cli.exe" if os.name == "nt" else "whisper-cli"),
-             "model": base / "helpers/ggml-base.bin", "silence": base / "silence.wav"}
+             "model": base / "models/ggml-base.bin", "silence": base / "silence.wav"}
     result = []
     for m in modules:
         cmd = [value.format(**paths) for value in m.command]

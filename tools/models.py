@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install or verify optional, pinned, offline photo analysis resources."""
+"""Install or verify optional, pinned, offline analysis resources."""
 
 import argparse
 import hashlib
@@ -17,6 +17,24 @@ from urllib.request import build_opener, HTTPRedirectHandler
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCES = json.loads(Path(__file__).with_name("model-sources.json").read_text(encoding="utf-8"))
+
+
+# The server's web installer only manages the visual packs in models.json.
+# The repository tool adds speech to that list for the same checks and staging.
+SPEECH = dict(name="ggml-base.bin", pack="speech", size=147951465,
+              sha256="60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe",
+              url="https://huggingface.co/ggerganov/whisper.cpp/resolve/"
+                  "5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base.bin")
+
+
+def manifest(root):
+    files = json.loads((root / "tools/models.json").read_text(encoding="utf-8"))
+    files.append(SPEECH)
+    for item in files:
+        name = item["name"]
+        if name in ("", ".", "..") or Path(name).name != name:
+            raise ValueError(f"模型清单无效 · {name}")
+    return files
 
 
 class ModelRedirects(HTTPRedirectHandler):
@@ -88,7 +106,7 @@ def download(url, dest, limit):
 
 def local_copy(item, dest):
     """A partial pack may still contain individual files worth reusing."""
-    for base in (ROOT, ROOT / ".work/media", ROOT / "dist"):
+    for base in (ROOT, ROOT / ".work/media"):
         folder = base / "models"
         if (folder != dest and safe(base, True) and safe(folder, True) and valid(folder, item)):
             return folder
@@ -103,8 +121,8 @@ def stage(item, scratch, source):
             raise ValueError(f"本地模型包缺少 {name}")
         with (source / name).open("rb") as f:
             copy(f, dest, limit)
-    elif name in SOURCES["urls"]:
-        download(SOURCES["urls"][name], dest, limit)
+    elif "url" in item or name in SOURCES["urls"]:
+        download(item.get("url") or SOURCES["urls"][name], dest, limit)
     else:
         package = SOURCES["archives"][pack]
         archive = scratch / (pack + ".tgz")
@@ -127,17 +145,15 @@ def stage(item, scratch, source):
 def run():
     parser = argparse.ArgumentParser(description="获取或检查云盘本地分析模型。仅 install 会联网")
     parser.add_argument("command", choices=("install", "verify"))
-    parser.add_argument("pack", choices=("faces", "clip", "all"), nargs="?", default="all")
+    parser.add_argument("pack", choices=("faces", "clip", "speech", "all"), nargs="?", default="all")
     where = parser.add_mutually_exclusive_group()
     where.add_argument("--directory", type=Path, help="在指定目录内准备 models/")
     where.add_argument("--dist", action="store_true", help="使用 dist/models 目录")
     parser.add_argument("--from-dir", type=Path, help="用本地资源目录离线安装")
     parser.add_argument("--offline", action="store_true", help="只复用本机已有资源")
     args = parser.parse_args()
-    manifest = json.loads(Path(__file__).with_name("models.json").read_text(encoding="utf-8"))
-    expected = [item for item in manifest if args.pack in ("all", item["pack"])]
-    if not expected or any(Path(i["name"]).name != i["name"] or i["name"] in ("", ".", "..")
-                           for i in expected):
+    expected = [item for item in manifest(ROOT) if args.pack in ("all", item["pack"])]
+    if not expected:
         raise ValueError("无效的模型清单")
     dest = (args.directory or (ROOT / "dist" if args.dist else ROOT)) / "models"
     if args.directory:
@@ -167,12 +183,14 @@ def run():
                 stage(item, Path(scratch), source)
             if args.dist:
                 ensure(dest.parent)
+            elif args.directory:
+                safe(dest.parent, True)
             ensure(dest)
             for item in missing:
                 path = dest / item["name"]
                 safe(path)
                 os.replace(Path(scratch) / path.name, path)
-    print(f"视觉模型校验通过 · {args.pack} · 共 {len(expected)} 项 · {dest}")
+    print(f"模型校验通过 · {args.pack} · 共 {len(expected)} 项 · {dest}")
 
 
 if __name__ == "__main__":

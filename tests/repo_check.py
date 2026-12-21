@@ -120,32 +120,56 @@ class RepositoryTests(unittest.TestCase):
     def test_clean_is_repeatable(self):
         write(self.stale)
         write(self.output)
+        self.protected.append(write(self.root / "models/clip.onnx"))
+        self.protected.append(write(self.root / "dist/helpers/whisper-cli.sha256"))
         for _ in range(2):
             self.assertEqual(self.invoke("clean"), 0)
             self.assertFalse(self.repo.TARGET.exists())
-            self.assertEqual(self.output.read_bytes(), b"keep")
+            self.assertFalse(self.output.exists())
 
-    def test_default_gui_and_headless_do_not_clean_or_hold_the_repository_lock(self):
+    def test_clean_all_uses_known_resources_only_and_can_be_repeated(self):
+        write(self.root / "tools/models.json", (REPO / "tools/models.json").read_bytes())
+        obsolete = [write(self.output), write(self.stale)]
+        for folder in [self.root, self.repo.WORK / "media"]:
+            for name in ("clip.onnx", "face-LICENSE", "ggml-base.bin"):
+                obsolete.append(write(folder / "models" / name))
+            self.protected.append(write(folder / "models/my-weights.onnx"))
+        for folder in [self.repo.DIST, self.repo.WORK / "media"]:
+            obsolete.append(write(folder / "helpers/ffmpeg.sha256"))
+            obsolete.append(write(folder / "helpers" / ("rclone.exe" if os.name == "nt" else "rclone")))
+            self.protected.append(write(folder / "helpers/user-file"))
+        obsolete.append(write(self.repo.WORK / "vision/astronaut.png"))
+        self.protected.append(write(self.repo.WORK / "vision/me.jpg"))
+        self.protected.append(write(self.repo.DIST / "models/clip.onnx"))
+        for _ in range(2):
+            self.assertEqual(self.invoke("clean", "--all"), 0)
+            self.assertFalse(any(path.exists() for path in obsolete))
+
+    def test_clean_all_validates_resources_before_removing_anything(self):
+        write(self.root / "tools/models.json", (REPO / "tools/models.json").read_bytes())
+        self.protected.extend([write(self.stale), write(self.output), write(self.root / "models/clip.onnx")])
+        foreign = self.scratch / "elsewhere"
+        self.protected.append(write(foreign / "astronaut.png"))
+        self.symlink_if_allowed(self.repo.WORK / "vision", foreign)
+        with self.assertRaises(ValueError):
+            self.invoke("clean", "--all")
+
+    def test_interactive_entry_never_holds_lock_while_waiting(self):
         write(self.stale)
         write(self.output)
-        from tools.repository import gui_server
-        for args in ([], ["gui", "--no-browser"]):
-            with patch.object(gui_server, "run", return_value=0) as serve, \
-                    patch.object(self.repo, "repository_lock", side_effect=AssertionError("unexpected lock")):
-                self.assertEqual(self.invoke(*args), 0)
-                serve.assert_called_once_with(self.root, open_browser=not args)
+        with patch("builtins.input", return_value="0"), \
+                patch.object(self.repo, "repository_lock", side_effect=AssertionError("unexpected lock")):
+            self.assertEqual(self.invoke(), 0)
         self.assertEqual(self.stale.read_bytes(), b"keep")
         self.assertEqual(self.output.read_bytes(), b"keep")
 
-    def test_guide_and_cli_build_keep_full_instructions_without_prompt(self):
-        for args in (["guide"], ["build", "--offline"]):
-            output = io.StringIO()
-            with patch("builtins.input", side_effect=AssertionError("子命令不应等待输入")), \
-                    patch.object(self.repo.subprocess, "run", side_effect=self.fake_compiler()), \
-                    redirect_stdout(output):
-                self.assertEqual(self.repo.execute(args), 0)
-            self.assertIn("运行与部署", output.getvalue())
-            self.assertIn("http://127.0.0.1:7878/", output.getvalue())
+    def test_build_only_publishes_program_without_prompt_or_models(self):
+        self.protected.append(write(self.root / "models/clip.onnx"))
+        with patch("builtins.input", side_effect=AssertionError("子命令不应等待输入")):
+            self.assertEqual(self.invoke("build", "--offline", compiler=self.fake_compiler()), 0)
+        self.assertTrue(self.output.is_file())
+        self.assertFalse((self.repo.DIST / "models").exists())
+        self.assertFalse((self.repo.DIST / "helpers").exists())
 
     def test_local_build_ignores_old_environment_settings_and_preserves_private_files(self):
         self.protected.append(write(self.root / ".local/settings.json"))
@@ -219,7 +243,7 @@ class RepositoryTests(unittest.TestCase):
 
     def test_clean_only_removes_intermediates_and_validates_both_trees_first(self):
         self.protected.extend(write(p) for p in (
-            self.output, self.repo.DIST / "models/clip.onnx",
+            self.repo.DIST / "models/clip.onnx",
             self.repo.WORK / "environments/active/sdk", self.root / "resources/exports/keep.zip",
             self.repo.WORK / "home/Library/Preferences/sample", self.repo.WORK / "cargo/config.toml"))
         cache = self.repo.WORK / "cache/clang"
@@ -465,7 +489,7 @@ class RepositoryTests(unittest.TestCase):
                 if cmd[:2] == ["cargo", "build"]:
                     self.assertEqual(binary.read_bytes(), b"previous")
                     write(binary, b"rebuilt")
-                if cmd[0] != "cargo" and cmd[-1] not in ("tests/repo_check.py", "tests/repo_gui.py") and "-c" not in cmd:
+                if cmd[0] != "cargo" and cmd[-1] != "tests/repo_check.py" and "-c" not in cmd:
                     self.assertEqual(binary.read_bytes(), b"rebuilt")
                 return subprocess.CompletedProcess(cmd, 32 if failure in cmd else 0)
 
@@ -485,7 +509,7 @@ class RepositoryTests(unittest.TestCase):
                 self.assertCountEqual(scripts, [f"tests/{name}.py" for name in (
                     "repo_check", "smoke", "smoke", "smoke", "library", "collections_check", "photos",
                     "live", "media_sources", "video", "visual", "ops", "ops", "ops", "jobs", "background",
-                    "models_check", "remote_files", "remote_site")] + (["tests/repo_gui.py"] if "--ui" in options else []))
+                    "models_check", "remote_files", "remote_site")])
                 self.assertEqual(["node", "tests/ui.cjs", "--skip-layout"] in commands, "--ui" in options)
                 self.assertEqual(["node", "tests/ui.cjs", "--layout-only"] in commands, "--ui" in options)
                 self.assertEqual(["node", "tests/media_ui.cjs"] in commands, "--ui" in options)

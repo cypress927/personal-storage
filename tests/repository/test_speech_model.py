@@ -4,6 +4,7 @@ from http.client import IncompleteRead
 import io
 import os
 from pathlib import Path
+import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -15,76 +16,101 @@ from tools.repository.paths import directory
 
 def response(payload):
     stream = io.BytesIO(payload)
-    stream.geturl = lambda: media.MODEL_URL
+    stream.geturl = lambda: models.SPEECH["url"]
     return stream
 
 
 class SpeechModelTests(unittest.TestCase):
     def setUp(self):
-        scratch = tempfile.TemporaryDirectory(dir=directory(media.ROOT, ".work", create=True))
+        scratch = tempfile.TemporaryDirectory(dir=directory(models.ROOT, ".work", create=True))
         self.addCleanup(scratch.cleanup)
         self.root = Path(scratch.name)
         self.dist = self.root / "dist"
-        self.model = self.dist / "helpers/ggml-base.bin"
+        self.model = self.dist / "models/ggml-base.bin"
         self.payload = b"speech model"
-        settings = patch.multiple(media, ROOT=self.root, MODEL_SIZE=len(self.payload),
-                                  MODEL_SHA=hashlib.sha256(self.payload).hexdigest())
-        settings.start()
-        self.addCleanup(settings.stop)
+        tools = directory(self.root, "tools", create=True)
+        (tools / "models.json").write_text("[]", encoding="utf-8")
         opener = Mock()
         self.fetch = opener.return_value.open
-        for module in (media, models):
-            network = patch.object(module, "build_opener", opener)
-            network.start()
-            self.addCleanup(network.stop)
+        for override in (
+            patch.object(models, "ROOT", self.root),
+            patch.dict(models.SPEECH, size=len(self.payload), sha256=hashlib.sha256(self.payload).hexdigest()),
+            patch.object(models, "build_opener", opener),
+            patch.object(media, "ROOT", self.root),
+            patch.object(media, "build_opener", opener),
+        ):
+            override.start()
+            self.addCleanup(override.stop)
+
+    def command(self, action="install", *, directory=None, offline=False):
+        args = ["tools/models.py", action, "speech"]
+        args.extend(["--directory", str(directory)] if directory else ["--dist"])
+        if offline:
+            args.append("--offline")
+        with patch.object(sys, "argv", args):
+            models.run()
 
     def test_check_reads_only_destination_and_offline_can_reuse_local_copy(self):
-        cache = self.root / ".work/media/helpers/ggml-base.bin"
+        cache = self.root / ".work/media/models/ggml-base.bin"
         cache.parent.mkdir(parents=True)
         cache.write_bytes(b"damaged")
-        source = self.root / "helpers/ggml-base.bin"
+        source = self.root / "models/ggml-base.bin"
         source.parent.mkdir()
         source.write_bytes(self.payload)
         with self.assertRaisesRegex(ValueError, "ggml-base.bin"):
-            media.speech_model(self.dist, check=True)
+            self.command("verify")
         self.assertFalse(self.dist.exists())
-        media.speech_model(self.dist, offline=True)
+        self.command(offline=True)
         self.assertEqual(self.model.read_bytes(), self.payload)
         self.assertEqual(cache.read_bytes(), b"damaged")
-        with patch.object(media, "fetch") as copy:
-            media.speech_model(self.dist, check=True)
-            media.speech_model(self.dist)
-            copy.assert_not_called()
+        self.assertFalse((self.dist / "helpers").exists())
+        with patch.object(models, "stage") as stage:
+            self.command("verify")
+            self.command()
+            stage.assert_not_called()
         self.model.write_bytes(self.payload.upper())
+        source.unlink()
         cache.write_bytes(self.payload)
-        with patch.object(media, "stage_model", wraps=media.stage_model) as install:
-            media.speech_model(self.dist, offline=True)
-            self.assertEqual(install.call_args.args[1], cache)
+        self.command(offline=True)
         self.assertEqual(self.model.read_bytes(), self.payload)
         self.fetch.assert_not_called()
+
+    def test_temporary_suite_reuses_model_without_downloading_twice(self):
+        cache = directory(self.root, ".work", "media", create=True)
+        self.fetch.return_value = response(self.payload)
+        self.command(directory=cache)
+        for index in (1, 2):
+            suite = self.root / f"suite-{index}"
+            suite.mkdir()
+            self.command(directory=suite, offline=index == 2)
+            self.assertEqual((suite / "models/ggml-base.bin").read_bytes(), self.payload)
+            self.assertEqual((cache / "models/ggml-base.bin").read_bytes(), self.payload)
+        self.fetch.assert_called_once_with(models.SPEECH["url"], timeout=90)
+        self.assertFalse(self.dist.exists())
+        self.assertFalse((self.root / "models").exists())
 
     def test_failure_preserves_installed_files_and_retry_downloads_only_model(self):
         self.model.parent.mkdir(parents=True)
         self.model.write_bytes(b"old")
-        helper = self.model.with_name("whisper-cli")
-        helper.write_bytes(b"keep")
+        existing = self.model.with_name("clip.onnx")
+        existing.write_bytes(b"keep")
         with self.assertRaisesRegex(ValueError, "--offline"):
-            media.speech_model(self.dist, offline=True)
+            self.command(offline=True)
         self.fetch.assert_not_called()
         self.fetch.side_effect = [IncompleteRead(b"short"), response(b"short"),
                                   response(self.payload.upper()), response(self.payload)]
-        for message in ("中断", "不完整", "SHA-256"):
-            with self.assertRaisesRegex(ValueError, message):
-                media.speech_model(self.dist)
+        for error, message in ((IncompleteRead, "IncompleteRead"), (ValueError, "不完整"), (ValueError, "SHA-256")):
+            with self.assertRaisesRegex(error, message):
+                self.command()
             self.assertEqual(self.model.read_bytes(), b"old")
-            self.assertCountEqual(self.model.parent.iterdir(), [helper, self.model])
+            self.assertCountEqual(self.model.parent.iterdir(), [existing, self.model])
             self.assertFalse(list((self.root / ".work").iterdir()))
         with patch.object(media, "speech_cmake") as cmake:
-            media.speech_model(self.dist)
+            self.command()
             cmake.assert_not_called()
-        self.assertEqual([call.args[0] for call in self.fetch.call_args_list], [media.MODEL_URL] * 4)
+        self.assertEqual([call.args[0] for call in self.fetch.call_args_list], [models.SPEECH["url"]] * 4)
         self.assertEqual(self.model.read_bytes(), self.payload)
-        self.assertEqual(helper.read_bytes(), b"keep")
+        self.assertEqual(existing.read_bytes(), b"keep")
 
     def symlink(self, path, target):
         try:
@@ -97,16 +123,16 @@ class SpeechModelTests(unittest.TestCase):
     def test_rejects_traversal_and_linked_sources_or_destinations(self):
         self.model.parent.mkdir(parents=True)
         with self.assertRaises(ValueError):
-            media.speech_model(self.dist / ".." / "dist")
+            self.command(directory=self.dist / ".." / "dist")
         other = self.root / "outside"
         other.mkdir()
         sentinel = other / self.model.name
         sentinel.write_bytes(self.payload)
         for path, target in ((self.model, sentinel), (self.root / ".work", other),
-                             (self.root / "helpers", other)):
+                             (self.root / "models", other)):
             self.symlink(path, target)
             with self.subTest(path=path), self.assertRaisesRegex(ValueError, "链接"):
-                media.speech_model(self.dist)
+                self.command()
             path.unlink()
         self.assertEqual(sentinel.read_bytes(), self.payload)
         self.fetch.assert_not_called()
@@ -122,32 +148,37 @@ class SpeechModelTests(unittest.TestCase):
 
         self.fetch.side_effect = redirect_during_download
         with self.assertRaisesRegex(ValueError, "链接"):
-            media.speech_model(self.dist)
+            self.command()
         self.assertFalse(list(outside.iterdir()))
         self.assertFalse(list((self.root / ".work").iterdir()))
 
-    def test_helper_build_reuses_dist_model_unless_explicitly_overridden(self):
-        self.model.parent.mkdir(parents=True)
-        self.model.write_bytes(self.payload)
-        exe = self.root / ".work/media/helpers/whisper-cli"
-        exe.parent.mkdir(parents=True)
-        archive = self.root / "source.tar.gz"
-        archive.write_bytes(b"source")
-        self.fetch.return_value = io.BytesIO(archive.read_bytes())
-        args = SimpleNamespace(from_archive=None, from_model=None)
+    def test_helper_build_never_requests_model(self):
+        self.fetch.return_value = io.BytesIO(b"source")
+        args = SimpleNamespace(from_archive=None)
         with patch.object(media, "speech_cmake", return_value="cmake"), \
-                patch.object(media, "SOURCE_SHA", hashlib.sha256(archive.read_bytes()).hexdigest()):
+                patch.object(media, "SOURCE_SHA", hashlib.sha256(b"source").hexdigest()):
             staged = self.root / "staging"
             staged.mkdir()
-            # Stop at extraction, after both inputs have been obtained.
+            # Stop at extraction to verify the downloads without compiling anything.
             with self.assertRaises(media.tarfile.ReadError):
-                media.compile_speech(staged, exe, args)
-            self.assertEqual((staged / self.model.name).read_bytes(), self.payload)
-            args.from_archive = archive
-            args.from_model = self.root / "explicit.bin"
-            args.from_model.write_bytes(b"wrong")
-            manual = self.root / "manual"
-            manual.mkdir()
-            with self.assertRaisesRegex(ValueError, "SHA-256"):
-                media.compile_speech(manual, exe, args)
+                media.compile_speech(staged, self.dist / "helpers/whisper-cli", args)
+            self.assertFalse((staged / self.model.name).exists())
         self.fetch.assert_called_once_with(media.SOURCE_URL, timeout=90)
+
+    def test_helper_install_and_recheck_do_not_require_or_install_model(self):
+        args = SimpleNamespace(check=False, speech=True, from_archive=None)
+
+        def compile_fixture(staged, exe, args):
+            (staged / exe.name).write_bytes(b"whisper")
+
+        with patch.object(media, "compile_speech", side_effect=compile_fixture) as compile_tool:
+            media.install(self.dist, args)
+            media.install(self.dist, args)
+            args.check = True
+            media.install(self.dist, args)
+        compile_tool.assert_called_once()
+        self.assertFalse(self.model.parent.exists())
+        exe = "whisper-cli.exe" if os.name == "nt" else "whisper-cli"
+        self.assertCountEqual((p.name for p in (self.dist / "helpers").iterdir()),
+                              [exe, "whisper-cli.sha256"])
+        self.fetch.assert_not_called()

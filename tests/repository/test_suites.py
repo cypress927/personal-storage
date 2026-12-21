@@ -25,18 +25,26 @@ class SuiteTests(unittest.TestCase):
         self.assertEqual([m.id for m in args.modules], ["build", "library", "search"])
         self.assertEqual(suites.parts(args.modules), ("rust", "cargo"))
         self.assertEqual(suites.parts(suites.select(["repo", "docs"])), ())
-        self.assertEqual(suites.parts(suites.select(["repo-ui"])), ("node", "playwright", "browser"))
+        self.assertEqual(suites.parts(suites.select(["layout"])), ("rust", "cargo", "node", "playwright", "browser"))
         self.assertEqual(suites.parts(suites.select(["fmt"])), ("rust", "cargo"))
         self.assertEqual(suites.materials(suites.select(["visual-models"])), ("ffmpeg", "clip"))
-        self.assertEqual(suites.materials(suites.select(["speech"])), ("speech",))
-        self.assertEqual([m["id"] for m in suites.catalog()], list(suites.BY_ID))
+        self.assertEqual(suites.materials(suites.select(["speech"])), ("speech", "whisper"))
+
+    def test_only_runs_the_chosen_group_or_explicit_modules(self):
+        core = repo.parse(["test", "--core", "--jobs", "2"]).modules
+        self.assertEqual([m.id for m in core], ["build", "files", "trash", "library", "collections"])
+        self.assertEqual(suites.parts(core), ("rust", "cargo"))
+        models = repo.parse(["test", "--models"]).modules
+        self.assertEqual([m.id for m in models], ["build", "video-models", "visual-models", "speech"])
+        self.assertCountEqual(suites.parts(models), ["rust", "cargo", "ffmpeg", "faces", "clip", "speech", "whisper"])
+        self.assertEqual(repo.parse(["test", "--only", "files,trash，library", "collections"]).modules, core)
 
     def test_full_covers_every_scenario_once_but_selecting_all_is_still_local(self):
         full = suites.preset(True, "all", True)
         covered = [key for m in full for key in m.covers]
         self.assertCountEqual([m.id for m in full] + covered, suites.BY_ID.keys())
         self.assertCountEqual(suites.parts(full), ("rust", "cargo", "node", "playwright", "browser",
-                                                "ffmpeg", "speech", "rclone", "faces", "clip", "fixtures"))
+                                                "ffmpeg", "speech", "whisper", "rclone", "faces", "clip", "fixtures"))
         self.assertNotIn("decode", {m.id for m in suites.preset(True, "all", False)})
         args = repo.parse(["test", "--only", *suites.BY_ID])
         self.assertEqual(args.modules, full)
@@ -44,7 +52,8 @@ class SuiteTests(unittest.TestCase):
         self.assertFalse(any(m.assets or "browser" in m.resources for m in suites.preset(False, None, False)))
 
     def test_invalid_selection_never_enters_repository_lock(self):
-        for opts in (["--only"], ["--only", "../build"], ["--failed", "--ui"], ["--full", "--failed"],
+        for opts in (["--core", "--models"], ["--models", "--ui"], ["--only", "docs,"],
+                     ["--only"], ["--only", "../build"], ["--failed", "--ui"], ["--full", "--failed"],
                      ["--list", "--only", "repo"], ["--only", "docs", "--filter", "a"],
                      ["--jobs", "3"], ["--only", "docs", "--jobs", "0"], ["--all", "--jobs", "9"]):
             with self.subTest(opts=opts), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
@@ -58,10 +67,10 @@ class SuiteTests(unittest.TestCase):
             self.assertEqual(environment.browser_issues(self.root, {}, modules, strict=False), {})
 
     def test_failed_browser_check_only_blocks_its_consumers_unless_required(self):
-        modules = suites.select(["repo-ui", "docs", "repo"])
+        modules = suites.select(["layout", "docs", "repo"])
         with patch.object(environment, "check_browser", side_effect=ValueError("no browser")):
             issues = environment.browser_issues(self.root, {}, modules, strict=False)
-            self.assertEqual(issues, {"repo-ui": "no browser"})
+            self.assertEqual(issues, {"layout": "no browser"})
             with self.assertRaisesRegex(ValueError, "no browser"):
                 environment.browser_issues(self.root, {}, modules, strict=True)
 

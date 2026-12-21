@@ -67,7 +67,7 @@ def stage(root, env, args, base, modules, *, strict=True):
     if "rclone" in parts:
         executable = "rclone.exe" if os.name == "nt" else "rclone"
         env["CLOUD_DRIVE_TEST_RCLONE"] = str(base / "helpers" / executable)
-    if "speech" in parts and "speech" not in missing:
+    if "speech" in parts and not {"speech", "whisper"}.intersection(missing):
         # Load the CPU model without recording or importing anyone's voice.
         with wave.open(str(base / "silence.wav"), "wb") as output:
             output.setparams((1, 2, 16000, 0, "NONE", "not compressed"))

@@ -23,8 +23,6 @@ WORK = ROOT / ".work"
 TARGET = WORK / "target"
 DIST = ROOT / "dist"
 PROGRAM = "cloud-drive.exe" if os.name == "nt" else "cloud-drive"
-PYTHON = "py -3" if os.name == "nt" else "python3"
-REPO = PYTHON + " repo.py"
 
 
 def lock(handle):
@@ -72,17 +70,42 @@ def check_clean_target(folder=None):
     return True
 
 
-def clean():
-    """Validate both trees before removing either. Never touch published files."""
-    compiled = check_clean_target()
-    cache = WORK / "cache"
-    clang = cache / "clang"
-    cached = validate(cache, True) and check_clean_target(clang)
-    if compiled:
-        shutil.rmtree(TARGET)
-    if cached:
-        shutil.rmtree(clang)
-    print("已清理项目中间文件，保留 dist/、依赖、模型和运行数据。", flush=True)
+def resource_groups():
+    """Only the named resources in each output directory belong to the tool."""
+    models = [item["name"] for item in assets.model_files(ROOT)]
+    helpers = [name for part in assets.HELPERS for name in assets.names(ROOT, part)]
+    return {
+        directory(ROOT, "models"): models,
+        directory(WORK, "media", "models"): models,
+        directory(WORK, "media", "helpers"): helpers,
+        directory(ROOT, "dist", "helpers"): helpers,
+        directory(WORK, "vision"): real.SAMPLE_DIGESTS,
+    }
+
+
+def clean(*, program=True, resources=False):
+    """Validate all paths first. Builds keep the last good binary until publication."""
+    trees = [path for path in (TARGET, directory(WORK, "cache") / "clang") if check_clean_target(path)]
+    groups = resource_groups() if resources else {}
+    files = [directory(ROOT, "dist") / PROGRAM] if program else []
+    files.extend(folder / name for folder, names in groups.items() for name in names)
+    existing = [path for path in files if validate(path, False, deleting=True)]
+    for path in existing:
+        path.unlink()
+    for path in trees:
+        shutil.rmtree(path)
+    if resources:
+        for folder in [*groups, WORK / "media"]:
+            if validate(folder, True) and not any(folder.iterdir()):
+                folder.rmdir()
+    if program and validate(DIST, True) and not any(DIST.iterdir()):
+        DIST.rmdir()
+    scope = ["编译中间文件"]
+    if program:
+        scope.append(f"dist/{PROGRAM}")
+    if resources:
+        scope.append("清单内的模型、工具和测试样本")
+    print("已清理 · " + "、".join(scope), flush=True)
 
 
 def build_environment():
@@ -196,12 +219,11 @@ def verify(args, env, base):
     problems = environment.browser_issues(ROOT, env, args.modules, strict=strict)
     problems.update(real.stage(ROOT, env, args, base, args.modules, strict=strict))
     tasks = suites.tasks(args.modules, env, base, args.offline, problems)
-    if not runner.stop_requested(env):
-        if publishing:
-            clean()
-        elif getattr(args, "full", False) and check_clean_target():
-            print("全面测试将重新编译，保留 dist/ 目录", flush=True)
-            shutil.rmtree(TARGET)
+    if publishing:
+        clean(program=False)
+    elif getattr(args, "full", False) and check_clean_target():
+        print("全面测试将重新编译，保留 dist/ 目录", flush=True)
+        shutil.rmtree(TARGET)
     env.pop("PYTHONOPTIMIZE", None)
     env["PROFILE"] = "release"
     status, results = runner.run(ROOT, env, tasks, args.jobs)
@@ -210,27 +232,10 @@ def verify(args, env, base):
 
 
 def guide():
-    startup = r".\dist\cloud-drive.exe" if os.name == "nt" else "./dist/cloud-drive"
-    print(f"""
-运行与部署
-  1. 在仓库根目录运行 {startup}
-     程序位于 {DIST / PROGRAM}
-  2. 浏览器打开 http://127.0.0.1:7878/，首次使用先创建管理员。
-     若端口占用，在启动命令后添加 --port 7879，访问地址也改为 7879。
-     在可信局域网内可运行 {startup} --lan，其他设备打开打印的局域网地址。
-     HTTP 不加密。可在主机的 管理员 → 系统设置 → 访问范围 开启或关闭。
-  3. 运行数据 {DIST / 'data'}
-     运行 {REPO} models 下载全部模型。人脸和中文图文在 dist/models/，语音在 dist/helpers/。
-     加 --with-tools 可一并准备下列运行工具，编译语音工具需 CMake 和 C++ 编译器。
-     可选视频工具 {DIST / 'helpers'}，用 {REPO} media --install 准备视频，增加 --speech 准备语音。
-     外部备份可直接使用本地或已挂载目录。直连 WebDAV、SFTP、SMB 时运行
-     {REPO} helper --install，将可选网络助手安装到 {DIST / 'helpers'}。
-  4. 在运行窗口按 Ctrl+C，等待“已安全停止”后再复制或移动。
-
-程序总是读取自身旁边的 data/ 和 models/。运行仓库根目录与 dist/ 的程序
-会打开不同的实例。已有网盘升级前请备份并停机，确认版本兼容后，只替换
-原运行目录中的程序，保留原数据及模型。请勿从 .work/target/ 启动。
-用 {REPO} clean 清理项目中间文件。保留 dist/、模型和运行数据。
+    print(f"""程序 · {DIST / PROGRAM}
+模型 · {ROOT / 'models'}
+数据 · 运行时在程序旁的 data/ 中创建
+默认访问地址 · http://127.0.0.1:7878/
 详细步骤见 docs/构建.md。""")
 
 
@@ -246,21 +251,28 @@ def doctor(args):
     return 0
 
 
+def selection(values):
+    """Accept comma-separated names on all shells, including pasted Chinese commas."""
+    return [key.strip() for value in values for key in value.replace("，", ",").split(",")]
+
+
 def parse(argv):
     parser = argparse.ArgumentParser(
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        description="""个人网盘仓库工具 · 无参数启动图形界面
+        description="""个人网盘 · 不带参数进入交互式终端菜单
 
-  可选工具    doctor 查看本机 Rust 和 Cargo 版本，fetch 下载 Cargo 依赖
-  测试项目    test --all 常规回归，--ui 增加浏览器，--full 再增加真实材料
-  构建项目    build 清理编译目录并运行 cargo build --release，clean 单独清理中间文件
-  下载模型    models 补齐 dist/ 下的全部模型，models verify 仅校验""")
-    actions = parser.add_subparsers(title="命令参考", dest="action", required=True, metavar="操作")
-    actions.add_parser("clean", help="清理项目中间文件，保留 dist/ 和运行数据")
-    actions.add_parser("guide", help="查看启动、停机、清理和升级说明")
+  build                    只构建程序，输出到 dist/
+  clean [--all]            清理编译中间文件和程序，加 --all 同时清理下载的资源
+  models list              列出模型、大小和校验状态
+  models pull faces,clip   拉取指定模型到仓库 models/，用 all 选全部
+  test --core              只测核心功能，--models 只测真实模型，--list 查看全部模块""",
+        allow_abbrev=False)
+    actions = parser.add_subparsers(title="开发与维护", dest="action", required=True, metavar="操作")
+    cleanup = actions.add_parser("clean", description="清理编译中间文件和 dist/ 下的程序", allow_abbrev=False)
+    cleanup.add_argument("--all", action="store_true",
+                         help="额外删除 models/、.work/media/、.work/vision/ 和 dist/helpers/ 中的清单资源")
+    actions.add_parser("guide", help="查看程序、模型和数据位置")
     vcs.add_parser(actions)
-    gui = actions.add_parser("gui", help="打开本机仓库管理界面")
-    gui.add_argument("--no-browser", action="store_true", help="仅打印本机访问地址")
     check = actions.add_parser("doctor", help="查看本机 Rust 和 Cargo 版本")
     check.add_argument("--ui", action="store_true", help="同时检查浏览器测试所需组件")
     helper = actions.add_parser("helper", help="管理 WebDAV、SFTP、SMB 备份助手")
@@ -270,20 +282,13 @@ def parse(argv):
     video = actions.add_parser("media", help="校验或安装本机视频分析工具")
     video.add_argument("--directory", default=str(DIST), help="可执行文件所在目录，默认 dist")
     video.add_argument("--install", action="store_true", help="安装，默认仅检查")
-    video.add_argument("--speech", action="store_true", help="改为处理本机语音转写工具及模型")
+    video.add_argument("--speech", action="store_true", help="仅处理本机语音转写工具")
     video.add_argument("--from-archive", help="离线安装固定发布包，需搭配 --install")
-    video.add_argument("--from-model", help="离线语音模型，配合 --speech 和 --from-archive")
-    model = actions.add_parser("models", help="下载全部模型到 dist/，或只校验",
-                               description="默认补齐 dist/ 下的人脸、中文图文和语音模型，已通过校验的文件保持不变。")
-    model.add_argument("command", choices=("install", "verify"), nargs="?", default="install",
-                       help="install 下载并校验，verify 只校验本地文件")
-    model.add_argument("pack", choices=("all", *assets.MODELS, "speech"), nargs="?", default="all",
-                       help="选择全部、人脸、中文图文或语音模型")
-    where = model.add_mutually_exclusive_group()
-    where.add_argument("--dist", action="store_true", default=True, help="安装到 dist/（默认）")
-    where.add_argument("--root", dest="dist", action="store_false", help="改为使用仓库根目录的实例")
-    model.add_argument("--with-tools", action="store_true",
-                       help="同时处理 FFmpeg、FFprobe、whisper-cli 和 rclone。编译语音工具需 CMake 和 C++ 编译器")
+    model = actions.add_parser("models", description="列出或拉取模型到仓库根目录 models/",
+                               epilog="示例  models pull faces,clip 或 models pull all", allow_abbrev=False)
+    model.add_argument("command", choices=("list", "pull"), nargs="?", default="list",
+                       help="list 查看模型与状态，pull 拉取并校验")
+    model.add_argument("packs", nargs="*", metavar="标识", help="faces、clip、speech，逗号分隔或 all")
     for option in (model, helper, video):
         option.add_argument("--offline", action="store_true", help="仅使用本地材料")
     document = actions.add_parser("docs", help="从设计文档和插图生成离线 HTML")
@@ -291,7 +296,10 @@ def parse(argv):
     for name, title in (("build", "清理并构建"), ("test", "运行 Rust 测试，加 --all 在 .work/ 内运行常规回归"),
                         ("verify", "核对文档，清理、构建、回归测试，通过后再发布"),
                         ("check", "检查全部目标"), ("fetch", "运行 cargo fetch 下载 Cargo 依赖")):
-        command = actions.add_parser(name, help=title)
+        if name in ("build", "test"):
+            command = actions.add_parser(name, description=title, allow_abbrev=False)
+        else:
+            command = actions.add_parser(name, help=title, allow_abbrev=False)
         offline_help = "向 Cargo 传入 --offline，依赖自身的构建脚本仍可能联网"
         if name in ("test", "verify"):
             offline_help += "。测试材料仅从本地获取"
@@ -299,8 +307,10 @@ def parse(argv):
         if name == "build":
             command.add_argument("--debug", action="store_true", help="构建调试版")
         if name == "test":
+            command.add_argument("--core", action="store_true", help="只测文件传输、配额、回收、整理、分享和版本")
+            command.add_argument("--models", action="store_true", help="只测真实视频、以图搜图和语音，无需浏览器")
             command.add_argument("--list", action="store_true", help="列出可独立选择的测试模块和前置条件")
-            command.add_argument("--only", action="extend", nargs="+", metavar="模块", help="只运行指定模块与必要的前置步骤")
+            command.add_argument("--only", action="extend", nargs="+", metavar="模块", help="只运行指定模块与必要的前置步骤，可用逗号分隔")
             command.add_argument("--failed", action="store_true", help="局部重试最近一次模块测试的失败和阻塞项")
             command.add_argument("--full", action="store_true", help="重新编译，运行含浏览器和真实材料的全面测试")
             command.add_argument("--filter", help="只运行名称含指定文本的 Rust 测试")
@@ -314,19 +324,31 @@ def parse(argv):
             command.add_argument("--ui", action="store_true",
                                  help="增加 Playwright 浏览器回归" + ("，包含 --all" if name == "test" else ""))
     args = parser.parse_args(argv)
-    if args.action == "models" and args.with_tools and args.pack != "all":
-        parser.error("--with-tools 仅用于全部模型，请使用 models --with-tools 或 models verify --with-tools")
+    if args.action == "models":
+        if args.command == "list":
+            if args.packs or args.offline:
+                parser.error("查看模型清单请单独运行 models list")
+        else:
+            packs = selection(args.packs)
+            if packs == ["all"]:
+                packs = list(assets.MODELS)
+            if not packs or any(key not in assets.MODELS for key in packs):
+                parser.error("请运行 models list 查看标识，使用 models pull faces,clip 或 models pull all")
+            args.packs = list(dict.fromkeys(packs))
     if args.action == "test":
         presets = args.all or args.ui or bool(args.real)
-        if sum((args.list, args.failed, bool(args.only), args.full, args.filter is not None, presets)) > 1:
-            parser.error("请选择一个测试范围，--only、--failed、--list、--full 和 --filter 分别独立使用")
+        if sum((args.list, args.failed, bool(args.only), args.full, args.core, args.models,
+                args.filter is not None, presets)) > 1:
+            parser.error("请一次选择一个测试范围，用 test --list 查看模块")
+        if args.core or args.models:
+            args.only = suites.CORE if args.core else suites.MODEL_TESTS
         if args.list and (args.jobs or args.offline):
             parser.error("查看模块清单请单独运行 test --list")
         if args.jobs and not (presets or args.full or args.only or args.failed):
             parser.error("--jobs 控制模块并发，请先选择测试模块、回归范围或全面测试")
         if args.only:
             try:
-                args.modules = suites.select(args.only)
+                args.modules = suites.select(selection(args.only))
             except ValueError as exc:
                 parser.error(str(exc))
         if args.filter is not None and (not args.filter.strip() or args.filter.startswith("-")):
@@ -335,26 +357,22 @@ def parse(argv):
 
 
 def execute(argv):
-    args = parse(argv)
-    result = run_action(args)
-    if result == 0 and args.action in ("build", "verify"):
-        guide()
-    return result
+    return run_action(parse(argv))
 
 
 def run_action(args):
     if args.action == "test" and args.list:
         group = None
-        for item in suites.catalog():
-            if item["group"] != group:
-                group = item["group"]
+        for item in suites.MODULES:
+            if item.group != group:
+                group = item.group
                 print(group)
-            needed = "、".join(item["requires"] + item["assets"])
-            print(f"  {item['id']:<17} {item['label']} · {item['description']}" + (f" · 需要 {needed}" if needed else ""))
+            needed = "、".join(item.requires + suites.parts((item,)))
+            print(f"  {item.id:<17} {item.label} · {item.description}" + (f" · 需要 {needed}" if needed else ""))
         return 0
-    if args.action == "gui":
-        from tools.repository import gui_server
-        return gui_server.run(ROOT, open_browser=not args.no_browser)
+    if args.action == "models" and args.command == "list":
+        assets.list_models(ROOT)
+        return 0
     if args.action == "guide":
         guide()
         return 0
@@ -370,7 +388,7 @@ def run_action(args):
         if args.action in ("helper", "media", "models", "test", "verify"):
             args.offline |= os.getenv("CARGO_NET_OFFLINE", "").lower() in ("1", "true")
         if args.action == "clean":
-            clean()
+            clean(resources=args.all)
             return 0
         if args.action in ("helper", "media"):
             return assets.helper(ROOT, build_environment(), args)
@@ -406,8 +424,6 @@ def run_suite(args):
     env = build_environment()
     with tempfile.TemporaryDirectory(dir=WORK / "tmp", prefix="suite-") as temp:
         result = verify(args, env, Path(temp))
-    if not result and runner.stop_requested(env):
-        return 130
     if not result:
         if args.action == "verify":
             publish("release")
@@ -418,7 +434,7 @@ def run_suite(args):
 
 def cargo_action(args):
     if args.action == "build":
-        clean()
+        clean(program=False)
     else:
         validate(TARGET, True)
     env = build_environment()
@@ -443,7 +459,10 @@ def cargo_action(args):
 
 
 def main():
-    return execute(sys.argv[1:] or ["gui"])
+    if len(sys.argv) > 1:
+        return execute(sys.argv[1:])
+    from tools.repository import menu
+    return menu.run(execute, PROGRAM)
 
 
 if __name__ == "__main__":
