@@ -265,7 +265,8 @@ def summary(record):
               "pending": "尚未完成", "not_run": "未执行"}
     audit = labels.get(record.get("audit", {}).get("status"), "状态未知")
     warning = " · " + UNSTABLE_INPUTS if "source_after" in record else ""
-    return f"{record.get('scope', '未知操作')} · {execution} · 读取审计{audit}{warning}"
+    detail = "" if audit == "未执行" and record.get("scope") != profiles.FULL else f" · 读取审计{audit}"
+    return f"{record.get('scope', '未知操作')} · {execution}{detail}{warning}"
 
 
 def _attempt(scope):
@@ -360,7 +361,7 @@ def operation(root, args, command):
     vars(args).pop("observed_host", None)
     attempt = _attempt(_scope(args))
     token = os.environ.get("CLOUD_DRIVE_AUDIT_RUN", "")
-    if re.fullmatch("[0-9a-f]{32}", token):
+    if attempt["scope"] != profiles.FULL and re.fullmatch("[0-9a-f]{32}", token):
         pending = latest(root)
         if pending and pending.get("audit") == {"id": token, "status": "pending"}:
             attempt = pending
@@ -405,7 +406,11 @@ def record(root, args, env, profile, versions, status):
         if hasattr(args, "module_results"):
             result.update(environment=profile["name"], modules=args.module_results)
         _record_source(result, args, root, env)
-        if scope != profiles.FULL or status:
+        if scope == profiles.FULL and result["audit"].get("status") == "pending":
+            for field in ("suite_session", "bindings"):
+                if field in versions:
+                    result[field] = versions[field]
+        else:
             publish_execution(root, result)
         args.execution_result = result
     except (OSError, ValueError) as exc:

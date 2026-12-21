@@ -119,6 +119,12 @@ def _file(path, *, archive=None, seen=None):
     return {"sha256": digest, "size": size, "executable": bool(info.st_mode & 0o111)}
 
 
+def component_path(base, part):
+    # Node looks up transitive dependencies in ancestor node_modules before NODE_PATH.
+    # Keep the ZIP unchanged and resolve Playwright and its core as local siblings.
+    return base / ("node_modules" if part == "playwright" else part)
+
+
 def _components(metadata):
     parts = metadata.get("components") if isinstance(metadata, dict) else None
     if (not isinstance(parts, dict) or not parts or not isinstance(metadata.get("target"), str)
@@ -126,6 +132,8 @@ def _components(metadata):
             or not all(isinstance(v, dict) for v in parts.values())):
         raise ValueError("资源包的组件清单或目标平台无效")
     names = {_name(key) for key in parts}
+    if any(key.casefold() == "node_modules" for key in names):
+        raise ValueError("node_modules 是 Playwright 的保留目录")
     _check_paths(names)
     return names
 
@@ -365,8 +373,9 @@ def check_snapshot(root, key, *, require_deployed=False):
     with _archive(_stored(root, key, True), index=True) as (archive, _, contents):
         base = deployment(root, key)
         for part, files in contents.items():
-            if validate(base / part, True):
-                _check_deployment(base / part, files)
+            folder = component_path(base, part)
+            if validate(folder, True):
+                _check_deployment(folder, files)
             elif require_deployed:
                 raise ValueError(f"全面测试期间缺少 {part}，请重新获取本机环境或重新导入环境包后再测试")
         return _materials(archive)
@@ -607,12 +616,17 @@ def deploy_many(root, id, components, *, problems=None):
             raise ValueError("资源包缺少组件 " + "、".join(missing))
         base = deployment(root, id, create=True)
         for key in selected:
-            dest = base / key
+            dest = component_path(base, key)
             files = contents[key]
             try:
                 exists = validate(dest, True)
                 if exists:
                     _check_deployment(dest, files)
+                elif dest != base / key and validate(base / key, True):
+                    # Keep one verified copy when moving Playwright to Node's lookup directory.
+                    _check_deployment(base / key, files)
+                    _move(base / key, dest)
+                    exists = True
             except (OSError, ValueError) as exc:
                 # Only local test selection can report individual damaged copies.
                 # Never return their paths or replace them with another source.
@@ -645,7 +659,7 @@ def deploy(root, id, component):
 def copy_for_run(root, key, component, dest):
     """Give a self-modifying tool private files and verify them before launch."""
     files = component_index(root, key, component)
-    source = deployment(root, key) / component
+    source = component_path(deployment(root, key), component)
     for path in _tree(source):
         target = dest / path.relative_to(source)
         target.parent.mkdir(exist_ok=True, parents=True)

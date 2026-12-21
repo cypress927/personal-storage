@@ -98,6 +98,58 @@ async function testModules(page) {
   await stop.waitFor();
   assert.deepEqual(posted[2], {id: job.id, active, action: "test", suite: "only",
     modules: ["build", "library"], jobs: 1});
+
+  // Module counters can reach 100% before either post-test check finishes.
+  const snapshot = async next => {
+    job = next;
+    await page.reload();
+    await find("#workspace").waitFor();
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+  };
+  Object.assign(state, {kind: "local", platform: "x86_64-pc-windows-msvc",
+    report: "2026-12-20 · test --full · 预检失败 · 读取审计未执行"});
+  await snapshot({id: "prepare", action: "prepare", status: "running", log: ""});
+  assert(await find("[data-action=full]").isDisabled());
+  assert.match(await find("#full-info").innerText(), /正在获取本机环境/);
+  assert.match(await find("#latest summary").innerText(), /历史/);
+  assert.match(await find("#audit-info").innerText(), /x64 Python.*MSBuild Tracker/);
+  assert(await find("#test-progress").isHidden());
+  const full = {id: "full", action: "full", active, status: "running", modules: [],
+    log: "正在启动读取审计"};
+  await snapshot({...full, status: "failed", log: "读取审计未通过 · 找不到 Tracker"});
+  assert.match(await find("#test-hint").innerText(), /读取审计未通过.*总日志/);
+  assert(await find("#retry-tests").isHidden());
+  assert(await find("[data-action=full]").isEnabled());
+  await snapshot({...full, status: "failed", log: "上次执行 test --full · 读取审计未通过\n操作未完成，缺少模型"});
+  assert.match(await find("#test-hint").innerText(), /未能启动测试模块/);
+  Object.assign(state, {kind: "imported", name: "offline.zip", platform: "aarch64-apple-darwin"});
+  await snapshot(full);
+  assert.match(await find("#audit-info").innerText(), /sandbox-exec/);
+  assert.match(await find("#test-hint").innerText(), /正在启动读取审计/);
+  full.log += "\n正在校验和准备 1234";
+  await snapshot(full);
+  assert.match(await find("#test-hint").innerText(), /正在审计依赖来源/);
+  assert.match(await find("#full-info").innerText(), /不能再次导出/);
+  full.modules = [row("docs", "passed"), row("build", "passed")];
+  full.log += "\n正在核对读取审计证据";
+  await find("#test-hint").filter({hasText: "正在核对读取审计"}).waitFor();
+  assert.match(await find("#test-summary").innerText(), /模块.*2 \/ 2/);
+  assert(await find("#result.busy").isVisible());
+  assert(await find("#stop-tests").isDisabled());
+  await snapshot({...full, status: "failed", log: full.log + "\n读取审计未通过"});
+  assert.match(await find("#test-hint.error").innerText(), /读取审计未通过/);
+  assert(await find("#retry-tests").isHidden());
+  state.platform = "x86_64-unknown-linux-gnu";
+  full.log += "\n读取审计通过\n正在复核测试使用的全部材料和源码";
+  await snapshot(full);
+  assert.match(await find("#audit-info").innerText(), /strace/);
+  assert.match(await find("#test-hint").innerText(), /正在复核/);
+  await snapshot({...full, status: "failed", log: full.log + "\n操作未完成，材料不一致"});
+  assert.match(await find("#test-hint.error").innerText(), /复核.*总日志/);
+  assert(await find("#retry-tests").isHidden());
+  await snapshot({...full, status: "success", log: "导入的环境包复测通过"});
+  assert.match(await find("#test-hint").innerText(), /读取审计.*复核.*通过/);
+  assert(await find("#export-form button").isDisabled());
   await page.unroute(requests);
   await page.unroute(snapshots);
   await page.setViewportSize({width: 1280, height: 720});

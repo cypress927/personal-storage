@@ -63,6 +63,9 @@ def validate_record(record, meta):
             or not isinstance(record.get("tools"), dict) or record["tools"].get("target") != meta["target"]
             or record.get("sources") != dict.fromkeys(meta["components"], record["snapshot"])):
         raise ValueError("完整环境的全面测试记录无效，请使用通过全面测试的交付包")
+    if "audit" in record:
+        from . import audit
+        audit.validate(record["audit"])
     try:
         datetime.fromisoformat(record["time"])
     except (KeyError, ValueError, TypeError) as exc:

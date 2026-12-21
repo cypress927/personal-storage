@@ -220,10 +220,25 @@ def required_tools(root, env, suite, ui, *, rust=True, selected=None, problems=N
         if minimum and (not node_version or int(node_version[1]) < int(minimum[1])):
             raise ValueError(f"当前 Playwright 需要 Node {minimum[1]} 或以上版本")
         versions["browser"] = collect.browser_info(root, env)
-        if not probe(root, env, node, "-e", "const pw=require(process.env.CLOUD_DRIVE_PLAYWRIGHT||'playwright');"
-                     "if (pw.chromium) console.log('ok')"):
+        loaded = probe(root, env, node, "-e",
+                       "const pw=require(process.env.CLOUD_DRIVE_PLAYWRIGHT||'playwright');"
+                       "if (pw.chromium) console.log(JSON.stringify(Object.keys(require.cache)))")
+        if not loaded:
             raise ValueError("选用的 Node 无法载入 Playwright，请检查组合")
+        if env.get("CLOUD_DRIVE_PLAYWRIGHT"):
+            check_playwright(env, json.loads(loaded))
     return versions
+
+
+def check_playwright(env, files):
+    """Check actual Node module loads, including the transitive playwright-core."""
+    main = Path(env["CLOUD_DRIVE_PLAYWRIGHT"]).resolve()
+    core = main.parent / "playwright-core"
+    loaded = {Path(name) for name in files}
+    for folder in (main, core):
+        if (folder / "index.js" not in loaded
+                or any(entry.parent.name == folder.name and folder not in entry.parents for entry in loaded)):
+            raise ValueError(f"Node 未从所选环境加载 {folder.name}，请检查依赖来源并重新获取环境")
 
 
 def link_probe(root, env):
@@ -245,7 +260,7 @@ def link_probe(root, env):
 
 
 def dependencies(root, args, env, versions):
-    if args.action in ("build", "verify", "doctor"):
+    if args.action in ("build", "verify", "doctor") or getattr(args, "full", False):
         link_probe(root, env)
     cargo = executable(env, "cargo")
     cmd = [cargo, "fetch", "--locked", "--target", versions["target"]]
@@ -335,6 +350,9 @@ def preflight(root, args, env, prepare_runtime, *, suite=False):
     prepare_runtime(env, args.offline)
     if args.action in ("build", "verify") or getattr(args, "full", False):
         dependencies(root, args, env, versions)
+    if getattr(args, "full", False) and "clt" in paths:
+        from . import macos_audit
+        versions["bindings"] = macos_audit.check_bindings(root, env, paths)
     return profile, versions
 
 

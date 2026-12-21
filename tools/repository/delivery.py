@@ -3,7 +3,7 @@ import json
 import os
 from pathlib import Path
 
-from . import packages, profiles, reports, runner, suites
+from . import audit, packages, profiles, reports, runner, suites
 from .paths import digest, directory, lock_info, project_version, validate
 
 
@@ -57,14 +57,14 @@ def _acquire(root, key, existing, filename=""):
             print(f"新环境已生效。上次获取的内部文件未能完全回收 · {exc}")
 
 
-def full_test(root, args, command):
+def full_test(root, args):
     key = profiles.active(root)
     if key == "system":
         raise ValueError("请先获取本机环境（env prepare）或导入环境包（pack import）")
     profiles.qualify(root, key, None)
     args.profile, args.ui, args.real, args.offline = key, True, "all", True
     args.execution_result = None
-    status = reports.operation(root, args, command)
+    status = reports.operation(root, args, lambda options: audit.execute(root, options))
     if status:
         return status
     result = args.execution_result
@@ -83,6 +83,7 @@ def _finish_test(root, key, result):
     rows = result.get("modules", [])
     if ([row["id"] for row in rows] != expected or any(row["status"] != "passed" for row in rows)):
         raise ValueError("全面测试未全部通过，不能导出，请重新运行全面测试")
+    audit.validate(result.get("audit"))
     if "source_after" in result:
         raise ValueError("全面测试结果未能确认，无法导出，请核对上方提示后重新测试")
     print("正在复核测试使用的全部材料和源码", flush=True)
@@ -98,7 +99,7 @@ def _finish_test(root, key, result):
         reports.publish_execution(root, result)
         print("导入的环境包复测通过，可直接使用原 ZIP。")
         return 0
-    stamp = {k: result[k] for k in ("source", "scope", "time", "host", "tools", "status", "sources", "network")}
+    stamp = {k: result[k] for k in ("source", "scope", "time", "host", "tools", "status", "sources", "network", "audit")}
     stamp.update(snapshot=key, materials=materials)
     profiles.validate_record(stamp, meta)
     reports.publish_execution(root, result)
@@ -117,6 +118,8 @@ def _qualified(root, key, meta):
     record = selected.get("qualification")
     if selected["active"] != key or not isinstance(record, dict) or record.get("snapshot") != key:
         raise ValueError("请先运行「全面测试」（test --full）")
+    if "audit" not in record:
+        raise ValueError("旧记录没有读取审计，请重新运行全面测试")
     profiles.validate_record(record, meta)
     if reports._source(root, os.environ) != record["source"]:
         raise ValueError("源码、提交或依赖已变化，请重新运行全面测试")
@@ -169,7 +172,7 @@ def status(root):
     try:
         recent = reports.latest(root)
         if recent:
-            state["report"] = reports.summary(recent)
+            state["report"] = f"{recent.get('time', '')} · {reports.summary(recent)}"
     except (ValueError, OSError, AttributeError) as exc:
         warnings.append(f"无法读取最近报告 · {exc}")
     try:

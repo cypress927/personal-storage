@@ -46,12 +46,22 @@ def _check(tasks, jobs):
 
 
 @contextmanager
-def _interrupt():
+def interrupt(marker=None):
     """A console interrupt stops dispatch without interrupting worker cleanup."""
     stop = threading.Event()
     main = threading.current_thread() is threading.main_thread()
+
+    def request(*_):
+        stop.set()
+        if marker is not None:
+            try:
+                marker.touch()
+            except OSError:
+                # The parent must still wait for the observer and refuse export.
+                pass
+
     if main:
-        previous = signal.signal(signal.SIGINT, lambda *_: stop.set())
+        previous = signal.signal(signal.SIGINT, request)
     try:
         yield stop
     finally:
@@ -78,10 +88,14 @@ def _kill_tree(process):
         process.wait()
 
 
+def process_group():
+    return ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+            if os.name == "nt" else {"start_new_session": True})
+
+
 def execute_task(root, env, task, log):
     """Drain output concurrently so even a quiet process has a wall-clock limit."""
-    group = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
-             if os.name == "nt" else {"start_new_session": True})
+    group = process_group()
     with subprocess.Popen(task.command, cwd=root, env=env, stdin=subprocess.DEVNULL,
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0, **group) as process:
         def output():
@@ -202,7 +216,7 @@ def run(root, env, tasks, jobs=0, *, execute=None):
     for row in rows.values():
         output.state(row)
 
-    with _interrupt() as stop, ThreadPoolExecutor(max_workers=limit) as pool:
+    with interrupt() as stop, ThreadPoolExecutor(max_workers=limit) as pool:
         notified = False
         while True:
             if stop_requested(env):

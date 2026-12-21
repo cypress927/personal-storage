@@ -104,12 +104,11 @@ function renderState(next) {
   files.hidden = !state.files.length;
   files.replaceChildren(new Option("从仓库选择 ZIP", ""), ...state.files.map(path => new Option(path, path)));
   $("#build-info").textContent = ready() ? "使用当前环境构建，完成后在 dist 目录中启动程序。" : "请先获取环境。";
-  $("#full-info").textContent = !ready() ? "请先获取环境。" :
-    "重新编译并运行全部测试，保留 dist 中的程序。" +
-    (imported ? "导入的环境包可以复测，不能再次导出。"
-      : state.canExport ? "重新测试将使原来的通过记录失效。" : "通过后可导出本机环境。");
+  const auditTool = windows ? "Windows 需独立的 x64 Python 和 MSBuild Tracker。" :
+    state.platform.includes("darwin") ? "macOS 需系统自带的 sandbox-exec。" : "Linux 需安装 strace。";
+  $("#audit-info").textContent = "读取审计会核对编译和测试实际使用的依赖来源。" + auditTool;
   $("#partial-info").textContent = state.kind === "invalid" ? "请先重新获取环境。" :
-    (ready() ? "使用当前环境。" : "尚未获取环境，局部测试使用本机工具。") + "局部测试不能代替导出前的全面测试。";
+    (ready() ? "使用当前环境。" : "尚未获取环境，局部测试使用本机工具。") + "局部测试不执行读取审计，不能代替导出前的全面测试。";
   $("#latest").hidden = !state.report;
   $("#report").textContent = state.report;
   $("#workspace").hidden = false;

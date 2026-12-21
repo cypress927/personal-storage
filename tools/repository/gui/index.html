@@ -116,6 +116,7 @@
         <div class="panel">
           <h2><svg class="icon" aria-hidden="true"><use href="#shield"/></svg>验证当前环境和项目</h2>
           <p id="full-info"></p>
+          <p id="audit-info" class="note"></p>
           <div class="actions">
             <label id="parallelism" class="line">模块并发
               <select id="test-jobs">
@@ -125,9 +126,9 @@
                 <option>6</option><option>7</option><option>8</option>
               </select>
             </label>
-            <button data-action="full" class="primary"><svg class="icon" aria-hidden="true"><use href="#play"/></svg>运行全面测试</button>
+            <button data-action="full" class="primary" aria-describedby="full-info audit-info"><svg class="icon" aria-hidden="true"><use href="#play"/></svg>运行全面测试</button>
           </div>
-          <details id="latest" hidden><summary>查看最近的命令报告</summary><p class="note" id="report"></p></details>
+          <details id="latest" hidden><summary>历史命令报告（最近一次）</summary><p class="note" id="report"></p></details>
         </div>
         <details class="panel" id="partial">
           <summary>局部测试</summary>
@@ -250,7 +251,7 @@
             </div>
           </div>
           <progress id="test-meter" aria-label="测试模块完成进度"></progress>
-          <p id="test-hint" class="note"></p>
+          <p id="test-hint" class="note" role="status"></p>
           <div id="test-results"></div>
           <template id="test-row">
             <details>

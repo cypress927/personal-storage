@@ -504,7 +504,7 @@ def run_action(args):
             args.modules = suites.select(args.only)
             print("局部重试 · " + "、".join(args.only) + " · 不会签发导出资格", flush=True)
         if getattr(args, "full", False):
-            return delivery.full_test(ROOT, args, compile_action)
+            return delivery.full_test(ROOT, args)
         if args.action == "doctor":
             return reports.operation(ROOT, args, doctor)
         if args.action == "clean":
@@ -553,6 +553,7 @@ def compile_action(args):
     try:
         if suite:
             with tempfile.TemporaryDirectory(dir=WORK / "tmp", prefix="suite-") as temp:
+                versions["suite_session"] = Path(temp).name
                 with environment.browser_session(ROOT, profile, env, versions) as session:
                     result = verify(args, session, Path(temp))
             if not result and runner.stop_requested(env):

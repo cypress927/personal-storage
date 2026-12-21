@@ -321,6 +321,8 @@ python3 repo.py test --full --jobs 4
 python3 repo.py pack export release-kit
 ```
 
+全面测试自动执行[依赖读取审计](docs/构建.md#全面测试中的读取审计)。Windows 需要 x64 MSBuild Tracker，macOS 使用 sandbox-exec，Linux 需要 strace。普通构建和局部测试无需这些工具。
+
 独立模块可并发测试，省略 `--jobs` 由工具安排。只有与全面测试通过时一致的本机环境和源码可以导出。每次重新获取本机环境后都要重新全面测试才能导出。导出的 `resources/exports/release-kit.zip` 只含环境资源及验证记录，源码单独保管。导入的环境可复测，不能再次导出，请自行保管原 ZIP。转交前请核对平台工具的许可。
 
 **构建项目 → 清理中间文件** 或 `python3 repo.py clean` 只清理 `.work/target/` 和 `.work/cache/clang/`，保留 `dist/`、环境和下载的依赖。`build` 和 `verify` 通过预检后会清理 `.work/target/` 并移除 `dist/` 内当前平台的旧程序，后续失败时需重新构建。升级前请先备份并安全停机。

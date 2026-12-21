@@ -356,6 +356,8 @@ python3 repo.py test --full --jobs 4
 python3 repo.py pack export release-kit
 ```
 
+The full suite [checks dependency origins](docs/构建.md#全面测试中的读取审计) during the actual build and tests. It requires x64 MSBuild Tracker on Windows, sandbox-exec on macOS or strace on Linux. Regular builds and partial tests can run without these tools.
+
 Independent tests run in parallel. Omit `--jobs` for automatic scheduling. Export requires the same local environment and source that passed the full suite. Each successful refresh requires a new full test before export. Keep the source separately from `resources/exports/release-kit.zip`, which contains the environment and its validation record. Imported environments can be retested but cannot be re-exported. Keep the original ZIP and check platform license terms before transferring tools.
 
 **Build project → Clean intermediate files** (构建项目 → 清理中间文件) or `python3 repo.py clean` removes only `.work/target/` and `.work/cache/clang/`. It preserves `dist/`, the environment and downloaded dependencies. Once preflight checks pass, `build` and `verify` clear `.work/target/` and remove the previous executable for this platform from `dist/`. If compilation or verification fails after that, fix the issue and rebuild. Back up and stop the server before upgrading.

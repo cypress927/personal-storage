@@ -3,6 +3,7 @@ import hashlib
 import os
 from contextlib import redirect_stdout
 import io
+import json
 from pathlib import Path
 import shutil
 import subprocess
@@ -13,7 +14,7 @@ from unittest.mock import patch
 import zipfile
 
 import repo
-from tools.repository import delivery, packages, profiles, reports, prepare
+from tools.repository import audit, delivery, packages, profiles, reports, prepare
 from tools.repository.paths import lock_info
 
 
@@ -56,20 +57,81 @@ class WorkflowTests(unittest.TestCase):
             delivery.prepare_environment(self.root, {}, True, None)
         return profiles.active(self.root)
 
-    def full(self, code=0, change=None):
+    def full(self, code=0, change=None, proof=None, replay=False):
         def compile_action(args):
             profile = profiles.read(self.root)
-            self.assertEqual((args.ui, args.real, args.offline), (True, "all", True))
+            self.assertEqual((args.ui, args.real, args.offline, args.jobs), (True, "all", True, 3))
             packages.deploy_many(self.root, profile["name"], profiles.available_components())
             if change:
                 change()
             args.module_results = [dict(id=m.id, status="passed") for m in repo.suites.preset(True, "all", True)]
-            reports.record(self.root, args, {}, profile, {"target": profiles.target()}, code)
+            versions = dict(target=profiles.target(), browser_session="browser-" + "a"*16,
+                            bindings=["private"], suite_session="suite-abc")
+            reports.record(self.root, args, {}, profile, versions, code)
             return code
 
-        args = repo.parse(["test", "--full"])
-        with patch.object(reports, "host_info", return_value={"target": profiles.target()}):
-            return delivery.full_test(self.root, args, compile_action)
+        def observe(root, scratch, command, summary):
+            self.assertEqual(Path(command[-1]), scratch)
+            with patch.object(sys, "argv", ["-c", command[-1]]), patch.dict(os.environ):
+                result = audit.worker()
+            if replay:
+                path = scratch / "result.json"
+                old = json.loads(path.read_text(encoding="utf-8"))
+                old["audit"]["id"] = "0" * 32
+                path.write_text(json.dumps(old), encoding="utf-8")
+            summary.update(status="passed", controls=1, covered=sorted(backend.required()), missing=[])
+            summary.update(proof or {})
+            return result
+
+        args = repo.parse(["test", "--full", "--jobs", "3"])
+        _, backend = audit.backend()
+        with patch.object(reports, "host_info", return_value={"target": profiles.target()}), \
+                patch.object(repo, "ROOT", self.root), patch.object(repo, "WORK", self.root / ".work"), \
+                patch.object(repo, "compile_action", side_effect=compile_action), \
+                patch.object(backend, "run", side_effect=observe):
+            return delivery.full_test(self.root, args)
+
+    def test_full_rejects_failed_or_incomplete_audit_even_if_all_modules_passed(self):
+        self.prepare()
+        self.assertEqual(self.full(), 0)
+        for proof in (dict(status="not_run"), dict(status="failed"), dict(controls=0), dict(covered=[]),
+                      dict(missing=["未观察到"]), dict(method="unrelated")):
+            with self.subTest(proof=proof), self.assertRaisesRegex(ValueError, "读取审计"):
+                self.full(proof=proof)
+            result = reports.latest(self.root, profiles.FULL)
+            self.assertNotEqual(result["status"], 0)
+            self.assertNotEqual(result["audit"]["status"], "passed")
+            self.assertTrue(all(row["status"] == "passed" for row in result["modules"]))
+            self.assertFalse(delivery.status(self.root)["canExport"])
+            self.assertFalse(set(result) & {"bindings", "suite_session", "browser_session"})
+            self.assertFalse(list((self.root / ".work/tmp").iterdir()))
+        with self.assertRaisesRegex(ValueError, "本次全面测试"):
+            self.full(replay=True)
+        self.assertFalse(delivery.status(self.root)["canExport"])
+
+    def test_audit_start_failure_revokes_old_pass_and_keeps_diagnostic(self):
+        self.prepare()
+        self.full()
+        _, observer = audit.backend()
+        with patch.object(observer, "run", side_effect=ValueError("缺少工具")), self.assertRaisesRegex(ValueError, "缺少工具"):
+            delivery.full_test(self.root, repo.parse(["test", "--full"]))
+        self.assertEqual(reports.latest(self.root)["audit"]["status"], "failed")
+        self.assertFalse(delivery.status(self.root)["canExport"])
+        self.assertFalse(list((self.root / ".work/tmp").iterdir()))
+        self.assertEqual(self.full(130), 130)
+        self.assertEqual(reports.latest(self.root)["status"], 130)
+        self.assertFalse(delivery.status(self.root)["canExport"])
+        self.assertEqual(self.full(), 0)
+
+    def test_export_checks_current_audit_again(self):
+        key = self.prepare()
+        self.full()
+        record = profiles.current(self.root)["qualification"]
+        self.assertEqual(record.pop("audit")["status"], "passed")
+        profiles.qualify(self.root, key, record)
+        self.assertFalse(delivery.status(self.root)["canExport"])
+        with self.assertRaisesRegex(ValueError, "读取审计"):
+            delivery.export(self.root, "legacy")
 
     def test_no_partial_export_or_mixing_or_local_qualification_from_import(self):
         key = self.prepare()
@@ -95,6 +157,8 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(set(archive.namelist()) - set(source.namelist()), {"validation.json"})
             for name in source.namelist():
                 self.assertEqual(source.read(name), archive.read(name))
+            proof = json.loads(archive.read("validation.json"))["audit"]
+            self.assertEqual(proof["status"], "passed")
             self.assertNotIn(str(self.root), archive.read("validation.json").decode())
         self.cli("pack", "import", str(dest), "--sha256", "0" * 64, success=False)
         self.assertEqual(profiles.active(self.root), key)
@@ -174,9 +238,8 @@ class WorkflowTests(unittest.TestCase):
         source.unlink()
         self.assertFalse(delivery.status(self.root)["canExport"])
         self.assertEqual(self.full(), 0)
-        with self.assertRaises(KeyboardInterrupt):
-            delivery.full_test(self.root, repo.parse(["test", "--full"]),
-                               lambda args: (_ for _ in ()).throw(KeyboardInterrupt()))
+        with self.assertRaises(KeyboardInterrupt), patch.object(audit, "execute", side_effect=KeyboardInterrupt):
+            delivery.full_test(self.root, repo.parse(["test", "--full"]))
         self.assertFalse(delivery.status(self.root)["canExport"])
 
     def test_stop_during_final_recheck_revokes_previous_pass(self):

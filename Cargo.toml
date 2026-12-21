@@ -3,6 +3,9 @@ name = "cloud-drive"
 version = "0.9.0"
 edition = "2021"
 
+# A source copy must not use another checkout's parent workspace.
+[workspace]
+
 [dependencies]
 axum = "0.8"
 tokio = { version = "1", features = ["full"] }

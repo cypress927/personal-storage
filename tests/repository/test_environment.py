@@ -29,6 +29,30 @@ class EnvironmentTests(unittest.TestCase):
         }, "demo")
         return packages.import_pack(self.root, archive)
 
+    def test_playwright_deploys_both_modules_in_one_private_node_modules(self):
+        for name in ("playwright", "playwright-core"):
+            (self.folder / name).mkdir()
+            (self.folder / name / "index.js").write_bytes(b"selected")
+        meta = {"components": {"playwright": {}}, "target": "any"}
+        key = packages.create(self.root, {"playwright": self.folder}, meta).stem
+        path = packages.deploy(self.root, key, "playwright")
+        self.assertEqual(path, packages.deployment(self.root, key) / "node_modules")
+        old = path.with_name("playwright")
+        path.rename(old)
+        self.assertEqual(packages.deploy(self.root, key, "playwright"), path)
+        self.assertFalse(old.exists())
+        packages.check_snapshot(self.root, key, require_deployed=True)
+        env = {"CLOUD_DRIVE_PLAYWRIGHT": str(path / "playwright")}
+        main, core = path / "playwright/index.js", path / "playwright-core/index.js"
+        environment.check_playwright(env, [main, core])
+        outside = self.root / ".work/node_modules/playwright-core/index.js"
+        for observed in ([main, outside], [main, core, outside]):
+            with self.assertRaisesRegex(ValueError, "playwright-core"):
+                environment.check_playwright(env, observed)
+        core.write_bytes(b"unexpected")
+        with self.assertRaisesRegex(ValueError, "playwright-core"):
+            packages.check_snapshot(self.root, key, require_deployed=True)
+
     def test_partial_package_cannot_be_activated(self):
         key = self.pack()
         with self.assertRaisesRegex(ValueError, "完整环境"):
