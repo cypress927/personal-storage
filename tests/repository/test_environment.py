@@ -20,15 +20,16 @@ class EnvironmentTests(unittest.TestCase):
         self.root = Path(temp.name)
         (self.root / ".work").mkdir()
 
-    def test_link_failure_explains_missing_sdk_and_cleans_probe(self):
-        with patch.object(environment, "executable", return_value="rustc"), \
-                patch("subprocess.run", return_value=subprocess.CompletedProcess([], 1, stderr=b"linker failure")):
-            with self.assertRaisesRegex(ValueError, "SDK.*linker failure"):
-                environment.link_probe(self.root, {"TMPDIR": str(self.root / ".work")})
-        self.assertFalse(list((self.root / ".work").iterdir()))
+    def test_doctor_only_asks_the_installed_tools_for_versions(self):
+        with patch.object(environment, "executable", side_effect=lambda env, name: name), \
+                patch.object(environment, "probe", return_value="1.0") as probe, \
+                patch.object(repo, "build_environment", return_value={}), patch("builtins.print"):
+            self.assertEqual(repo.doctor(repo.parse(["doctor"])), 0)
+        self.assertEqual([call.args[2:] for call in probe.call_args_list],
+                         [("rustc", "--version"), ("cargo", "--version")])
 
-    def test_preflight_failure_preserves_previous_release(self):
-        for filename in ("repo.py", "Cargo.lock", "Cargo.toml", "tools/v8.json"):
+    def test_missing_cargo_preserves_previous_release(self):
+        for filename in ("repo.py", "Cargo.lock", "Cargo.toml"):
             path = self.root / filename
             path.parent.mkdir(exist_ok=True)
             shutil.copyfile(repo.ROOT / filename, path)

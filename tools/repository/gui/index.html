@@ -146,8 +146,8 @@
             </g>
           </svg>
           <h2>构建发布版</h2>
-          <p>使用本机 Rust 工具链，自动下载缺少的编译依赖。完成后可从 dist 目录启动网盘。</p>
-          <p class="note">构建前会清理旧编译产物和 dist 中的程序，保留数据、模型和助手。</p>
+          <p>先清理中间文件和 Clang 缓存，再运行 <code>cargo build --release</code>。</p>
+          <p class="note">构建成功后才替换 dist 中的程序。网盘数据、模型和助手都会保留。</p>
           <div class="actions">
             <button class="primary" data-action="build"><svg class="icon" aria-hidden="true"><use href="#play"/></svg>开始构建</button>
             <button data-action="clean"><svg class="icon" aria-hidden="true"><use href="#bin"/></svg>清理中间文件</button>
@@ -182,10 +182,10 @@
         </div>
         <details class="panel">
           <summary>构建依赖</summary>
-          <p>请先安装 Rust 和系统编译工具，详见 docs/构建.md。可以离线检查本机工具与依赖，或提前下载 Cargo 依赖和 V8。</p>
+          <p>请先安装 Rust 和系统编译工具，详见 docs/构建.md。构建前可按需检查本机 Rust 和 Cargo 的版本，或运行 <code>cargo fetch</code> 提前下载依赖。</p>
           <div class="actions">
-            <button data-action="doctor">检查依赖</button>
-            <button data-action="fetch">下载依赖</button>
+            <button data-action="doctor">检查工具版本</button>
+            <button data-action="fetch">下载 Cargo 依赖</button>
           </div>
         </details>
       </section>
@@ -236,7 +236,7 @@
 
 <dialog aria-labelledby="question" aria-describedby="effect">
   <h2 id="question">清理项目中间文件？</h2>
-  <p id="effect">将删除 .work/target/ 和 .work/cache/clang/ 下的编译产物与缓存。保留 dist 中的程序、网盘数据、模型、助手和已下载的依赖。</p>
+  <p id="effect">将删除 .work/target/ 和 .work/cache/clang/ 下的编译产物与缓存。保留 dist 中的程序、网盘数据、模型和助手。</p>
   <div class="actions">
     <button id="cancel" autofocus>取消</button>
     <button class="danger" id="confirm">清理中间文件</button>

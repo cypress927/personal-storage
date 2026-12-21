@@ -4,12 +4,12 @@
 const $ = (selector, root = document) => root.querySelector(selector);
 const all = (selector, root = document) => root.querySelectorAll(selector);
 const labels = {
-  doctor: "检查依赖", fetch: "下载依赖", models: "安装媒体模型",
+  doctor: "检查工具版本", fetch: "下载 Cargo 依赖", models: "安装媒体模型",
   full: "全面测试", test: "局部测试", build: "构建项目", clean: "清理中间文件",
   exit: "退出", refresh: "刷新", stop: "停止测试"
 };
 const components = {
-  rust: "Rust", cargo: "Cargo 依赖", v8: "V8", node: "Node.js", playwright: "Playwright",
+  rust: "Rust", cargo: "Cargo", node: "Node.js", playwright: "Playwright",
   browser: "Chromium", faces: "人脸模型", clip: "图文模型", ffmpeg: "FFmpeg",
   speech: "语音工具与模型", rclone: "备份助手", fixtures: "真实样本"
 };

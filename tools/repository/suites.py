@@ -44,7 +44,7 @@ def api(key, label, group, description, script, *args, resources=(), assets=(), 
 MODULES = (
     Module("docs", "文档检查", ENGINEERING, "版本号与离线文档一致性",
            (*PY, "-c", "import repo; repo.docs(True)")),
-    Module("repo", "仓库工具", ENGINEERING, "本机依赖、构建、调度和仓库 GUI 接口",
+    Module("repo", "仓库工具", ENGINEERING, "本机构建、调度和仓库 GUI 接口",
            (*PY, "tests/repo_check.py"), timeout=1200),
     Module("fmt", "代码格式", ENGINEERING, "检查 Rust 格式，不改源码",
            ("cargo", "fmt", "--check"), resources=("cargo",)),
@@ -150,9 +150,7 @@ def preset(ui, real, full):
 def parts(modules):
     selected = []
     if any("cargo" in m.resources for m in modules):
-        selected.append("rust")
-        if any("cargo" in m.resources and m.id != "fmt" for m in modules):
-            selected.extend(("cargo", "v8"))
+        selected.extend(("rust", "cargo"))
     if any("browser" in m.resources for m in modules):
         selected.extend(("node", "playwright", "browser"))
     return (*selected, *materials(modules))
@@ -189,6 +187,10 @@ def tasks(modules, env, base, offline, problems=None):
             cmd[2:2] = ["--release", "--locked"] + (["--offline"] if offline else [])
         issue = (problems or {}).get(m.id, "")
         if not issue and cmd[0] in ("cargo", "node"):
-            cmd[0] = environment.executable(env, cmd[0])
+            try:
+                cmd[0] = environment.executable(env, cmd[0])
+            except FileNotFoundError as exc:
+                # Windows resolves the program before the scheduler starts the task.
+                issue = str(exc)
         result.append(runner.Task(m.id, m.label, cmd, m.requires, m.resources, m.timeout, issue))
     return result

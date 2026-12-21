@@ -14,16 +14,18 @@ A single Rust executable includes SQLite, the web interface and offline OCR for 
 
 ## Quick start
 
-If you already have the executable, skip to [Running the server](#running-the-server). Building from source requires Python 3.9+, a recent stable Rust toolchain with Cargo and the native development tools listed below.
+If you already have the executable, skip to [Running the server](#running-the-server). Building from source requires a recent stable Rust toolchain with Cargo and the native development tools listed below.
 
 ```sh
 git clone https://github.com/cypress927/personal-storage.git
 cd personal-storage
 ```
 
-Run `python3 repo.py` or `py -3 repo.py` on Windows to open the local repository manager. Closing the tab leaves the current task running. Use the full address printed in the terminal to return. Choose **Exit** (退出) when the task finishes to shut down the manager.
+Run `cargo build --release` from the repository root. The default output directory is `target/release/`. Copy `cloud-drive` (`cloud-drive.exe` on Windows) to a dedicated directory before starting it so that cleaning the build directory won’t erase your data. Cargo and the V8 crate’s build script may download files during the first build.
 
-Choose **Build project → Start build** (构建项目 → 开始构建) or run the build command below. The first build may download dependencies pinned by `Cargo.lock` and a verified V8 static library. Stop any server using the executable in `dist/` first. After preflight checks pass, the build removes previous compiler output and the old executable before compiling the new one. You can build without running the test suite.
+To put the executable in `dist/`, use the repository commands below with Python 3.9+. You can also run `python3 repo.py` or `py -3 repo.py` on Windows and choose **Build project → Start build** (构建项目 → 开始构建). Closing the tab leaves the current task running. Use the full address printed in the terminal to return. Choose **Exit** (退出) when the task finishes to shut down the manager.
+
+Stop any server using the executable in `dist/` first. The manager runs its `clean` step before every build, calls your local `cargo build --release` and replaces the previous executable only after a successful build. You can skip fetching dependencies and running tests beforehand.
 
 | Platform | Native toolchain | Build | Run |
 | --- | --- | --- | --- |
@@ -355,7 +357,7 @@ The Rust server uses Axum and Tokio. It limits concurrency for blocking work and
 
 Independent tests run in parallel. Omit `--jobs` for automatic scheduling. For routine checks, run `python3 repo.py test --all`. The full suite also requires a browser and real test data. The first run may download models, helpers and sample images, and compile the speech tool. See the [build guide](docs/构建.md#测试需要哪些额外工具) for prerequisites.
 
-**Build project → Clean intermediate files** (构建项目 → 清理中间文件) or `python3 repo.py clean` removes only `.work/target/` and `.work/cache/clang/`. It preserves `dist/` and downloaded dependencies. Once preflight checks pass, `build` and `verify` clear `.work/target/` and remove the previous executable for this platform from `dist/`. If compilation or verification fails after that, fix the issue and rebuild. Back up and stop the server before upgrading.
+**Build project → Clean intermediate files** (构建项目 → 清理中间文件) or `python3 repo.py clean` removes only `.work/target/` and `.work/cache/clang/`. It preserves `dist/` and your local Cargo cache. Both `build` and `verify` keep the current executable in `dist/` until the build or verification succeeds. Back up and stop the server before upgrading.
 
 Run `python3 repo.py docs` after editing the design document or illustrations. The [developer guide](AGENTS.md) maps common scenarios to code and regression tests.
 
@@ -369,7 +371,7 @@ Run `python3 repo.py docs` after editing the design document or illustrations. T
 | Run the full suite | `python3 repo.py test --full` | Rebuilds test artifacts, runs browser and real resource tests and preserves `dist/`. |
 | Clean build, verify and publish the executable | `python3 repo.py verify --ui` | Checks docs before cleaning and publishes only after all checks pass. Omit `--ui` to skip browser tests |
 
-Use `--offline` with cached dependencies. Browser tests need Node.js, Playwright and Chromium. Tests run in temporary instances under `.work/`. To rerun one suite on macOS or Linux after a release build, use a command such as `PROFILE=release ./dev python3 -B tests/jobs.py` or `PROFILE=release ./dev node tests/ui.cjs`.
+The `--offline` flag restricts Cargo’s network access. Dependency build scripts may still download files. Browser tests need Node.js, Playwright and Chromium. Tests run in temporary instances under `.work/`. To rerun one suite on macOS or Linux, run `python3 repo.py test --only build` first, then use a command such as `PROFILE=release ./dev python3 -B tests/jobs.py` or `PROFILE=release ./dev node tests/ui.cjs`.
 
 Standard verification runs without optional media models. The [model guide](docs/照片分析模型.md#来源与复测) explains separate tests for real downloads and inference.
 

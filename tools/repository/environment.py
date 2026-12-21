@@ -1,46 +1,11 @@
-"""Preflight local tools and dependencies before clearing any build output."""
+"""Optional local tool checks and browser test setup."""
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
-import tempfile
 
 from .paths import load, program_path
-
-MSVC_FLAGS = "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS"
-STATIC_CRT = "-Ctarget-feature=+crt-static"
-
-
-def offline_mode(env, offline):
-    env.update(RUSTUP_AUTO_INSTALL="0", RUSTUP_NO_UPDATE_CHECK="1",
-               npm_config_update_notifier="false", npm_config_audit="false",
-               PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD="1")
-    if offline:
-        env.update(CARGO_NET_OFFLINE="true", npm_config_offline="true", GIT_TERMINAL_PROMPT="0")
-    else:
-        env.pop("CARGO_NET_OFFLINE", None)
-
-
-def bind_build(env, *, toolchain=None):
-    """Discover the user's tools only when this operation needs system Rust."""
-    rustup = Path(env.get("RUSTUP_HOME") or Path.home() / ".rustup")
-    # The child's CARGO_HOME already points to the repository cache.
-    cargo_bin = Path(os.environ.get("CARGO_HOME") or Path.home() / ".cargo") / "bin"
-    search = [env.get("PATH", ""), str(cargo_bin)]
-    if toolchain:
-        # A +toolchain argument needs the proxy and matching rustc for V8.
-        env["RUSTUP_TOOLCHAIN"] = toolchain
-        search.reverse()
-    else:
-        stable = list((rustup / "toolchains").glob("stable-*/bin"))
-        if len(stable) == 1:
-            search.insert(0, str(stable[0]))
-    env.update(PATH=os.pathsep.join(search), RUSTUP_HOME=str(rustup))
-
-    # The Windows V8 library expects LIBCMT. Use the static CRT for Rust and cc-rs too.
-    if os.name == "nt":
-        env.setdefault(MSVC_FLAGS, STATIC_CRT)
 
 
 def executable(env, name):
@@ -60,41 +25,28 @@ def probe(root, env, *cmd):
     return ""
 
 
-def required_tools(root, env, suite, ui, *, rust=True, selected=None, problems=None):
-    checks = [("rustc", "-vV"), ("cargo", "-V")] if rust else []
-    if suite and (selected is None or "fmt" in selected):
-        checks.extend([("rustfmt", "-V"), ("cargo-fmt", "--version")])
-    if suite and (selected is None or "clippy" in selected):
-        checks.append(("cargo-clippy", "-V"))
-    versions = {}
-    for name, flag in checks:
+def version(root, env, name):
+    output = probe(root, env, executable(env, name), "--version")
+    if not output:
+        raise ValueError(f"无法运行 {name}，请检查安装和 PATH")
+    return output.splitlines()[0]
+
+
+def check_browser(root, env):
+    node_version = version(root, env, "node")
+    return {"node": node_version, **browser_tools(root, env, executable(env, "node"), node_version)}
+
+
+def browser_issues(root, env, modules, *, strict):
+    browser = [m.id for m in modules if "browser" in m.resources]
+    if browser:
         try:
-            output = probe(root, env, executable(env, name), flag)
-        except FileNotFoundError:
-            # On Windows the lookup happens before probe starts the process.
-            if problems is None:
+            check_browser(root, env)
+        except (OSError, ValueError) as exc:
+            if strict:
                 raise
-            output = ""
-        if not output:
-            message = f"{name} 无法运行，请用 doctor 检查环境并补齐 Rust 工具组"
-            if problems is not None and name in ("rustfmt", "cargo-fmt", "cargo-clippy"):
-                problems.setdefault("clippy" if name == "cargo-clippy" else "fmt", message)
-                continue
-            raise ValueError(message)
-        versions[name] = output.splitlines()[0]
-        if name == "rustc":
-            match = re.search(r"^host: ([A-Za-z0-9_-]+)$", output, re.M)
-            if not match:
-                raise ValueError("无法识别 rustc -vV 的主机目标")
-            versions["target"] = match[1]
-            versions["rustc"] = output
-    if ui:
-        node = executable(env, "node")
-        versions["node"] = probe(root, env, node, "--version")
-        if not versions["node"]:
-            raise ValueError("界面测试需要 Node.js，请先安装并加入 PATH")
-        versions.update(browser_tools(root, env, node, versions["node"]))
-    return versions
+            return dict.fromkeys(browser, str(exc))
+    return {}
 
 
 def browser_tools(root, env, node, node_version):
@@ -136,9 +88,9 @@ def browser_tools(root, env, node, node_version):
     elif os.name == "nt":
         cache = Path(env["LOCALAPPDATA"]) / "ms-playwright"
     elif sys.platform == "darwin":
-        cache = Path(env["HOME"]) / "Library/Caches/ms-playwright"
+        cache = Path.home() / "Library/Caches/ms-playwright"
     else:
-        cache = Path(env["XDG_CACHE_HOME"]) / "ms-playwright"
+        cache = Path(env.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "ms-playwright"
     folder = cache / f"chromium_headless_shell-{revision}"
     binaries = {"headless_shell", "headless_shell.exe", "chrome-headless-shell", "chrome-headless-shell.exe"}
     if not any(p.name in binaries and p.is_file() for p in folder.rglob("*")):
@@ -146,73 +98,3 @@ def browser_tools(root, env, node, node_version):
     # The GUI fixture changes HOME to isolate its own instance.
     env["PLAYWRIGHT_BROWSERS_PATH"] = str(cache)
     return {"playwright": version, "chromium": revision}
-
-
-def link_probe(root, env):
-    """Check that rustc can find its standard library and the native linker."""
-    with tempfile.TemporaryDirectory(dir=env["TMPDIR"], prefix="link-") as scratch:
-        output = Path(scratch) / ("probe.exe" if os.name == "nt" else "probe")
-        flags = []
-        if os.name == "nt":
-            linker = env.get("CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER")
-            if linker:
-                flags.extend(["-C", "linker=" + linker])
-            if env.get(MSVC_FLAGS) == STATIC_CRT and not (env.get("RUSTFLAGS") or env.get("CARGO_ENCODED_RUSTFLAGS")):
-                flags.append(STATIC_CRT)
-        check = subprocess.run([executable(env, "rustc"), *flags, "--crate-name", "probe", "-", "-o", str(output)],
-                               cwd=root, env=env, input=b"fn main() {}", capture_output=True)
-        if check.returncode:
-            detail = check.stderr.decode("utf-8", "replace").strip()
-            raise ValueError(f"无法链接最小程序，请检查系统开发工具和 SDK。{detail}")
-
-
-def dependencies(root, args, env, versions):
-    if args.action in ("build", "verify", "doctor") or getattr(args, "full", False):
-        link_probe(root, env)
-    cargo = executable(env, "cargo")
-    cmd = [cargo, "fetch", "--locked", "--target", versions["target"]]
-    local = args.offline or env.get("CARGO_NET_OFFLINE") == "true"
-    if local:
-        result = subprocess.run([*cmd, "--offline"], cwd=root, env=env, stderr=subprocess.PIPE)
-        if not result.returncode:
-            return
-        message = result.stderr.decode("utf-8", "replace").replace("\r\n", "\n").strip()
-        raise ValueError(f"离线依赖预检失败，原产物保留。请联网执行 fetch 补齐依赖\n{message}")
-    if subprocess.run(cmd, cwd=root, env=env).returncode:
-        raise ValueError("Cargo 依赖预检失败，原产物保留，请检查 Cargo.lock 和资源来源")
-
-
-def preflight(root, args, env, prepare_runtime, *, suite=False):
-    """A missing local tool blocks only the modules that need it in an incremental run."""
-    offline_mode(env, args.offline)
-    if not suite or args.action != "test" or args.full:
-        bind_build(env)
-        versions = required_tools(root, env, suite, getattr(args, "ui", False))
-        prepare_runtime(env, args.offline)
-        if args.action in ("build", "verify", "doctor") or getattr(args, "full", False):
-            dependencies(root, args, env, versions)
-        return versions
-
-    args.problems = {}
-    versions = {}
-    cargo = {m.id for m in args.modules if "cargo" in m.resources}
-    if cargo:
-        try:
-            bind_build(env)
-            versions.update(required_tools(root, env, True, False, selected=cargo, problems=args.problems))
-        except (OSError, ValueError) as exc:
-            args.problems.update(dict.fromkeys(cargo, str(exc)))
-        else:
-            # Formatting reads Rust sources without linking V8.
-            if cargo - {"fmt"}:
-                try:
-                    prepare_runtime(env, args.offline)
-                except (OSError, ValueError) as exc:
-                    args.problems.update(dict.fromkeys(cargo - {"fmt"}, str(exc)))
-    browser = {m.id for m in args.modules if "browser" in m.resources}
-    if browser:
-        try:
-            versions.update(required_tools(root, env, False, True, rust=False))
-        except (OSError, ValueError) as exc:
-            args.problems.update(dict.fromkeys(browser, str(exc)))
-    return versions

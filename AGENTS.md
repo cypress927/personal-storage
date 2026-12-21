@@ -57,8 +57,8 @@
 - 比较同一意图的不同入口。单项与批量、手动与自动、文件与媒体视图应遵守相同的权限、修订和重试规则。以文件身份和版本核对操作，避免依赖列表位置或显示名称。
 - 传输、校验、保存分开。逻辑配额按引用计量，物理去重不改变配额。关闭索引保留结果，清除另行确认，整站备份包含已有索引。详见[后台任务与搜索定位](docs/后台任务与搜索定位.md)。
 - 先用能复现具体问题的最小测试，再按受影响的范围验证其他入口。涉及交互时检查窄屏、缩放、滚动、焦点和失败后的再次操作。
-- 使用[仓库工具](docs/构建.md)管理构建和验证。开发缓存、临时文件和测试实例放在仓库内的 `.work/`。不要用日常实例的 `data/` 做测试。排查单项时先用 `python3 repo.py test --list`，再用 `test --only` 加模块标识。按[模块测试与并行调度](docs/模块测试与并行调度.md)在[共享清单](tools/repository/suites.py)登记前置条件和互斥资源。日常回归用 `python3 repo.py test --all` 或 `test --ui`，两者复用编译产物，保留 `dist/`。发布用 `verify` 或 `verify --ui`，文档检查通过后会清理编译产物并重建 `dist/` 中的程序。
-- 图形界面与命令行共用本机工具链和测试清单。构建按需取得锁定依赖和 V8，清理中间文件保留已有程序、模型、助手和数据。浏览器和真实资源测试的额外前提见[构建说明](docs/构建.md)。
+- 使用[仓库工具](docs/构建.md)管理构建和验证。项目中间文件、临时文件和测试实例放在仓库内的 `.work/`。不要用日常实例的 `data/` 做测试。排查单项时先用 `python3 repo.py test --list`，再用 `test --only` 加模块标识。按[模块测试与并行调度](docs/模块测试与并行调度.md)在[共享清单](tools/repository/suites.py)登记前置条件和互斥资源。日常回归用 `python3 repo.py test --all` 或 `test --ui`，两者复用编译产物，保留 `dist/`。发布用 `verify` 或 `verify --ui`，文档检查通过后会清理中间文件并重新编译，全部验证通过后才替换 `dist/` 中的程序。
+- 图形界面与命令行共用本机 Cargo 配置、缓存和测试清单。`python3 repo.py build` 每次先执行 `clean`，再运行 `cargo build --release`。清理或构建失败都保留已有程序、模型、助手和数据。浏览器和真实资源测试的额外前提见[构建说明](docs/构建.md)。
 
 ## 媒体空间改造交接
 
@@ -83,6 +83,6 @@
 | 同内容能否跨空间共享分析和命中时间 | [内容归属](src/photos.sql)、[视频提取](src/video.rs)、[语义匹配](src/photos/semantic.rs)、[搜索](web/search.js) | [引用、账号与恢复](tests/media_sources.py)、[视频](tests/video.py)、[媒体界面](tests/media_ui.cjs) |
 | 哪些数据库可打开或恢复 | [唯一建库与结构检查入口](src/database.rs)、[整站快照](src/backup.rs) | [不完整目录、异构库和恢复演练](tests/ops.py) |
 | 外部备份的归属、调度、取回与轮换 | [单向规则](docs/单向备份设计.md)、[任务与存储](src/remote/mod.rs)、[调度](src/remote/worker.rs)、[界面](web/remote.js) | [文件](tests/remote_files.py)、[空机恢复](tests/remote_site.py)、[交互](tests/remote_ui.cjs)、[存储适配](src/remote/storage/tests.rs) |
-| 构建或清理会影响哪些目录 | [仓库脚本](repo.py)、[组件来源与预检](tools/repository/environment.py) | [隔离目录中的清理、版本检查和发布测试](tests/repo_check.py) |
+| 构建或清理会影响哪些目录 | [仓库脚本](repo.py)、[文件路径保护](tools/repository/paths.py) | [隔离目录中的清理、版本检查和发布测试](tests/repo_check.py) |
 | 如何检查测试模块与并行调度 | [模块清单](tools/repository/suites.py)、[任务调度](tools/repository/runner.py)、[测试材料](tools/repository/real.py) | [仓库工具回归](tests/repository/)，运行 `python3 -B tests/repo_check.py`，需允许本机回环 |
 | 仓库管理界面与命令行如何共用操作 | [本机界面](tools/repository/gui/index.html)、[服务与命令白名单](tools/repository/gui_server.py)、[命令参数](repo.py) | [请求防重、刷新、退出与文件边界](tests/repository/test_gui_server.py) |

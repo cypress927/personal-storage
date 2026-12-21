@@ -143,7 +143,7 @@ function setupTests() {
     if (running() && items.some(unfinished)) {
       return "展开模块查看日志。停止后不再启动新模块，已启动的模块会运行至结束。";
     }
-    if (running()) return items.length ? "模块已结束，正在汇总结果。" : "正在检查依赖与测试材料。";
+    if (running()) return items.length ? "模块已结束，正在汇总结果。" : "正在准备测试模块和所需材料。";
     if (job.status === "stopped") return "测试已停止，可重新运行测试。";
     if (errors) return "局部重试只运行失败、受阻的模块及其前置步骤。";
     if (job.status === "failed") return items.length ? "测试未通过，请查看总日志。" : "未能启动测试模块，请查看总日志。";

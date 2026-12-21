@@ -3,8 +3,6 @@
 
 import argparse
 from contextlib import contextmanager
-import hashlib
-import json
 import os
 from pathlib import Path
 import platform
@@ -14,11 +12,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from urllib.request import urlopen
 
 
 sys.dont_write_bytecode = True
-from tools.repository.paths import ensure, project_version, script_path, validate
+from tools.repository.paths import directory, ensure, project_version, script_path, validate
 from tools.repository import assets, environment, real, runner, suites, vcs
 
 ROOT = script_path(__file__).parent
@@ -75,80 +72,26 @@ def check_clean_target(folder=None):
     return True
 
 
-def clean(*, publishing=False):
-    """Check every affected path first. Only a new build retires the old program."""
-    executable = DIST / PROGRAM
-    published = publishing and validate(DIST, True) and validate(executable, False)
+def clean():
+    """Validate both trees before removing either. Never touch published files."""
     compiled = check_clean_target()
     cache = WORK / "cache"
     clang = cache / "clang"
-    cached = not publishing and validate(cache, True) and check_clean_target(clang)
-    if published:
-        executable.unlink()
+    cached = validate(cache, True) and check_clean_target(clang)
     if compiled:
         shutil.rmtree(TARGET)
     if cached:
         shutil.rmtree(clang)
-    if publishing:
-        print("已清理旧编译产物，保留运行数据、模型和依赖。", flush=True)
-    else:
-        print("已清理项目中间文件，保留 dist/、依赖、模型和运行数据。", flush=True)
+    print("已清理项目中间文件，保留 dist/、依赖、模型和运行数据。", flush=True)
 
 
 def build_environment():
-    home, cache, temp = WORK / "home", WORK / "cache", WORK / "tmp"
-    for path in (home, cache, temp, WORK / "cargo", cache / "clang"):
-        ensure(path)
-    env = os.environ.copy()
-    env.setdefault("PATH", "")
-    env.update(
-        HOME=str(home), CFFIXED_USER_HOME=str(home),
-        CARGO_HOME=str(WORK / "cargo"), CARGO_TARGET_DIR=str(TARGET),
-        CARGO_BUILD_BUILD_DIR=str(TARGET),
-        TMPDIR=str(temp), TMP=str(temp), TEMP=str(temp),
-        XDG_CACHE_HOME=str(cache), CLANG_MODULE_CACHE_PATH=str(cache / "clang"),
-        PYTHONDONTWRITEBYTECODE="1", PYTHONIOENCODING="utf-8", NODE_DISABLE_COMPILE_CACHE="1",
-        npm_config_cache=str(cache / "npm"),
-    )
-    for key in ("CARGO_BUILD_TARGET",
-                "RUSTY_V8_ARCHIVE", "RUSTY_V8_MIRROR", "RUSTY_V8_SRC_BINDING_PATH",
-                "V8_FROM_SOURCE", "V8_FORCE_DEBUG"):
-        env.pop(key, None)
-    env.update(RUSTUP_AUTO_INSTALL="0", RUSTUP_NO_UPDATE_CHECK="1", PIP_DISABLE_PIP_VERSION_CHECK="1",
-               XDG_CONFIG_HOME=str(home / ".config"), XDG_DATA_HOME=str(home / ".local/share"),
-               XDG_STATE_HOME=str(home / ".local/state"), GIT_CONFIG_NOSYSTEM="1")
-    if os.name == "nt":
-        env.update(USERPROFILE=str(home), LOCALAPPDATA=str(cache), APPDATA=str(home))
-    return env
-
-
-def host_target(env):
-    rust = subprocess.run([environment.executable(env, "rustc"), "-vV"], cwd=ROOT, env=env, text=True,
-                          stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    target = re.search(r"^host: ([A-Za-z0-9_-]+)$", rust.stdout, re.M)
-    if rust.returncode or not target:
-        raise ValueError("无法确定 Rust 主机平台，请检查稳定版 Rust 和 rustc -vV")
-    return target[1]
-
-
-def runtime_asset(target):
-    name = (f"rusty_v8_release_{target}.lib.gz" if "windows" in target
-            else f"librusty_v8_release_{target}.a.gz")
-    data = json.loads((ROOT / "tools/v8.json").read_text(encoding="utf-8"))
-    asset = data["assets"].get(name)
-    if not asset:
-        raise ValueError(f"当前版本没有适用于 {target} 的预编译 V8，请查看 docs/构建.md")
-    return data["version"], name, asset["size"], asset["sha256"]
-
-
-def verified_archive(path, size, digest):
-    if not validate(path, False) or path.stat().st_size != size:
-        return False
-    h = hashlib.sha256()
-    with path.open("rb") as file:
-        for block in iter(lambda: file.read(1024 * 1024), b""):
-            h.update(block)
-    return h.hexdigest() == digest
+    """Keep outputs and scratch files local, inherit the user's normal Cargo setup."""
+    temp = str(directory(WORK, "tmp", create=True))
+    clang = directory(WORK, "cache", "clang")
+    return dict(os.environ, CARGO_TARGET_DIR=str(TARGET), CARGO_BUILD_BUILD_DIR=str(TARGET),
+                TMPDIR=temp, TMP=temp, TEMP=temp, CLANG_MODULE_CACHE_PATH=str(clang),
+                PYTHONDONTWRITEBYTECODE="1", PYTHONIOENCODING="utf-8", NODE_DISABLE_COMPILE_CACHE="1")
 
 
 def locked_version(package):
@@ -159,42 +102,6 @@ def locked_version(package):
     header = rf'^\[\[package\]\]\nname = "{re.escape(package)}"\nversion = "([^"]+)"$'
     match = re.search(header, lockfile.read_text(encoding="utf-8"), re.M)
     return match[1] if match else None
-
-
-def prepare_runtime(env, offline):
-    # cargo fetch only obtains the crate. The V8 build script separately downloads
-    # an archive into target, which clean deletes. Pin a verified copy outside target.
-    v8 = locked_version("v8")
-    if not v8:
-        return
-    version, name, size, digest = runtime_asset(host_target(env))
-    if version != v8:
-        raise ValueError("V8 版本与 Cargo.lock 不一致，请同步 tools/v8.json 的版本和校验值")
-    cache = WORK / "cargo/.rusty_v8"
-    ensure(cache)
-    dest = cache / f"v{version}-{name}"
-    if not verified_archive(dest, size, digest):
-        if offline:
-            raise ValueError(f"缺少或损坏的 V8 缓存 {dest}，联网后执行 {REPO} fetch")
-        url = f"https://github.com/denoland/rusty_v8/releases/download/v{version}/{name}"
-        print(f"正在获取 V8 {version} 静态库 · {name} · {size/1e6:.1f} MB", flush=True)
-        with tempfile.NamedTemporaryFile(dir=WORK / "tmp", delete=False) as out:
-            staging = Path(out.name)
-        try:
-            with urlopen(url, timeout=90) as response, staging.open("wb") as file:
-                if not response.geturl().startswith("https://"):
-                    raise ValueError("V8 下载需要 HTTPS")
-                for block in iter(lambda: response.read(1024 * 1024), b""):
-                    if file.tell() + len(block) > size:
-                        raise ValueError("V8 下载超过清单大小，请重试")
-                    file.write(block)
-            if not verified_archive(staging, size, digest):
-                raise ValueError("V8 长度或 SHA-256 校验失败，请重新获取依赖")
-            os.replace(staging, dest)
-        finally:
-            staging.unlink(missing_ok=True)
-    env["RUSTY_V8_ARCHIVE"] = str(dest)
-    print(f"V8 静态库校验通过 · {dest}", flush=True)
 
 
 def cargo_subcommand(command):
@@ -210,7 +117,7 @@ def cargo_subcommand(command):
 
 
 def development_cargo(command):
-    """Serialize Cargo with repo.py, including commands that don't need V8."""
+    """Forward the exact Cargo arguments while protecting local test and data directories."""
     with repository_lock():
         action = cargo_subcommand(command)
         if action == "clean":
@@ -221,16 +128,7 @@ def development_cargo(command):
             print("应用会在程序旁创建 data/。请勿将长期使用的数据留在 .work/target/ 中。", file=sys.stderr)
         if action != "clean":
             validate(TARGET, True)
-        toolchain = command[1][1:] if len(command) > 1 and command[1].startswith("+") else None
         env = build_environment()
-        environment.bind_build(env, toolchain=toolchain)
-        needs_v8 = action in ("build", "b", "clippy", "check", "c", "test", "t", "run", "r",
-                              "doc", "d", "bench", "rustc")
-        if needs_v8:
-            options = command[:command.index("--")] if "--" in command else command
-            offline = ("--offline" in options or "--frozen" in options
-                       or env.get("CARGO_NET_OFFLINE", "").lower() in ("true", "1"))
-            prepare_runtime(env, offline)
         return subprocess.run([environment.executable(env, command[0]), *command[1:]], cwd=ROOT, env=env).returncode
 
 
@@ -292,15 +190,15 @@ def docs(check):
 
 
 def verify(args, env, base):
-    """Exercise the release build in .work. Only verify cleans and publishes."""
+    """Run the chosen modules against the release build in .work."""
     publishing = args.action == "verify"
-    offline = args.offline or env.get("CARGO_NET_OFFLINE") == "true"
-    problems = real.stage(ROOT, env, args, base, args.modules, strict=publishing or args.full)
-    problems.update(getattr(args, "problems", {}))
-    tasks = suites.tasks(args.modules, env, base, offline, problems)
+    strict = publishing or args.full
+    problems = environment.browser_issues(ROOT, env, args.modules, strict=strict)
+    problems.update(real.stage(ROOT, env, args, base, args.modules, strict=strict))
+    tasks = suites.tasks(args.modules, env, base, args.offline, problems)
     if not runner.stop_requested(env):
         if publishing:
-            clean(publishing=True)
+            clean()
         elif getattr(args, "full", False) and check_clean_target():
             print("全面测试将重新编译，保留 dist/ 目录", flush=True)
             shutil.rmtree(TARGET)
@@ -338,16 +236,13 @@ def guide():
 def doctor(args):
     print(f"主机 {platform.system()} {platform.machine()} · Python {platform.python_version()}")
     env = build_environment()
-    args.offline = True
-    versions = environment.preflight(ROOT, args, env, prepare_runtime, suite=args.ui)
-    for name, value in versions.items():
-        print(f"  {name:<12} {value.splitlines()[0]}")
-    print("本机工具、链接与离线依赖预检通过")
+    for name in ("rustc", "cargo"):
+        print(f"  {name:<12} {environment.version(ROOT, env, name)}")
+    if args.ui:
+        for name, value in environment.check_browser(ROOT, env).items():
+            print(f"  {name:<12} {value}")
+    print("本机工具检查通过")
     return 0
-
-
-def offline_option(command):
-    command.add_argument("--offline", action="store_true", help="仅使用已下载的依赖与本地资源")
 
 
 def parse(argv):
@@ -355,16 +250,16 @@ def parse(argv):
         formatter_class=argparse.RawDescriptionHelpFormatter,
         description="""个人网盘仓库工具 · 无参数启动图形界面
 
-  检查依赖    doctor 检查本机工具和缓存，fetch 下载构建依赖
+  可选工具    doctor 查看本机 Rust 和 Cargo 版本，fetch 下载 Cargo 依赖
   测试项目    test --all 常规回归，--ui 增加浏览器，--full 再增加真实材料
-  构建项目    build 预检后清理并构建，clean 单独清理中间文件""")
+  构建项目    build 清理编译目录并运行 cargo build --release，clean 单独清理中间文件""")
     actions = parser.add_subparsers(title="命令参考", dest="action", required=True, metavar="操作")
     actions.add_parser("clean", help="清理项目中间文件，保留 dist/ 和运行数据")
     actions.add_parser("guide", help="查看启动、停机、清理和升级说明")
     vcs.add_parser(actions)
     gui = actions.add_parser("gui", help="打开本机仓库管理界面")
     gui.add_argument("--no-browser", action="store_true", help="仅打印本机访问地址")
-    check = actions.add_parser("doctor", help="检查本机构建工具与依赖，不联网")
+    check = actions.add_parser("doctor", help="查看本机 Rust 和 Cargo 版本")
     check.add_argument("--ui", action="store_true", help="同时检查浏览器测试所需组件")
     helper = actions.add_parser("helper", help="管理 WebDAV、SFTP、SMB 备份助手")
     helper.add_argument("--install", action="store_true", help="校验后安装，默认仅离线检查")
@@ -381,14 +276,17 @@ def parse(argv):
     model.add_argument("pack", choices=("faces", "clip", "all"), nargs="?", default="all")
     model.add_argument("--dist", action="store_true", help="选择 dist/models 而非根目录 models")
     for option in (model, helper, video):
-        offline_option(option)
+        option.add_argument("--offline", action="store_true", help="仅使用本地材料")
     document = actions.add_parser("docs", help="从设计文档和插图生成离线 HTML")
     document.add_argument("--check", action="store_true", help="只核对版本与文档，不更新文件")
     for name, title in (("build", "清理并构建"), ("test", "运行 Rust 测试，加 --all 在 .work/ 内运行常规回归"),
                         ("verify", "核对文档，清理、构建、回归测试，通过后再发布"),
-                        ("check", "检查全部目标"), ("fetch", "下载锁定的依赖")):
+                        ("check", "检查全部目标"), ("fetch", "运行 cargo fetch 下载 Cargo 依赖")):
         command = actions.add_parser(name, help=title)
-        offline_option(command)
+        offline_help = "向 Cargo 传入 --offline，依赖自身的构建脚本仍可能联网"
+        if name in ("test", "verify"):
+            offline_help += "。测试材料仅从本地获取"
+        command.add_argument("--offline", action="store_true", help=offline_help)
         if name == "build":
             command.add_argument("--debug", action="store_true", help="构建调试版")
         if name == "test":
@@ -458,7 +356,7 @@ def run_action(args):
             print("局部重试 · " + "、".join(args.only), flush=True)
         if args.action == "doctor":
             return doctor(args)
-        if hasattr(args, "offline"):
+        if args.action in ("helper", "media", "models", "test", "verify"):
             args.offline |= os.getenv("CARGO_NET_OFFLINE", "").lower() in ("1", "true")
         if args.action == "clean":
             clean()
@@ -470,32 +368,31 @@ def run_action(args):
         if args.action == "docs":
             docs(args.check)
             return 0
-        return compile_action(args)
+        if args.action in ("build", "verify") and validate(DIST, True):
+            validate(DIST / PROGRAM, False)
+        if args.action == "verify" or (args.action == "test" and
+                                      (args.all or args.ui or args.full or args.real or args.only)):
+            return run_suite(args)
+        return cargo_action(args)
 
 
-def compile_action(args):
-    real_mode = "all" if getattr(args, "full", False) else getattr(args, "real", None)
-    if real_mode in ("media", "vision", "all"):
-        args.ui = True
-    preset = args.action == "verify" or (args.action == "test" and (args.all or args.ui or real_mode))
-    if preset:
-        args.modules = suites.preset(args.ui, real_mode, getattr(args, "full", False))
-        if args.action == "verify" or args.full:
+def run_suite(args):
+    if not hasattr(args, "modules"):
+        full = args.action == "test" and args.full
+        real_mode = "all" if full else args.real
+        ui = args.ui or real_mode in ("media", "vision", "all")
+        args.modules = suites.preset(ui, real_mode, full)
+        if args.action == "verify" or full:
             # No destructive cleanup until documentation and version checks pass.
             docs(check=True)
         else:
             checked_version()
-    suite = bool(getattr(args, "modules", None))
-    if not suite or any("cargo" in m.resources for m in args.modules):
+    if any("cargo" in m.resources for m in args.modules):
         validate(TARGET, True)
-    if (suite and any(m.id == "build" for m in args.modules)) or args.action == "build":
-        profile_dir = "debug" if getattr(args, "debug", False) else "release"
-        validate(TARGET / profile_dir, True)
-        validate(TARGET / profile_dir / PROGRAM, False)
+    if any(m.id == "build" for m in args.modules):
+        validate(TARGET / "release", True)
+        validate(TARGET / "release" / PROGRAM, False)
     env = build_environment()
-    environment.preflight(ROOT, args, env, prepare_runtime, suite=suite)
-    if not suite:
-        return cargo_action(args, env)
     with tempfile.TemporaryDirectory(dir=WORK / "tmp", prefix="suite-") as temp:
         result = verify(args, env, Path(temp))
     if not result and runner.stop_requested(env):
@@ -508,23 +405,29 @@ def compile_action(args):
     return result
 
 
-def cargo_action(args, env):
+def cargo_action(args):
     if args.action == "build":
-        clean(publishing=True)
-    cmd = [environment.executable(env, "cargo"), args.action, "--locked"]
-    if args.offline or env.get("CARGO_NET_OFFLINE") == "true":
-        cmd.append("--offline")
+        clean()
+    else:
+        validate(TARGET, True)
+    env = build_environment()
+    cmd = [environment.executable(env, "cargo"), args.action]
     if args.action == "build" and not args.debug:
         cmd.append("--release")
+    if args.action in ("test", "check"):
+        cmd.append("--locked")
     if args.action == "check":
         cmd.append("--all-targets")
+    if args.offline:
+        cmd.append("--offline")
     if getattr(args, "filter", None):
         cmd.extend(["--", args.filter])
+    print("正在运行", *cmd, flush=True)
     result = subprocess.run(cmd, cwd=ROOT, env=env)
     if result.returncode == 0 and args.action == "build":
         publish("debug" if args.debug else "release")
     elif result.returncode == 0 and args.action == "fetch":
-        print(f"依赖已准备，可以运行 {REPO} build --offline")
+        print("Cargo 依赖已获取。")
     return result.returncode
 
 

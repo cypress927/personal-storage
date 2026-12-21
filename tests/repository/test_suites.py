@@ -4,7 +4,7 @@ import io
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 import repo
 from tools.repository import environment, real, suites
@@ -23,10 +23,10 @@ class SuiteTests(unittest.TestCase):
     def test_selection_is_canonical_and_expands_only_real_dependencies(self):
         args = repo.parse(["test", "--only", "search", "library", "search", "--jobs", "1"])
         self.assertEqual([m.id for m in args.modules], ["build", "library", "search"])
-        self.assertEqual(suites.parts(args.modules), ("rust", "cargo", "v8"))
+        self.assertEqual(suites.parts(args.modules), ("rust", "cargo"))
         self.assertEqual(suites.parts(suites.select(["repo", "docs"])), ())
         self.assertEqual(suites.parts(suites.select(["repo-ui"])), ("node", "playwright", "browser"))
-        self.assertEqual(suites.parts(suites.select(["fmt"])), ("rust",))
+        self.assertEqual(suites.parts(suites.select(["fmt"])), ("rust", "cargo"))
         self.assertEqual(suites.materials(suites.select(["visual-models"])), ("ffmpeg", "clip"))
         self.assertEqual(suites.materials(suites.select(["speech"])), ("speech",))
         self.assertEqual([m["id"] for m in suites.catalog()], list(suites.BY_ID))
@@ -35,7 +35,7 @@ class SuiteTests(unittest.TestCase):
         full = suites.preset(True, "all", True)
         covered = [key for m in full for key in m.covers]
         self.assertCountEqual([m.id for m in full] + covered, suites.BY_ID.keys())
-        self.assertCountEqual(suites.parts(full), ("rust", "cargo", "v8", "node", "playwright", "browser",
+        self.assertCountEqual(suites.parts(full), ("rust", "cargo", "node", "playwright", "browser",
                                                 "ffmpeg", "speech", "rclone", "faces", "clip", "fixtures"))
         self.assertNotIn("decode", {m.id for m in suites.preset(True, "all", False)})
         args = repo.parse(["test", "--only", *suites.BY_ID])
@@ -52,39 +52,24 @@ class SuiteTests(unittest.TestCase):
         with patch.object(repo, "repository_lock", side_effect=AssertionError("lock")):
             self.assertEqual(repo.execute(["test", "--list"]), 0)
 
-    def test_python_modules_never_probe_rust_or_browser_or_v8(self):
-        args = repo.parse(["test", "--only", "docs", "repo"])
-        with patch.object(environment, "required_tools", side_effect=AssertionError("probe")):
-            prepare = Mock(side_effect=AssertionError("V8"))
-            versions = environment.preflight(self.root, args, {}, prepare, suite=True)
-        self.assertEqual((versions, args.problems), ({}, {}))
+    def test_non_browser_modules_have_no_tool_probes(self):
+        modules = suites.select(["docs", "repo", "fmt", "library"])
+        with patch.object(environment, "probe", side_effect=AssertionError("probe")):
+            self.assertEqual(environment.browser_issues(self.root, {}, modules, strict=False), {})
 
-    def test_failed_browser_preflight_does_not_block_other_selected_modules(self):
-        args = repo.parse(["test", "--only", "repo-ui", "docs", "repo"])
-        with patch.object(environment, "required_tools", side_effect=ValueError("no browser")):
-            environment.preflight(self.root, args, {}, None, suite=True)
-        self.assertEqual(args.problems, {"repo-ui": "no browser"})
+    def test_failed_browser_check_only_blocks_its_consumers_unless_required(self):
+        modules = suites.select(["repo-ui", "docs", "repo"])
+        with patch.object(environment, "check_browser", side_effect=ValueError("no browser")):
+            issues = environment.browser_issues(self.root, {}, modules, strict=False)
+            self.assertEqual(issues, {"repo-ui": "no browser"})
+            with self.assertRaisesRegex(ValueError, "no browser"):
+                environment.browser_issues(self.root, {}, modules, strict=True)
 
-    def test_v8_failure_does_not_block_formatting(self):
-        args = repo.parse(["test", "--only", "fmt", "library", "--only", "docs"])
-        self.assertEqual(args.only, ["fmt", "library", "docs"])
-        with patch.object(environment, "required_tools", return_value={}), patch.object(environment, "bind_build"):
-            prepare = Mock(side_effect=ValueError("V8"))
-            environment.preflight(self.root, args, {}, prepare, suite=True)
-        self.assertEqual(args.problems, {"build": "V8"})
-
-    def test_missing_windows_clippy_executable_only_affects_clippy(self):
-        def lookup(env, name):
-            if name == "cargo-clippy":
-                raise FileNotFoundError(name)
-            return name
-
-        issues = {}
-        with patch.object(environment, "executable", side_effect=lookup), patch.object(
-                environment, "probe", return_value="rustc 1.0.0\nhost: x86_64-pc-windows-msvc"):
-            versions = environment.required_tools(self.root, {}, True, False, problems=issues)
-        self.assertEqual(list(issues), ["clippy"])
-        self.assertIn("cargo", versions)
+    def test_missing_windows_cargo_executable_only_affects_cargo_tasks(self):
+        modules = suites.select(["docs", "clippy"])
+        with patch.object(environment, "executable", side_effect=FileNotFoundError("no cargo")):
+            tasks = suites.tasks(modules, {}, self.root, False)
+        self.assertEqual([(t.id, t.problem) for t in tasks], [("docs", ""), ("clippy", "no cargo")])
 
     def test_missing_material_is_local_to_its_consumers_and_never_downloaded(self):
         args = repo.parse(["test", "--only", "visual-models", "docs", "repo", "--offline"])
@@ -105,7 +90,7 @@ class SuiteTests(unittest.TestCase):
         attempt(("build", "passed"), ("library", "failed"), ("jobs", "blocked"), ("docs", "stopped"))
         args = repo.parse(["test", "--failed", "--jobs", "1"])
         with patch.object(repo, "ROOT", self.root), patch.object(repo, "WORK", self.root / ".work"), \
-                patch.object(repo, "compile_action", return_value=0):
+                patch.object(repo, "run_suite", return_value=0):
             self.assertEqual(repo.run_action(args), 0)
         self.assertEqual([m.id for m in args.modules], ["build", "library", "jobs"])
         attempt(("/tmp/execute", "failed"))

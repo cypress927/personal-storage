@@ -55,12 +55,8 @@ class RepositoryTests(unittest.TestCase):
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         self.repo = module
-        # These cases exercise process order and cleanup using fake compilers.
-        # Real preflight has independent isolation tests.
-        for target, name, value in ((module.environment, "required_tools", {}),
-                                    (module.environment, "dependencies", None),
-                                    (module.environment, "executable", None)):
-            mock = patch.object(target, name, return_value=value)
+        for name, value in (("check_browser", {}), ("executable", None)):
+            mock = patch.object(module.environment, name, return_value=value)
             method = mock.start()
             if name == "executable":
                 method.side_effect = lambda env, program: program
@@ -107,13 +103,11 @@ class RepositoryTests(unittest.TestCase):
         def compile_local(cmd, *, cwd, env, **kwargs):
             self.assertEqual(Path(cwd), self.root)
             self.assertIn("build", cmd)
-            self.assertIn("--locked", cmd)
             self.assertIn("--offline", cmd)
             self.assertFalse(self.stale.exists(), "旧编译结果必须在开始编译前清除")
-            self.assertFalse(self.output.exists(), "旧发布程序必须在开始编译前清除")
-            self.assertEqual(Path(env["CARGO_HOME"]), self.repo.WORK / "cargo")
+            self.assertEqual(env.get("CARGO_HOME"), os.environ.get("CARGO_HOME"))
             self.assertEqual(Path(env["CARGO_TARGET_DIR"]), self.repo.TARGET)
-            for key in ("TMP", "TEMP", "TMPDIR", "HOME", "XDG_CACHE_HOME"):
+            for key in ("TMP", "TEMP", "TMPDIR", "CLANG_MODULE_CACHE_PATH"):
                 self.assertTrue(Path(env[key]).resolve().is_relative_to(self.repo.WORK))
             profile = "release" if "--release" in cmd else "debug"
             # Leave a partial output even when compilation fails. It must
@@ -158,9 +152,32 @@ class RepositoryTests(unittest.TestCase):
         self.protected.append(write(self.root / "resources/packages/broken.zip"))
         self.assertEqual(self.invoke("build", "--offline", compiler=self.fake_compiler()), 0)
 
+    def test_native_build_uses_one_cargo_command_and_the_callers_toolchain(self):
+        write(self.root / "Cargo.lock", b'[[package]]\nname = "v8"\nversion = "1"\n')
+        settings = dict(CARGO_HOME=str(self.scratch / "cargo-home"), RUSTUP_TOOLCHAIN="nightly",
+                        RUSTUP_HOME=str(self.scratch / "rustup"), RUSTY_V8_MIRROR="https://mirror.invalid",
+                        HOME=str(self.scratch), PATH=str(self.scratch / "bin"))
+        for args, expected, profile in (([], ["cargo", "build", "--release"], "release"),
+                                        (["--debug"], ["cargo", "build"], "debug")):
+            clang = write(self.repo.WORK / "cache/clang/stale")
+            def compile_local(cmd, *, cwd, env):
+                self.assertEqual(cmd, expected)
+                self.assertFalse(clang.exists())
+                self.assertEqual({key: env.get(key) for key in settings}, settings)
+                self.assertFalse(self.stale.exists())
+                self.assertEqual(self.output.read_bytes(), b"old")
+                write(self.repo.TARGET / profile / self.repo.PROGRAM, b"new")
+                return subprocess.CompletedProcess(cmd, 0)
+
+            write(self.stale)
+            write(self.output, b"old")
+            with self.subTest(args=args), patch.dict(os.environ, settings):
+                self.assertEqual(self.invoke("build", *args, compiler=compile_local), 0)
+                self.assertEqual(self.output.read_bytes(), b"new")
+
     def test_full_requires_real_materials_before_cleanup(self):
         self.protected.extend([write(self.output), write(self.stale)])
-        with patch.object(self.repo, "docs"), patch.object(self.repo, "prepare_runtime"), \
+        with patch.object(self.repo, "docs"), \
                 patch.object(self.repo.real, "stage", side_effect=ValueError("missing")) as stage, \
                 self.assertRaisesRegex(ValueError, "missing"):
             self.invoke("test", "--full", "--offline")
@@ -172,8 +189,7 @@ class RepositoryTests(unittest.TestCase):
             self.assertEqual(cmd, ["cargo", "test", "--locked", "--offline", "--", "upload::"])
             return subprocess.CompletedProcess(cmd, 0)
 
-        with patch.object(self.repo, "prepare_runtime"):
-            self.assertEqual(self.invoke("test", "--offline", "--filter", "upload::", compiler=run), 0)
+        self.assertEqual(self.invoke("test", "--offline", "--filter", "upload::", compiler=run), 0)
 
     def test_offline_model_installation_verifies_every_file_before_replacement(self):
         tool = write(self.root / "tools/models.py", (REPO / "tools/models.py").read_bytes())
@@ -203,16 +219,17 @@ class RepositoryTests(unittest.TestCase):
 
     def test_clean_only_removes_intermediates_and_validates_both_trees_first(self):
         self.protected.extend(write(p) for p in (
-            self.output, self.repo.WORK / "cargo/.rusty_v8/archive", self.repo.DIST / "models/clip.onnx",
+            self.output, self.repo.DIST / "models/clip.onnx",
             self.repo.WORK / "environments/active/sdk", self.root / "resources/exports/keep.zip",
             self.repo.WORK / "home/Library/Preferences/sample", self.repo.WORK / "cargo/config.toml"))
         cache = self.repo.WORK / "cache/clang"
         guard = write(cache / "data/state/drive.sqlite3")
         write(self.stale)
-        with self.assertRaises(ValueError):
-            self.invoke("clean")
-        self.assertEqual(guard.read_bytes(), b"keep")
-        self.assertEqual(self.stale.read_bytes(), b"keep")
+        for action in ("clean", "build"):
+            with self.assertRaises(ValueError):
+                self.invoke(action)
+            self.assertEqual(guard.read_bytes(), b"keep")
+            self.assertEqual(self.stale.read_bytes(), b"keep")
         shutil.rmtree(guard.parent.parent)
         write(cache / "module-cache")
         for _ in range(2):
@@ -220,19 +237,18 @@ class RepositoryTests(unittest.TestCase):
             self.assertFalse(self.repo.TARGET.exists())
             self.assertFalse(cache.exists())
 
-    def test_dev_cargo_reuses_verified_archive_even_offline(self):
+    def test_dev_cargo_passes_arguments_through_without_toolchain_selection(self):
         write(self.output)
         for cmd in (["cargo", "clippy", "--offline", "--", "-D", "warnings"],
                     ["cargo", "+stable", "--frozen", "test", "clean"]):
-            with self.subTest(cmd=cmd), patch.object(self.repo, "prepare_runtime") as prepare, \
+            with self.subTest(cmd=cmd), patch.dict(os.environ, RUSTUP_TOOLCHAIN="nightly"), \
                  patch.object(self.repo.subprocess, "run") as run:
                 run.return_value.returncode = 0
                 self.assertEqual(self.repo.development_cargo(cmd), 0)
                 env = run.call_args.kwargs["env"]
-                prepare.assert_called_once_with(env, True)
+                run.assert_called_once()
                 self.assertEqual(run.call_args.args[0], cmd)
-                if "+stable" in cmd:
-                    self.assertEqual(env["RUSTUP_TOOLCHAIN"], "stable")
+                self.assertEqual(env["RUSTUP_TOOLCHAIN"], "nightly")
         self.assertEqual(self.output.read_bytes(), b"keep")
 
     @unittest.skipIf(os.name == "nt", "dev 是 Unix 开发脚本")
@@ -283,37 +299,15 @@ class RepositoryTests(unittest.TestCase):
         self.assertIn(".work/target/", result.stderr)
         self.assertIn("stub cargo run -- clean", result.stdout)
 
-    def test_v8_link_asset_and_pinned_cache(self):
-        write(self.root / "Cargo.lock", b'[[package]]\nname = "v8"\nversion = "1"\n')
-        name = "librusty_v8_release_aarch64-apple-darwin.a.gz"
-        digest = hashlib.sha256(b"valid").hexdigest()
-        write(self.root / "tools/v8.json", json.dumps(
-            {"version": "1", "assets": {name: {"size": 5, "sha256": digest}}}).encode())
-        env = self.repo.build_environment()
-        with patch.object(self.repo, "host_target", return_value="aarch64-apple-darwin"), \
-             patch.object(self.repo, "urlopen") as download:
-            archive = write(self.repo.WORK / "cargo/.rusty_v8" / ("v1-" + name), b"wrong")
-            with self.assertRaises(ValueError):
-                self.repo.prepare_runtime(env, True)
-            download.assert_not_called()
-            for body in (b"other", b"longer", b"valid"):
-                response = io.BytesIO(body)
-                response.geturl = lambda: "https://github.com/"
-                download.return_value = response
-                if body == b"valid":
-                    self.repo.prepare_runtime(env, False)
-                else:
-                    with self.assertRaises(ValueError):
-                        self.repo.prepare_runtime(env, False)
-                    self.assertEqual(archive.read_bytes(), b"wrong")
-                self.assertEqual(list((self.repo.WORK / "tmp").iterdir()), [])
-            download.reset_mock()
-            self.repo.prepare_runtime(env, True)
-            self.assertEqual(Path(env["RUSTY_V8_ARCHIVE"]), archive)
-            self.assertEqual(archive.read_bytes(), b"valid")
-            download.assert_not_called()
-        with self.assertRaises(ValueError):
-            self.repo.runtime_asset("unsupported")
+    def test_fetch_and_check_invoke_only_the_requested_command(self):
+        for args, expected in ((["fetch"], ["cargo", "fetch"]),
+                               (["check"], ["cargo", "check", "--locked", "--all-targets"])):
+            def run(cmd, **kwargs):
+                self.assertEqual(cmd, expected)
+                return subprocess.CompletedProcess(cmd, 0)
+
+            with self.subTest(args=args):
+                self.assertEqual(self.invoke(*args, compiler=run), 0)
 
     def test_busy_repository_refuses_to_clean_or_build(self):
         write(self.stale)
@@ -340,7 +334,7 @@ class RepositoryTests(unittest.TestCase):
         write(self.output, b"old")
         status = self.invoke("build", "--offline", compiler=self.fake_compiler(42))
         self.assertEqual(status, 42)
-        self.assertFalse(self.output.exists())
+        self.assertEqual(self.output.read_bytes(), b"old")
         self.assertEqual(self.invoke("build", "--offline", compiler=self.fake_compiler()), 0)
         self.assertEqual(self.output.read_bytes(), b"release")
 
@@ -358,7 +352,7 @@ class RepositoryTests(unittest.TestCase):
         write(self.output, b"old")
         with self.assertRaises((FileNotFoundError, ValueError)):
             self.invoke("build", "--offline", compiler=no_binary)
-        self.assertFalse(self.output.exists())
+        self.assertEqual(self.output.read_bytes(), b"old")
         self.assertEqual(list((self.repo.WORK / "tmp").iterdir()), [])
 
     def copy_docs(self):
@@ -476,10 +470,9 @@ class RepositoryTests(unittest.TestCase):
                 return subprocess.CompletedProcess(cmd, 32 if failure in cmd else 0)
 
             with self.subTest(options=options), patch.dict(os.environ, PYTHONOPTIMIZE="2"), \
-                    patch.object(self.repo, "checked_version"), patch.object(self.repo, "prepare_runtime") as prepare:
+                    patch.object(self.repo, "checked_version"):
                 self.assertEqual(self.invoke("test", *options, compiler=process), 32 if failure else 0)
                 self.assertIn([sys.executable, "-B", "-c", "import repo; repo.docs(True)"], commands)
-                self.assertEqual(prepare.call_args.args[1], "--offline" in options)
                 self.assertEqual(self.output.read_bytes(), b"keep")
                 self.assertEqual([cmd[1] for cmd in commands if cmd[0] == "cargo"],
                                  ["fmt", "build", "clippy", "test"])
@@ -522,19 +515,19 @@ class RepositoryTests(unittest.TestCase):
                 self.assertEqual(Path(cwd), self.root)
                 self.assertEqual(env["PROFILE"], "release")
                 self.assertNotIn("PYTHONOPTIMIZE", env)
-                self.assertFalse(self.output.exists())
+                self.assertEqual(self.output.read_bytes(), b"old")
                 commands.append(cmd)
                 if cmd[:2] == ["cargo", "build"]:
                     return self.fake_compiler()(cmd, cwd=cwd, env=env)
                 return subprocess.CompletedProcess(cmd, failure if "tests/ops.py" in cmd else 0)
 
-            with patch.dict(os.environ, PYTHONOPTIMIZE="2"), patch.object(self.repo, "prepare_runtime"):
+            with patch.dict(os.environ, PYTHONOPTIMIZE="2"):
                 self.assertEqual(self.invoke("verify", "--offline", "--ui", compiler=process), failure)
             self.assertTrue(any(cmd[:2] == ["cargo", "build"] for cmd in commands))
             if failure:
                 self.assertTrue(any("tests/ops.py" in cmd for cmd in commands))
                 self.assertIn(["node", "tests/visual_ui.cjs"], commands)
-                self.assertFalse(self.output.exists())
+                self.assertEqual(self.output.read_bytes(), b"old")
             else:
                 self.assertCountEqual([c for c in commands if c[0] == "node"], [
                     ["node", "tests/ui.cjs", "--skip-layout"], ["node", "tests/ui.cjs", "--layout-only"],

@@ -38,6 +38,8 @@ async function testModules(page) {
   await check("visual-models");
   assert.match(await find("#requires").innerText(), /无需重复运行/);
   assert.match(await find("#test-groups").innerText(), /FFmpeg/);
+  const compiler = find('#test-groups label:has(input[value="build"])');
+  assert.equal(await compiler.locator(".note").last().innerText(), "需要 Rust、Cargo");
   await find("#clear-tests").click();
   assert(await submit.isDisabled());
   await check("docs");
@@ -100,7 +102,7 @@ async function testModules(page) {
   };
   await snapshot({id: "fetch", action: "fetch", status: "running", log: ""});
   assert(await find("[data-action=full]").isDisabled());
-  assert.match(await find("#status-text").innerText(), /下载依赖.*执行中/);
+  assert.match(await find("#status-text").innerText(), /下载 Cargo 依赖.*执行中/);
   assert(await find("#test-progress").isHidden());
   const full = {id: "full", action: "full", status: "running", modules: [], log: ""};
   await snapshot({...full, status: "failed", log: "操作未完成，缺少模型"});
@@ -108,7 +110,7 @@ async function testModules(page) {
   assert(await find("#retry-tests").isHidden());
   assert(await find("[data-action=full]").isEnabled());
   await snapshot(full);
-  assert.match(await find("#test-hint").innerText(), /正在检查依赖/);
+  assert.match(await find("#test-hint").innerText(), /正在准备测试模块/);
   full.modules = [row("docs", "passed"), row("build", "passed")];
   await find("#test-hint").filter({hasText: "正在汇总结果"}).waitFor();
   assert.match(await find("#test-summary").innerText(), /模块.*2 \/ 2/);
@@ -139,6 +141,7 @@ async function exercise(page) {
   assert.deepEqual(await locate("nav button").allTextContents(), ["构建项目", "运行测试"]);
   assert.equal(await locate("[data-action=prepare], [data-action=import], [data-action=export]").count(), 0);
   assert(await locate("[data-action=build]").isEnabled());
+  assert.match(await locate(".hero").innerText(), /cargo build --release/);
   assert(await locate("[data-action=models]").isEnabled());
   assert.match(await locate("#program").innerText(), /dist[\\/]cloud-drive(\.exe)?$/);
   await nav("test");
@@ -178,6 +181,8 @@ async function exercise(page) {
   assert.equal(calls[0].jobs, 4);
   await nav("build");
   await locate("summary", {hasText: "构建依赖"}).click();
+  assert.equal(await locate("[data-action=doctor]").innerText(), "检查工具版本");
+  assert.equal(await locate("[data-action=fetch]").innerText(), "下载 Cargo 依赖");
   for (const action of ["build", "models", "doctor", "fetch"]) {
     await click("[data-action=" + action + "]");
     await wait("#refresh:enabled");

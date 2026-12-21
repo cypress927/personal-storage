@@ -14,16 +14,18 @@
 
 ## 快速开始
 
-已有可执行文件可直接跳到[启动和停机](#启动和停机)。从源码构建需要 Python 3.9+、近期稳定版 Rust（含 Cargo）和[本机开发工具](docs/构建.md#环境与首次构建)。Windows x64 使用 Rust MSVC 工具链、Visual Studio 的 C++ 生成工具和 Windows SDK，macOS 使用 Xcode 命令行工具，Linux 使用 C/C++ 编译器及系统开发头文件。
+已有可执行文件可直接跳到[启动和停机](#启动和停机)。从源码构建需要近期稳定版 Rust（含 Cargo）和[本机开发工具](docs/构建.md#环境与首次构建)。Windows x64 使用 Rust MSVC 工具链、Visual Studio 的 C++ 生成工具和 Windows SDK，macOS 使用 Xcode 命令行工具，Linux 使用 C/C++ 编译器及系统开发头文件。
 
 ```sh
 git clone https://github.com/cypress927/personal-storage.git
 cd personal-storage
 ```
 
-运行 `python3 repo.py`（Windows 用 `py -3 repo.py`）打开本机仓库管理界面。使用终端中的完整地址可以重新打开页面。关闭页面后任务继续，任务结束后点 **退出** 关闭仓库工具。
+在仓库根目录直接运行 `cargo build --release`，程序默认生成在 `target/release/`。请将 `cloud-drive`（Windows 为 `cloud-drive.exe`）复制到独立目录再启动，避免清理编译目录时丢失数据。首次构建时，Cargo 和 `v8` 包的构建脚本可能联网下载文件。
 
-在 **构建项目** 中点 **开始构建**，也可直接运行下表中的构建命令。首次构建可能联网下载锁定依赖和 V8。请先停止正在使用 `dist/` 中旧程序的实例，预检通过后将清理编译目录和旧程序。构建成功后按下表启动。无需先跑全面测试。
+要将程序输出到 `dist/`，使用下表中的仓库命令（需 Python 3.9+）。也可运行 `python3 repo.py`（Windows 用 `py -3 repo.py`），在本机界面点 **构建项目 → 开始构建**。关闭页面后任务继续，使用终端中的完整地址可以重新打开页面，任务结束后点 **退出** 关闭仓库工具。
+
+请先停止正在使用 `dist/` 中旧程序的实例。仓库工具每次构建都先执行 `clean` 清理中间文件，再调用本机 `cargo build --release`，成功后才替换旧程序。无需预先下载依赖或运行测试。
 
 | 平台 | 构建 | 启动 |
 | --- | --- | --- |
@@ -320,7 +322,7 @@ Rust、Axum 和 Tokio 处理网络请求。阻塞任务限制并发，SQLite 写
 
 独立模块可并发测试，省略 `--jobs` 由工具安排。日常回归可直接运行 `python3 repo.py test --all`。全面测试另需浏览器和真实样本，首次运行可能下载模型和助手并编译语音工具。详见[构建与验证](docs/构建.md#测试需要哪些额外工具)。
 
-**构建项目 → 清理中间文件** 或 `python3 repo.py clean` 只清理 `.work/target/` 和 `.work/cache/clang/`，保留 `dist/` 和下载的依赖。`build` 和 `verify` 通过预检后会清理 `.work/target/` 并移除 `dist/` 内当前平台的旧程序，后续失败时需重新构建。升级前请先备份并安全停机。
+**构建项目 → 清理中间文件** 或 `python3 repo.py clean` 只清理 `.work/target/` 和 `.work/cache/clang/`，保留 `dist/` 和本机 Cargo 缓存。`build` 构建成功、`verify` 全部验证通过后才会替换 `dist/` 中当前平台的程序。升级前请先备份并安全停机。
 
 修改设计文档或插图后，运行 `python3 repo.py docs` 更新离线预览。[开发原则和代码入口](AGENTS.md)列出了常见场景的实现和测试位置。
 
@@ -334,7 +336,7 @@ Rust、Axum 和 Tokio 处理网络请求。阻塞任务限制并发，SQLite 写
 | 全面测试 | `python3 repo.py test --full` | 重建测试产物，包含浏览器和真实资源测试，保留 `dist/` |
 | 从头验证并发布程序 | `python3 repo.py verify --ui` | 文档检查通过后清理并构建，全部验证通过后才发布。去掉 `--ui` 可跳过浏览器 |
 
-已备好依赖时可加 `--offline`。排查单个场景时，可在已有发布版编译产物的 macOS 或 Linux 上运行 `PROFILE=release ./dev python3 -B tests/jobs.py`，将文件名换成对应脚本。
+构建时加 `--offline` 会限制 Cargo 联网，依赖包的构建脚本仍可能联网。详见[构建说明](docs/构建.md#开发与排查)。排查单个场景时，可在 macOS 或 Linux 上先运行 `python3 repo.py test --only build`，再用 `PROFILE=release ./dev python3 -B tests/jobs.py` 运行对应脚本。
 
 浏览器回归需要 Node、Playwright 和已安装的 Chromium，可单独运行 `PROFILE=release ./dev node tests/ui.cjs`。测试使用 `.work/` 中的独立实例，会故意提交损坏的 ZIP 和错误内容验证失败路径。常规测试无需安装媒体模型，真实下载和推理的单独测试见[照片分析模型](docs/照片分析模型.md#来源与复测)。后台处理与搜索定位的设计见[改造方案](docs/后台任务与搜索定位.md)。
 
